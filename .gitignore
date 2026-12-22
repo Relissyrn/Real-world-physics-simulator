@@ -1,0 +1,7 @@
+# Build outputs: build.bat makes them from the sources
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib

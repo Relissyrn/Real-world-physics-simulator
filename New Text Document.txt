@@ -1,0 +1,44 @@
+# config.py
+@dataclass
+class Config: # gamma, gae_lambda, clip_eps, lr, epochs, minibatch_size,
+               # ent_coef, vf_coef, max_grad_norm, n_steps, n_envs, total_steps, seed
+
+# networks.py
+class ActorCritic(nn.Module):
+    def __init__(obs_dim, act_dim, hidden) # actor mean, learned log_std, critic
+    def get_value(obs) # -> value, shape [N]
+    def get_action_and_value(obs, action=None)
+        # -> action, log_prob, entropy, value
+        # if action is given, score it instead of sampling
+
+# normalize.py
+class RunningNorm:
+    def update(batch) # -> None (updates mean/var)
+    def normalize(obs) # -> normalized obs
+    def state_dict() / load_state_dict() # save with the checkpoint
+
+# buffer.py
+class RolloutBuffer:
+    def add(obs, action, logp, reward, done, value) # -> None
+    def compute_gae(last_value, last_done, gamma, lam)
+        # -> advantages, returns
+    def minibatches(batch_size) # -> iterator of dicts:
+        # obs, actions, old_logp, advantages, returns
+
+# rollout.py
+def collect_rollout(env, agent, buffer, n_steps, obs_norm)
+    # -> last_obs, last_done, stats (episode returns, lengths)
+    # handle terminated vs truncated separately
+
+# ppo.py
+def ppo_update(agent, optimizer, buffer, cfg)
+    # -> dict: policy_loss, value_loss, entropy, approx_kl,
+    # clip_fraction, explained_variance
+
+# evaluate.py
+def evaluate(agent, make_env, seeds, deterministic=True)
+    # -> dict: success_rate, mean_time_to_success, per-seed results
+
+# train.py
+def train(cfg)
+    # seeds, env setup, update loop, LR annealing, logging, checkpoints

@@ -1,0 +1,7 @@
+# Store every file exactly as it is: no line-ending conversion (most files use LF; sim1.cpp keeps its CRLF).
+* -text
+
+# Binary files
+*.png binary
+*.ckpt binary
+*.onnx binary

@@ -1,0 +1,880 @@
+# Double Pendulum: a real-world physics simulator
+
+A real-time, interactive simulator of a physical double pendulum. Each arm is a solid aluminium rod with a solid steel
+ball on its end. The bearings have friction and the air has drag. The motion is integrated accurately enough that
+energy is conserved to about 1 part in 10⁹ over a minute of chaotic swinging, and every result is checked against
+known physics by a test suite.
+
+It also comes with a **reinforcement-learning agent**: motors in the two bearings, driven by a neural network
+trained with **PPO** (proximal policy optimisation), written from scratch in C++ with no libraries. The agent
+swings the pendulum up from hanging and balances it upside down, and if you throw it off balance, it catches it
+again.
+
+It grew out of the prototype `sim1.cpp`, which is left unchanged for reference.
+
+![The simulator running the prototype's set-up](screenshot.png)
+
+![Agent mode: the PPO policy swinging the pendulum up; the arcs show the motor torques](screenshot_agent.png)
+
+## Run it
+
+Double-click **`DoublePendulum.exe`**. It runs on Windows 10 and 11 with nothing to install. The pendulum's world
+is drawn in 3D with Direct3D 11, in the style of Blender's 3D viewport, and the panel and charts with Direct2D and
+DirectWrite. All of them are part of Windows. Without a suitable graphics card, Windows' software renderer (WARP)
+draws the 3D view instead.
+
+The simulation starts with the prototype's set-up (1 kg balls on 1 m weightless rods, released from 90° / 90°).
+Drag a ball to put it somewhere else, or release it while moving the mouse to throw it. Drag anywhere else in the
+3D view to look at the pendulum from another side.
+
+A set-up file (`.dpsetup`) opens when it is dropped on the window or named on the command line
+(`DoublePendulum.exe "Moon swing.dpsetup"`); see [Saving and sharing](#saving-and-sharing).
+
+Press **`A`** to hand the pendulum to the trained agent (`policy.ckpt`). To train your own, run **`ppo_train.exe`**
+(see [The PPO agent](#the-ppo-agent)).
+
+## Build it
+
+```bat
+build.bat            :: builds with g++ (MinGW-w64) if it is on PATH, otherwise with Visual Studio
+build.bat test       :: ...and runs the physics and PPO checks
+build.bat msvc       :: forces Visual Studio; "gcc" forces g++
+```
+
+Or by hand:
+
+```bat
+:: MinGW-w64 g++
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
+
+:: Visual Studio (Developer Command Prompt)
+cl /std:c++17 /O2 /EHsc pendulum_sim.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
+cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
+cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
+cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
+```
+
+`-msse2 -mfpmath=sse` matters for **32-bit** g++ (i686). Its default x87 maths keeps some results in 80-bit
+registers, so the same calculation can round differently depending on the optimiser. With SSE2 the arithmetic is
+plain IEEE double, as on 64-bit builds, which already use SSE2. The flags are harmless there.
+
+All four programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic -Wshadow`) and with MSVC 2022
+(`/W4 /permissive-`).
+
+## Using the simulator
+
+| Input | Action |
+|---|---|
+| Drag a ball | Move it; release while moving to **throw** it (the release speed is measured from the mouse) |
+| Drag a slider | Change a parameter; the pendulum keeps swinging with the new values |
+| Mouse wheel on a slider | Fine adjustment (hold Shift or Ctrl for finer steps) |
+| Double-click a slider | Back to the preset's value |
+| Click a slider's value | **Type** an exact value (see below) |
+| Rest the mouse on a slider or a button | A **tooltip** says what it does, the slider's range and its real-world mark |
+| `Space` | Pause / resume |
+| `R` | Restart from the initial position (after a throw: replay the throw) |
+| `S` or `→` / `←` | Step 1/60 s forward / back (pauses); with `Shift`, a whole second |
+| Drag along the energy chart | **Rewind**: show the run at any moment of the last minute, and let go to replay it from there (see [Rewind](#rewind)) |
+| `End` | Back to now, after rewinding |
+| `1` – `6` | Load a preset |
+| `A` | Agent mode on / off: the PPO policy drives motors in both bearings (see [The PPO agent](#the-ppo-agent)) |
+| Drop a `.ckpt` file on the window | Run that policy in agent mode |
+| `I` | Switch integrator: RK4 / Euler–Cromer / Euler |
+| `T` / `C` | Toggle the trails / clear the trails and the plots |
+| `F` | **Arrows** on the balls on / off: velocity, weight and the arms' pull |
+| `K` | **Chaos**: 8 copies with ball 2 started 0.001°–0.008° off, to watch them split (see [Chaos side by side](#chaos-side-by-side)) |
+| `M` | **Map of chaos**: how soon an arm goes over the top, from every pair of starting angles; click it to start there (see [Map of chaos](#map-of-chaos)) |
+| `P` | **Poincaré section** in the configuration chart, instead of the path (or click *Poincaré* on its heading; see [Poincaré section](#poincaré-section)) |
+| `Ctrl`+`S` / `Ctrl`+`O` | **Save** the set-up and the moment shown as a `.dpsetup` file / **open** one (or drop it on the window) |
+| `Ctrl`+`E` | **Export** the run's data as CSV: a row every 10 ms, up to the last 10 minutes |
+| `Ctrl`+`Z` / `Ctrl`+`Y` | **Undo** / redo a change (also `Ctrl`+`Shift`+`Z`; see [Undo](#undo)) |
+| `L` | **Light or dark theme** (or *Light* / *Dark* on the panel's subtitle) |
+| `Ctrl`+`=` / `Ctrl`+`-` / `Ctrl`+`0` | **Text size**: larger / smaller / 100% (or *A+* / *A−*; see [Theme and text size](#theme-and-text-size)) |
+| `Ctrl`+`C` / `Ctrl`+`V` | Copy the set-up as one line of text, to paste in a message / open a set-up pasted |
+| `F12` | Save a **picture** of the window as a PNG in *Pictures\Double Pendulum*, and copy it to the clipboard |
+| `Shift`+`F12` | Record a 4-second **GIF** of the 3D view (press again to stop sooner); it is saved there too, and copied as a file |
+| `G` | **Ghosts** on / off: see-through copies of the arms 0.05, 0.1 … 0.3 s ago |
+| `B` | **Motion blur** on / off (on at the start) |
+| `+` / `−` | Faster / slower time (0.05× to 4× real time). These are the keys next to `0`: the numpad's zoom the view |
+| `Tab` | **Focus mode**: hide / show the side panel and the plots, so the 3D view fills the window and the pendulum is about 1.4 times larger. The last button under the gizmo does the same |
+| `F11` | Full screen on / off (`Esc` also leaves it). Together with focus mode, the 3D view has the whole screen |
+| `H`, `F1`, `Esc` | Show / hide the help |
+
+Clicking a slider's value turns it into a box, with the value selected so that what you type replaces it.
+`Enter` sets it, `Esc` leaves it as it was, and `Tab` (or `↓`) sets it and goes on to the next slider (`Shift` +
+`Tab` or `↑`: the previous one). A number on its own is in the unit shown; other units work too: `50 cm`,
+`250 g`, `2 ms`, `150 %` for the time scale, and a decimal comma is read as a point. Some values have names:
+gravity takes `Moon` (1.62 m/s²), `Mars`, `Venus`, `Jupiter` or `Earth`, and air density `vacuum` or `sea level`.
+A value outside the slider's range is kept at its end, with a note saying so. While a box is open, keys type
+into it rather than act as shortcuts.
+
+The 3D view moves as Blender's does:
+
+| Input | Action |
+|---|---|
+| Drag in the view (not on a ball), or drag with the middle button | **Orbit** around the pendulum; with `Alt` this works over a ball too |
+| `Shift` + drag, or drag with the right button | **Pan** |
+| `Ctrl` + drag, or the mouse wheel | **Zoom** (`Ctrl` + wheel pans sideways, `Shift` + wheel up and down) |
+| Numpad `1`, `3`, `7` | Front, right and top view (with `Ctrl`: back, left and bottom); numpad `9` turns to the opposite view |
+| Numpad `2`, `4`, `6`, `8` | Orbit in 15° steps (with `Ctrl`: pan) |
+| Numpad `5` | Perspective / orthographic. The axis views switch to orthographic by themselves, and orbiting away switches back |
+| Numpad `0` | Back to the camera view the program starts with |
+| `Home`, numpad `.` | Frame the whole pendulum |
+| Numpad `+` / `−` | Zoom in / out |
+| The gizmo (top right) | Click an axis ball to view the pendulum from that side (click it again for the opposite side); drag it to orbit. The buttons under it zoom or pan when dragged, return to the camera view, switch perspective / orthographic, and switch focus mode on and off |
+
+The view shows the pendulum as large as it can while keeping in view everywhere its balls can reach with the
+energy it has. A ball can rise only as high as that energy lifts it, so a gentle swing fills the view, while a
+pendulum with the energy to flip over the top gets room for the whole circle. Nothing leaves the view, whether it
+swings, flips or balances upright. The view is framed when the pendulum starts, is thrown or is changed, and it
+stays put as friction slows the pendulum down. In agent mode the motors can take the pendulum anywhere, so the view
+follows it instead, about 1.8 times larger than with room for the whole circle. It keeps in view where the
+pendulum has been over the last tenth of a second and where the
+agent will take it over the next 0.3 seconds (the program works that out by running the agent ahead on a copy of
+the simulation; at a faster time scale the view takes in more of the motion). So the view rises with the pendulum
+as the agent swings it up; it widens quickly when a throw needs more room and closes in again slowly, and the
+stand stays in the middle of it. Once the pendulum has balanced upright for a second, the view stays still on it,
+with the top of the stand at the bottom of the view, through any nudge the agent recovers from at once; it follows
+the pendulum again as soon as it leaves upright or
+moves fast, as when you throw it off balance or reset it. Until you pan or zoom, the view keeps the pendulum
+framed this way. Home brings that back.
+
+**On screen:** the pendulum to scale on a stand, in 3D, with 3.5-second trails of both balls. The balls are
+polished steel, each with a band of its arm's colour (orange for arm 1, cyan for arm 2) painted round it across the
+rod; the rods are brushed aluminium, and weightless rods are drawn as thin steel wires. Faint arcs show
+how far round each ball can swing with the energy the pendulum has: ball 1 on its circle, and ball 2 with the arms
+in line. They close into circles when it can go over the top. Its parts cast soft shadows on the floor, and the
+stand is shaded where it meets the floor and where the post stands on the plate, as ambient occlusion would. As in
+Blender, the floor has a grid with the red X and green Y axes, the 3D cursor marks the world origin, and the view's
+name is at the top left, with the set-up's name under it; an orthographic view also gives the grid's scale there
+(*Meters*, *10 Centimeters*...), and in focus mode the time is shown there too, as the panel is hidden. At the
+bottom left is what is simulated: the preset's description (in agent mode,
+the policy and its training), the balls and rods, gravity, air, bearing friction and the motors. The side panel
+shows angles, angular velocities, ball speeds, how many times each arm has flipped over the top, and the energy
+(kinetic, potential, lost to friction and drag). It also shows the **energy-balance error**, the simulation's own
+measure of its numerical accuracy: green below 10⁻⁶, amber below 10⁻³, red above.
+At the bottom are a 20-second energy chart and the configuration-space path (θ₂ against θ₁). The panel also shows
+the periods of the two small-swing normal modes for the current parameters.
+
+**A calm panel.** Click the *Motion*, *Energy* or *Parameters* heading to fold that section away; folded, its heading
+shows a summary instead (both angles, in the arms' colours; the mechanical energy, and the energy-balance error
+if it is not green; the arms' lengths and the balls' masses), and the panel's text grows a little into the room.
+*Energy* starts folded, since the energy chart's legend shows the same energies. While the run plays, values show
+fewer decimals (whole degrees, tenths of rad/s and m/s, energies to three figures), so they do not flicker; paused,
+they show all of them.
+
+**Trails.** Each ball leaves a trail of the last 3.5 seconds, fading and thinning with age and coloured by the
+ball's speed: purple where it is slow (at the turning points), through pink and orange, to yellow at its fastest.
+The colours are the warm part of the *plasma* scale, which looks evenly spaced, and both trails use one scale,
+shown at the top left: from 0 to the speed a ball would reach falling the pendulum's whole height, rounded up
+(10 m/s for the 2 m prototype). Faster than that, in agent mode, stays yellow. The trails start again when an arm's
+length changes, since the old path no longer fits.
+
+### Chaos side by side
+
+The double pendulum is **chaotic**: two runs that start almost the same agree for a while, then go their own ways.
+`K` shows it. Eight copies of the pendulum start with ball 2 nudged 0.001°, 0.002° ... 0.008° from where it is, and
+swing along with it, with the same parameters, integrator and time step. At first only one pendulum shows: a copy
+appears, in its own colour and with a short trail, once it is a few pixels away. A card at the top left plots, on a
+log scale, the largest angle between any copy's arm and the pendulum's, from 0.001° to 180°: it wobbles about as the
+arms swing, then climbs along a straight line, which is what exponential growth looks like on a log scale. The card
+says how long the copies stayed within 1° of the pendulum, and how fast they parted: the time for the gap to grow
+tenfold, from a straight line fitted to its last climb from 0.01° to 1° (ln 10 divided by that time estimates the
+pendulum's largest **Lyapunov exponent**). From the prototype's 90° / 90° release they stay within 1° for about
+7.5 s, and the gap grows tenfold about every second.
+
+The copies start again from wherever the pendulum is put: a restart, a preset, a drag, a rewind or an opened set-up.
+They are for the free pendulum, so starting the agent turns them off. Nine pendulums cost little: the GPU does a
+few percent more.
+
+### Poincaré section
+
+`P`, or *Poincaré* on the configuration chart's heading, shows a **Poincaré section** there instead of the path:
+a dot at arm 2's angle and angular velocity (θ₂ across, ω₂ up) each time arm 1 swings forward through straight
+down (θ₁ = 0, ω₁ > 0), found between the two time steps around it. A path that winds through four dimensions
+becomes a pattern of dots: a periodic motion comes back to the same few dots (the *Normal mode* preset gives one),
+a regular one draws closed curves (released from 40° / 0°, two neat arcs), and a chaotic one sprays dots over an
+area (the prototype's 90° / 90° release fills a whole region). With friction, as in the *Lab rig*, the dots
+spiral in as the energy drains away.
+
+Arm 1 swings through straight down only every second or two, so the dots come from a copy of the run stepped on
+ahead of it, for a few milliseconds each frame while the section shows: the same parameters, integrator and time
+step, so the very same motion. It gathers about a thousand crossings in ten seconds, up to 20,000 or 10 hours of
+simulated time. The heading of the plot gives how many, and how far ahead the copy has got. The section starts
+again when the pendulum is put somewhere else (a restart, a preset, a drag, an opened set-up) or the parameters
+change; a rewind keeps it, as the run replays exactly. It is not shown in agent mode, where the motors respond to
+each moment and no copy can run ahead.
+
+### Map of chaos
+
+`M` opens a map over the 3D view: the pendulum released at rest from every pair of starting angles, θ₁ across
+and θ₂ up, each from −180° to 180°, coloured by how soon an arm first goes over the top. Yellow is at once,
+through orange and pink, to purple after a minute; black where neither arm went over within 60 s; slate where
+it never can, because the pendulum has too little energy (its edge is exact: released at rest, an arm can only
+go over the top if the potential energy is at least the least it has with that arm straight up). Between the
+smooth lobes run the fine filaments where the pendulum is chaotic: neighbouring starts go over the top at quite
+different times.
+
+The map is computed on the graphics card, by a compute shader that runs 147,456 pendulums at once (384 × 384)
+with the parameters on the panel, friction and air drag included, a few hundred steps each frame, so the picture
+fills in as their time runs on; for the prototype it takes about a second. Moving a slider or loading a preset
+computes it again. Pointing at it reads out the angles and what happens there, the ring marks where the
+pendulum started, and a click starts the pendulum from that very pixel's angles, as a set-up of its own.
+
+The map is in single precision, with a coarser time step than the simulation itself (4.8 ms for the prototype).
+Checked against the simulation's own double-precision runs on a sample of 400 starts, both agree on which arm goes
+over and when (within 0.05 s) for 95% of them, and for every one that goes over within 5 s. The others lie in
+the chaotic filaments, where any difference grows until the two runs part, as the copies of `K` show; there a
+started run can go over at another time than the map says. It needs a Direct3D 11 graphics card.
+
+### Saving and sharing
+
+The links on the *Presets* heading save and open set-ups and take pictures; each has a key too.
+
+**Set-ups.** `Ctrl`+`S` saves the sliders, the integrator and its time step, and the moment shown (both angles and
+angular velocities) as a few lines of text in a `.dpsetup` file, in *Documents\Double Pendulum* unless you choose
+another folder:
+
+```
+Double Pendulum set-up
+name = Moon swing
+gravity = 1.62 m/s^2
+arm 1 length = 1 m
+...
+angle 1 = 2.0943951023931957 rad (120.0 deg)
+angular velocity 1 = 0 rad/s
+```
+
+Numbers are written with as many digits as they need to read back exactly, so whoever opens the file sees the very
+same run unfold from that moment: the simulation is deterministic. (Opened in a second copy of the simulator, a
+set-up copied 24 seconds into a chaotic prototype run gave angles and speeds identical, to the last digit shown,
+to the first run's 25 seconds later.) `Ctrl`+`O`, a drop on the window or the command line opens one; the
+set-up's name becomes the heading, and double-clicking a slider goes back to the set-up's value. `Ctrl`+`C` puts the
+same set-up on the clipboard as one line (`Double Pendulum set-up: name = Moon swing; gravity = 1.62 m/s^2; ...`),
+to paste in a message; `Ctrl`+`V` opens a set-up from the clipboard, even with other text around it. Lines can
+be left out (they keep their current values; angles and speeds are 0), and values beyond a slider's range are kept
+at its end, with a note saying so. The agent is not part of a set-up: opening one shows the free pendulum.
+
+**Data.** `Ctrl`+`E` (or the *CSV…* link) saves the run as a CSV file, for a spreadsheet, Python or MATLAB: a header
+row, then a row every 10 ms of simulated time, from the start of the run (or the last 10 minutes of it) to the
+moment shown, so a rewind exports the run up to where it was rewound to. The columns, in SI units with a full
+stop for the decimals:
+
+| Column | |
+|---|---|
+| `t_s` | time (s) |
+| `theta1_rad`, `theta2_rad` | the arms' angles from straight down, counter-clockwise; not wrapped, so full turns count |
+| `omega1_rad_s`, `omega2_rad_s` | their angular velocities |
+| `x1_m`, `y1_m`, `x2_m`, `y2_m` | the balls' centres from the pivot (y up) |
+| `speed1_m_s`, `speed2_m_s` | the balls' speeds |
+| `kinetic_J`, `potential_J`, `mechanical_J` | the energies (potential is 0 with both arms hanging) |
+| `lost_J`, `motor_work_J` | energy lost to friction and air drag, and put in by the motors, since the start |
+| `torque1_Nm`, `torque2_Nm` | the motors' torques (agent mode) |
+
+The rows are kept as the run is computed, so they hold what was shown, parameter changes and drags included. To
+read it in Python: `pandas.read_csv("Prototype 2026-12-22 15.48.csv")`. (A spreadsheet set to a decimal comma may
+need to be told the file uses full stops.) Saving the set-up as well (`Ctrl`+`S`) records how the run began.
+
+**Pictures.** `F12` saves the window, just as it shows (without tooltips or what the mouse is over), as a PNG in
+*Pictures\Double Pendulum*, named by date and time, and copies it to the clipboard as well (as a bitmap, and as PNG
+for the programs that take it). A short note at the top of the view says where it went.
+
+**GIFs.** `Shift`+`F12` (or the *GIF* link) records the next 4 seconds of the 3D view, at 30 frames a second and
+at most 720 pixels wide, as a GIF that loops. While it records, the link and the window's title count the seconds
+(neither is in the recording), and pressing it again stops sooner. The GIF is written in the background, saved in
+*Pictures\Double Pendulum* beside the pictures, and copied to the clipboard as a file, so pasting it in a chat or an
+e-mail attaches it. Four seconds of the prototype swinging take about 360 KB: every frame shares one palette and
+holds only what changed since the one before (the stand, the floor and the grid are written once). Recording costs
+a little CPU while it lasts; the encoder is written into the simulator, so it needs nothing extra.
+
+**Arrows.** `F` puts three arrows on each ball, explained by a legend under the set-up's name:
+
+* **velocity** (blue, as the kinetic energy): as long as the way the ball goes in 0.1 s;
+* **weight** (yellow, as the potential energy);
+* **the arms' pull** (pink): the force the arms put on the ball, worked out from the equations of motion as the
+  ball's mass times its acceleration, less its weight and the air's drag.
+
+Forces are drawn per kilogram of ball, all to one scale, so the two balls compare directly: the weight arrow is
+always g long (0.18 of the pendulum's reach), and weight and pull add up to the ball's acceleration (but for the
+drag). With weightless rods and no motors, ball 2's pull lies exactly along its rod: it is the rod's tension
+(pulling) or compression (pushing, when the pendulum stands upright). Heavy rods, bearing friction and above all
+the motors add a sideways push, and in agent mode that is how the policy's torques move the balls. Ball 1's pull
+is that of both arms: rod 1 holds it, and arm 2 hangs from its axle. When the pendulum hangs still, both pulls are
+exactly as long as the weights, and opposite. The arrows stay while paused and follow a rewind; they are hidden
+while a ball is dragged, as the mouse moves it then. An arrow longer than 1.2 times the pendulum's reach is cut to
+that length.
+
+**Motion blur and ghosts.** While the run plays, the arms are blurred as a camera would see them: see-through copies
+of the moving arms are spread over the last 60th of a second (of simulated time), fading with age, so a fast ball
+leaves a short comet and a fast rod sweeps a fan, while the leading edge stays sharp. There are as many copies as keep
+them 1.5 pixels apart, up to 48, and none for an arm that moves less than 2 pixels; a paused frame is sharp. `G`
+shows **ghosts** instead of, or as well as, the blur: six copies of both arms as they were 0.05 to 0.3 s ago, like a
+stroboscope photograph, so the way the lower arm whips past the upper one shows in a single frame. They stay while
+paused, and follow a rewind. Both come from the trail's samples (both angles every 5 ms of simulated time). The
+copies are lit evenly and cast no shadows; they write depth, so where copies overlap only the front one shows, and
+all copies of one shape are drawn together in one instanced draw.
+
+**Sliders:** gravity (0.5–25 m/s², Earth marked), both arm lengths (0.1–2 m), ball masses (0.01–5 kg), rod
+masses (0 = weightless, up to 2 kg), bearing friction, air density (0 = vacuum, sea level marked), time scale and
+integration time step.
+
+### Theme and text size
+
+`L`, or *Light* on the panel's subtitle, switches to a **light theme** (and *Dark* back): a white panel and
+charts, a light grey 3D view, the title bar to match, and the arm and energy colours a shade darker to stand out
+on white. At first the simulator follows the Windows setting for apps (*Settings → Personalization → Colors*).
+
+`Ctrl`+`=` and `Ctrl`+`-` (or *A+* and *A−*) make the **text** larger or smaller, from 80% to 150% in tenths,
+and `Ctrl`+`0` sets it back to 100%. Everything drawn in the window's own units grows with it: the panel, the
+charts, the labels and buttons over the 3D view, the help; the 3D scene keeps its full resolution. The window
+must keep room for the layout (960 × 620 at that size), so a small window allows less than a large or maximized
+one; the notice says when. When the panel no longer fits the window's height, the wheel scrolls it (a thin bar
+at its right edge shows where), while over a slider's track the wheel still nudges the value.
+
+Both are kept between runs.
+
+### Undo
+
+`Ctrl`+`Z` undoes a change and `Ctrl`+`Y` (or `Ctrl`+`Shift`+`Z`) does it again, up to 200 changes back; a notice
+says what was undone. What counts as a change is what is changed on purpose:
+
+- a slider, as one step for a whole drag, for wheel turns or `+` / `-` presses less than 1.5 s apart, or for a typed
+  value or a double-click back to the preset's value; and the integrator. Undoing one sets the value back and the
+  run goes on from where it is;
+- a preset, an opened or pasted set-up, a start from the map of chaos, a throw of a ball, or a restart (`R`).
+  Undoing one of these brings back the run as it was: the set-up, the moment, and for the latest six of them its
+  time, trail, charts and rewind as well (a few MB each; older ones start again from the moment kept).
+
+The view (camera, trail, arrows and the rest), pausing and agent mode are not changes to undo; undoing a preset
+chosen in agent mode brings back the free pendulum.
+
+### Settings kept between runs
+
+When the window closes (or Windows shuts down) the simulator writes a few lines to
+`%APPDATA%\Double Pendulum\settings.ini` and reads them at the next start, so it opens as it was left:
+
+- the window's place and size, and whether it was maximized (a place no screen covers any more is ignored);
+- trail, motion blur, ghosts and arrows, focus mode, the Path / Poincaré choice and the folded panel sections;
+- the theme and the text size;
+- the set-up last used, **from its start**: a preset by its number, or else all of it, as on the clipboard
+  (`Ctrl`+`C`), with the time scale. A run left in agent mode keeps the set-up from before it.
+
+A `.dpsetup` file or a policy named on the command line still starts the run instead. The file is plain text: delete it to
+start as new, and a line it cannot read is skipped.
+
+### Rewind
+
+The program keeps the last minute of the run: a snapshot of the whole simulation every 1/60 s of simulated time
+(its state, parameters, time step, integrator and motor torques, and the agent's state), about 3 900 of them in
+1.5 MB. Drag along the energy chart and the pendulum, both plots and the trail show the run at the time under the
+mouse; a line marks that moment and the curves after it are dimmed. Held past either end of the chart, the mouse
+scrolls it back through the minute (or forward again). Let go and the run goes on from there if it was running
+(`Space` starts it if it was paused): it replays what the pendulum did, a throw, a flip or the agent's swing-up, and
+carries on live when it gets back to the present. The badge counts down to that moment. `←` steps back a frame
+and `→` forward, `Shift` a second at a time, and `End` jumps back to the present.
+
+The replay is exact, not an approximation: the simulation is deterministic, so running on from a snapshot gives
+bit for bit the same motion. To show a moment between two snapshots, the program runs on from the one before
+it. A test build compares each snapshot a replay reaches with what the replay computed: 260 of 260 agreed to
+the last bit for the free pendulum, and 239 of 239 through the agent's swing-up, the policy's decisions and the
+LQR's catch. After an 80-second run, which had already dropped its first 14 seconds, a replay of the whole stored
+66.28 seconds reached 3 903 snapshots, and all 3 903 agreed. What was changed during the run (a slider, the
+integrator, the agent switched off) is in the snapshots, so it is replayed too, and the sliders show the values of
+the moment shown. Changing something while the past is shown drops the recorded future, and the run goes on live
+from there with the change. A restart, a preset, a throw, agent mode or `C` starts a new recording.
+
+### Presets
+
+| Key | Preset | What it shows |
+|---|---|---|
+| 1 | Prototype | The `sim1.cpp` set-up: 1 kg steel balls on 1 m weightless rods, no friction, no air, from 90°/90° |
+| 2 | Lab rig | A tabletop rig: 40 cm and 35 cm aluminium arms (≈12 mm rods), 150 g and 100 g steel balls, ball bearings, still air. It slowly loses energy, as a real one does |
+| 3 | Bars | Two solid aluminium bars, the "chaotic pendulum" seen in science museums |
+| 4 | Inverted | Balanced upside down, nudged by 0.1°: chaos amplifies the tiny difference |
+| 5 | Normal mode | A small swing in the slow normal mode (θ₂ = √2 θ₁): regular, periodic motion |
+| 6 | Whip | A heavy upper arm drives a light lower arm, which whips around |
+
+## The physics
+
+### Model
+
+Two rigid arms swing in parallel vertical planes, as on real double pendulums, so they can pass each other. Arm 1
+hangs from a fixed bearing; arm 2 hangs from a bearing at the end of arm 1. Each arm is a uniform **aluminium rod**
+(2700 kg/m³) with a solid **steel ball** (7850 kg/m³) fixed at its end. The sizes follow from the masses and real
+densities: a 1 kg steel ball is 62 mm across, and a 120 g, 40 cm aluminium rod is 12 mm thick. Each arm is
+therefore a compound pendulum, with its real centre of mass and moment of inertia:
+
+```
+per arm:  m = m_rod + m_ball
+          S = m_rod·L/2 + m_ball·L                                    (first moment about its pivot)
+          J = m_rod·(L²/3 + r_rod²/4) + m_ball·(L² + 2/5·r_ball²)      (moment of inertia about its pivot)
+```
+
+The angles θ₁ and θ₂ are measured from the downward vertical. With d = θ₁ − θ₂, Lagrange's equations give:
+
+```
+[ J1 + m2·L1²     L1·S2·cos d ] [θ1'']   [ −L1·S2·sin d·ω2² − (S1 + m2·L1)·g·sin θ1 ]   [Q1]
+[ L1·S2·cos d     J2          ] [θ2''] = [ +L1·S2·sin d·ω1² −  S2·g·sin θ2           ] + [Q2]
+```
+
+With weightless rods and point-like balls this reduces exactly to the prototype's equations. The test suite checks
+this on 200 000 random states.
+
+### Real-world losses (Q₁, Q₂)
+
+* **Bearing friction:** viscous, with torque −b × the bearing's relative angular velocity. The pivot sees ω₁,
+  and the joint sees ω₂ − ω₁ (equal and opposite on the two arms).
+* **Air drag on the balls:** F = −½ ρ C<sub>d</sub> A |v| v. C<sub>d</sub> = 0.47 (a smooth sphere), and A is
+  the ball's real cross-section.
+* **Air drag on the rods:** the same quadratic law applied along the length of each rod to the velocity component
+  normal to the rod (cross-flow, C<sub>d</sub> = 1.2). For rod 1 this has a closed form. For rod 2, whose points
+  move with both arms, the integral is evaluated with 8-point Gauss–Legendre quadrature.
+
+The power removed by these forces is integrated together with the motion. So *kinetic + potential + dissipated*
+must stay constant, and any change in it is numerical error. The panel shows that error live, as the
+**energy-balance error**.
+
+### Motors (agent mode)
+
+A motor in the pivot (the *shoulder*) turns arm 1 against the mount with torque τ₁, and a motor in the joint (the
+*elbow*) turns arm 2 against arm 1 with torque τ₂, counter-clockwise positive like the angles. The elbow motor
+pushes back on arm 1, so the motors enter Lagrange's equations as **Q₁ += τ₁ − τ₂** and **Q₂ += τ₂**. Their work,
+τ₁·Δθ₁ + τ₂·Δ(θ₂ − θ₁) per step, is exact because the torques are constant during a step. It is counted, so
+*kinetic + potential + dissipated − motor work* stays constant and the energy-balance check keeps working with
+the motors on.
+
+### Numerics
+
+* **4th-order Runge–Kutta** with a fixed 0.5 ms step (2000 steps per simulated second), adjustable from 0.05 to 20 ms.
+* A fixed-step accumulator decouples the physics from the frame rate. 1 simulated second takes 1 real second at
+  ×1.00, at any frame rate.
+* The prototype's **semi-implicit (Euler–Cromer)** method and plain **explicit Euler** are included for comparison
+  (`I` key). Their energy errors are visible straight away.
+* If the motion blows up (e.g. explicit Euler with a large step), the run stops at the last good state and says so.
+  Press `Space` to restart.
+* The normal-mode periods come from the linearised equations: det(K − ω²M) = 0.
+
+## Validation
+
+`physics_tests.exe` checks the engine against independent physics. These are the latest results:
+
+| Check | Result |
+|---|---|
+| Point-mass limit = the prototype's equations (200 000 random states) | max relative difference 3·10⁻¹⁴ |
+| Equations satisfy Lagrange's equations (rods, balls, friction, drag; finite differences) | residual 7·10⁻⁸ |
+| Slow normal mode period vs theory, T = 2π/√((2−√2)g/L) | 2.6210526 s vs 2.6210524 s |
+| Fast normal mode period vs theory, T = 2π/√((2+√2)g/L) | 1.0856775 s vs 1.0856755 s |
+| 90° swing of a compound pendulum vs the exact elliptic-integral period | 2.0682814 s, relative error 6·10⁻¹³ (the small-angle formula would say 1.7523 s) |
+| Energy conservation, 60 s of chaotic motion, RK4 at 0.5 ms | relative error 9·10⁻¹¹ (prototype set-up), 2·10⁻⁹ (compound bars) |
+| The same with the prototype's Euler–Cromer at 1 ms | 17 % and 37 % |
+| Time reversibility: 3 s forward, then 3 s backward through chaos | back to the start within 2·10⁻¹³ rad |
+| Friction and drag only ever remove energy (lab rig, 60 s) | never rose; 89 % dissipated; balance error 6·10⁻¹⁰ |
+| Motors: holding torques at 1000 random angles; 30 s of random torques with friction and drag | arms stay still (acceleration below 2·10⁻¹⁴ rad/s²); balance error with the motor work 3·10⁻¹⁰ |
+| Measured convergence order | RK4: 4.01, Euler–Cromer: 1.00 |
+
+It also reports the chaos: two runs of the prototype that start 10⁻⁹ rad apart differ by 0.1 rad after 24 s.
+That's why the long-term motion of a real double pendulum cannot be predicted, even though the simulation of a
+given start is accurate.
+
+## The PPO agent
+
+Press **`A`** (or the *Agent* button) and the pendulum gets two motors. One sits in the pivot (the *shoulder*,
+±15 N·m) and drives arm 1; the other sits in the joint (the *elbow*, ±10 N·m) and drives arm 2 against arm 1. A
+neural network trained with PPO sets both torques 50 times a second. From hanging at rest, it swings the pendulum up
+in about a second and balances it upside down. Drag a ball and throw it, and the agent catches the pendulum again
+([Results](#results) shows how hard a throw it handles).
+The motors appear on the rig: behind the bearing block for the shoulder, on the elbow's axle for the elbow. Their
+torques are drawn as arcs around the bearings, with an arrowhead the way they turn (arm 1's colour for the
+shoulder, arm 2's for the elbow), and listed in the panel. The motors' work enters the energy accounting.
+
+* Agent mode runs on the pendulum the policy was trained on (by default the prototype's), and it takes over the
+  motion as it is. `R` then starts a swing-up from hanging at rest; after a throw, it replays the throw.
+* The sliders still work, so you can see how the policy copes with a pendulum it was not trained on: heavier
+  balls, friction, air, other gravity. Loading a preset switches the agent off.
+* The policy is read from `policy.ckpt` next to `DoublePendulum.exe`. You can also name a file on the command line
+  (`DoublePendulum.exe runs\seed2.ckpt`) or drop a `.ckpt` file on the window. The file is watched: while
+  `ppo_train` runs, the window switches to every better policy as soon as it is saved, so you can watch the agent
+  learn.
+* A policy trained with `--lqr-handover 1` hands the pendulum to an LQR controller near the top (see
+  [LQR handover](#lqr-handover)); the badge then reads *LQR*.
+
+### The task
+
+| | |
+|---|---|
+| Motors | Shoulder ±15 N·m, elbow ±10 N·m. Holding both arms out level would take 29 N·m at the shoulder, so the agent has to pump energy in by swinging |
+| Observation | cos θ₁, sin θ₁, cos θ₂, sin θ₂, ω₁, ω₂, normalised with their running mean and variance |
+| Action | One number per motor, clipped to [−1, 1] and scaled by the motor's limit. It is held for 20 ms (50 Hz control), as a digital controller would |
+| Physics | The simulator's own engine: RK4 with 2 ms steps, 10 per action |
+| Episode | 10 s. Half start hanging (within ±0.05 rad and rad/s), half in a random state (any angles, speeds up to 2 rad/s). `--upright-start` can start a share near upright instead, as a curriculum (off by default) |
+| Reward per second | h + u − 0.02·u·(ω₁² + ω₂²) − 0.01·\|a\|². Here h is the tip height (0 hanging … 1 upright), u = exp(−(e₁² + e₂²) / (2·0.3²)) with e₁, e₂ the arms' angles from upright, and a is the action |
+| Termination | An arm turning faster than 20 rad/s (a safety cut-out). The time limit is a *truncation*: the motion would have gone on, so the learner bootstraps from the value of the last state |
+| Success | Both arms within 10° of upright for 2 s without a break. The time to success is when that stretch began |
+
+### Training
+
+```bat
+ppo_train                          :: train with the defaults (5 M steps) into policy.ckpt
+ppo_train --total-steps 2e6 --seed 7 --out runs\seed7.ckpt
+ppo_train --actuation elbow --lqr-handover 1 --gamma 0.995 --out runs\my_acrobot.ckpt   :: the acrobot, LQR near the top
+ppo_train eval policy.ckpt         :: 100 episodes on seeds never seen in training
+ppo_train eval policy.ckpt --random-start 1 --start-speed 6    :: ...from random states, up to 6 rad/s
+ppo_train eval policy.ckpt --upright-start 1 --upright-noise 0.1   :: ...the balance alone, from near upright
+ppo_train export policy.ckpt       :: policy.onnx and policy.json, for other programs
+ppo_train options                  :: every option, with its default
+```
+
+Each update prints one line: the return and success rate of the last 100 training episodes, the losses, the
+entropy, the approximate KL divergence, the clip fraction, the explained variance and the policy's standard
+deviation. The same values go to a CSV file next to the checkpoint (`policy_log.csv`). Every 10 updates, the
+deterministic policy is evaluated on 20 fixed hanging starts. It is saved if it is the best so far: more
+successes first, then a higher return. `Ctrl+C` stops after the current update, and the best policy is already on
+disk. When a new run first saves over an existing checkpoint, the old one is kept as `.bak`.
+
+Training is reproducible: the same seed gives bit-identical networks, whatever the number of threads. With the
+defaults it runs at about 11 500 steps per second on the 8 threads of a mid-range laptop CPU (i5-1135G7), so the
+5 M steps take about 7 minutes. On battery power the same laptop ran three to four times slower. The
+agent can swing up after a few hundred thousand steps; the rest of the run makes it faster and steadier.
+
+`ppo_train options` lists all 56 options. The pendulum and the task can be changed as well. For example,
+`--length1 0.5 --ball2 0.2 --friction 0.001 --air-density 1.225` trains for another pendulum, `--torque1 8`
+weakens the shoulder motor, and `--actuation elbow` leaves only the elbow motor (the "acrobot": PPO alone learns its
+swing-up but not its balance; with `--lqr-handover 1` an LQR controller takes over near the top, see
+[The acrobot](#the-acrobot-elbow-motor-only)).
+A checkpoint stores its whole configuration, so the simulator always runs a policy on the pendulum it was trained
+for.
+
+### Results
+
+The shipped `policy.ckpt` is what `ppo_train` produces with the default settings (seed 1). It is the best of that
+run's evaluations, reached after 3.97 M of its 5 M steps. These are its results with `ppo_train eval` on 1000
+seeds never used in training:
+
+| Start | Success | Time to success (mean / worst) | Upright at the end |
+|---|---|---|---|
+| Hanging nearly at rest | 1000 / 1000 | 0.96 s / 1.00 s | 1000 / 1000 |
+| The same, with sampled (exploring) actions | 1000 / 1000 | 0.97 s / 1.02 s | 1000 / 1000 |
+| Random state, speeds up to 2 rad/s (as in training) | 1000 / 1000 | 1.92 s / 6.12 s | 1000 / 1000 |
+| Random state, speeds up to 6 rad/s | 1000 / 1000 | 2.09 s / 7.44 s | 1000 / 1000 |
+| Random state, speeds up to 10 rad/s | 995 / 1000 | 2.27 s / 7.14 s | 996 / 1000 (4 safety cut-outs) |
+
+The run's log (`policy_log.csv`) shows how it learned:
+
+* After 246 k steps, all 20 evaluation swing-ups succeeded for the first time, taking 3.0 s on average.
+* By 410 k steps the swing-up took 1.08 s.
+* By the end of the run it took 0.96 s, and the policy's standard deviation had shrunk from 1.0 to 0.13.
+
+Two more seeds, trained for 1.5 M steps, also had all 20 evaluation swing-ups succeed after 287 k steps. Their best
+policies swing up from hanging in 1000 / 1000 new episodes, in 1.04 s (seed 2) and 1.02 s (seed 3) on average.
+
+### The acrobot (elbow motor only)
+
+`ppo_train --actuation elbow` trains the same task with only the elbow motor (±10 N·m). On its own, PPO learns the
+swing-up but not the balance; with an LQR controller taking over near the top, 99.8 % of the swing-ups end balanced
+(see [LQR handover](#lqr-handover)). Without the LQR, these are three runs, tested on 1000 new seeds each:
+
+| Run | From hanging | Balance alone: starts off upright by up to 0.02 rad and rad/s | ... up to 0.05 |
+|---|---|---|---|
+| Default settings, 5 M steps (`runs/acrobot.ckpt`) | 3.0 % | 16.6 % | 6.6 % |
+| Curriculum: half the starts near upright (`--upright-start 0.5 --upright-noise 0.05`), initial standard deviation 0.37, 10 M steps | 0.4 % | 13.3 % | 5.5 % |
+| The same with γ = 0.995 (`runs/acrobot_curriculum.ckpt`) | 6.5 % | 21.3 % | 9.7 % |
+| For comparison: an LQR controller (linearised at the top, 50 Hz, clipped to ±10 N·m) in the same environment | (cannot swing up) | 100 % | 76 % |
+
+The swing-up is quick: the default policy reaches the top about 2.3 s after starting from hanging. Holding it there
+is the problem. The elbow motor cannot push against the ground. It can only bend arm 2 to move the centre of mass,
+and 10 N·m barely holds arm 2 out level (that takes 9.81 N·m). Even the LQR controller, started near upright, is
+sure to catch the pendulum only within about 2° and a few hundredths of a rad/s of it, and it needs about 4 N·m per
+degree of tilt of arm 1. A policy has to learn this narrow, high-gain feedback, and has to steer its swing-up into
+that small window.
+
+A likely reason why PPO did not learn it: the policy's exploration noise shrank long before the balance was
+learned, to a standard deviation of 0.015 of full torque in the curriculum runs. PPO's clipping then lets the policy
+change only a little per update. Much longer training, an entropy bonus (`--ent-coef`) to keep exploring or a
+sharper upright reward (`--upright-sigma`) might still help; none of them was tried. What does work is the usual
+engineering answer, the handover below.
+
+### LQR handover
+
+`--lqr-handover 1` lets the network swing the pendulum up, and near the top a linear-quadratic regulator (LQR,
+`rl/lqr.hpp`) takes over the motors. The LQR is designed from the task's own physics when training or the simulator
+first needs it, which takes about a second:
+
+1. One control step (the torques held for 20 ms, RK4 as in training) is linearised around upright at rest, by
+   central differences.
+2. The discrete Riccati equation is solved by iteration, with weights Q = diag(10, 10, 1, 1) on the arms' angles
+   from upright and their angular velocities, and R = 1 per (N·m)² of torque. For the acrobot the gain comes out at
+   245.6, 121.8, 93.5 and 57.1 N·m per rad and rad/s, the same as an independent design in Python with SciPy.
+3. Where the clipped controller works is measured by simulating the full physics: the region V(x) = xᵀPx ≤ c of
+   its cost-to-go, with c the largest value for which all of 128 test states on the region's boundary are caught.
+   For the acrobot, the region reaches 0.5° to 12.8° from upright at rest, depending on the direction, and 99.7 % of
+   the states inside it are caught.
+
+`--lqr-lookahead` sets when the LQR takes over:
+
+* **Look-ahead** (the default, 3 s). Before each control step in which the network drives and both arms are above
+  horizontal, the LQR is simulated from the current state for up to 3 s, with the same physics. If the simulation
+  catches the pendulum (V falls below c/1000 before an arm falls past horizontal), the LQR takes over. It keeps the
+  motors as long as V stays at or below the highest value the simulation predicted; in training the pendulum
+  follows the prediction exactly. If V goes higher (in the simulator, when you push the pendulum), it looks ahead
+  again, and hands the pendulum back to the network if it can no longer catch it. For the acrobot at rest this
+  reaches 2.2° to 52.4° from upright, and it also catches many moving states outside the region.
+* **Region** (`--lqr-lookahead 0`). The LQR takes over inside the region V ≤ c and keeps the motors until V passes
+  50c (on the way to a catch V can rise to about 40c).
+
+The look-ahead trusts the model completely. That holds here, where it simulates the same physics as the
+environment; on a real pendulum, model errors would make some of the catches it predicts fail.
+
+The handover is part of the environment, so training learns to steer the swing-up to where the LQR can catch it.
+These are the results from hanging on 1000 new seeds: the success rate in 10 s, and the mean time to success.
+
+| Elbow motor only | Region rule | Look-ahead rule |
+|---|---|---|
+| Trained without handover (`runs/acrobot.ckpt`; 3.0 % without the LQR) | 9.4 %, 2.4 s | 60.1 %, 2.8 s |
+| Trained with the region rule, γ = 0.99 (`runs/acrobot_lqr.ckpt`) | 62.4 %, 4.7 s | 80.6 %, 2.6 s |
+| Trained with the region rule, γ = 0.995 (`runs/acrobot_lqr_g995.ckpt`) | 71.9 %, 2.3 s | **99.8 %, 2.6 s** |
+| Trained with the look-ahead rule, γ = 0.995 (`runs/acrobot_lookahead.ckpt`) | 5.9 %, 7.1 s | 99.6 %, 5.0 s |
+
+Under the region rule, every failed swing-up of the γ = 0.995 policy came within 10° of upright, and half of them
+within 3.2°: near-misses just outside the region. The look-ahead catches them without retraining. Training again
+with the look-ahead in place (same settings and seed) did not do better: that policy succeeds about as often, but
+swings up in 5.0 s instead of 2.6 s, and it depends on the look-ahead (5.9 % under the region rule). With 20 s
+instead of 10, none of the look-ahead numbers changes, and only two region-rule numbers change, a little
+(62.4 % → 64.4 %, 5.9 % → 6.0 %): the policies catch the pendulum on their first approach, or rarely later.
+`ppo_train eval` also takes `--lqr-lookahead`, so `--lqr-lookahead 0` measures a policy under the region rule.
+
+Watch the best one with `DoublePendulum.exe runs\acrobot_lqr_g995.ckpt`. The badge reads *LQR* while the
+controller holds the pendulum. The header's "60 % of its tests" is the share of the 20 test swing-ups it was chosen
+on during training, which used the region rule.
+
+### Exporting a policy
+
+```bat
+ppo_train export policy.ckpt                                :: policy.onnx and policy.json
+ppo_train export runs\acrobot_lqr_g995.ckpt --out acrobot   :: acrobot.onnx and acrobot.json
+python check_export.py policy.json                          :: checks both files against the C++ policy
+```
+
+`ppo_train export` writes a trained policy as two files for other programs. The shipped policy's two files are in
+this folder, and the best acrobot's (`acrobot_lqr_g995`, with its LQR) are in `runs/`.
+
+* **`policy.onnx`**: the policy network as an ONNX model (opset 13, float32) with the observation normaliser built
+  in, so it takes raw observations. Input `observation` [N, 6]; outputs `action` [N, motors], the action the agent
+  runs, in [−1, 1]; `value` [N, 1], the critic's estimate; and `action_mean` [N, motors], the action before the clip.
+  It uses five common operators (Sub, Div, Clip, Gemm, Tanh), so any ONNX runtime can run it; it was tested with
+  onnxruntime. Its metadata records the motors, their torque limits, the control period and the configuration.
+* **`policy.json`**: every number of the policy, in full double precision. The network's parameters carry the names
+  CleanRL's PPO gives them, the usual PyTorch form of the skeleton's actor mean, learned log std and critic
+  (`actor_mean.0.weight` [64, 6] … `actor_mean.4.bias`, `actor_logstd` [1, motors], `critic.0.weight` …
+  `critic.4.bias`), so `load_state_dict` takes them as they are. The file also holds the normaliser (`mean`, `var`,
+  `count`, `epsilon`, `clip`), the observation and action layouts, the whole configuration, a handover policy's LQR
+  (gain K, cost matrix P and takeover rule) and 8 worked examples: states with the observation, action and value the
+  C++ policy computes for them.
+
+The observation is cos θ₁, sin θ₁, cos θ₂, sin θ₂, ω₁, ω₂ (rad/s), each angle measured from hanging straight down,
+counterclockwise. Each motor's torque is its action times its torque limit, held for 20 ms. For `policy.ckpt`:
+
+```python
+import numpy as np, onnxruntime as ort
+policy = ort.InferenceSession("policy.onnx")
+obs = np.array([[1, 0, 1, 0, 0, 0]], np.float32)    # hanging at rest
+action, value, action_mean = policy.run(None, {"observation": obs})
+torques = action[0] * [15, 10]                       # N·m: shoulder, elbow
+```
+
+`check_export.py` rebuilds the policy three ways and compares each with the worked examples: in NumPy from the
+`.json` (to 2·10⁻¹⁵), with onnxruntime from the `.onnx` (to 6·10⁻⁷, as float32 allows), and as a PyTorch module
+loaded with `load_state_dict(strict=True)` (to 2·10⁻¹⁵). For a handover policy it checks the LQR too. It needs only
+NumPy, and uses onnxruntime and PyTorch when they are installed; `--save-pt FILE` also saves the policy for
+`torch.load`. The script doubles as an example of using both files from Python.
+
+The ONNX model holds only the network. A handover policy's LQR is in the `.json`: its action is clip(−K x, −1, 1),
+where x holds the arms' angles from upright and their speeds, and its region rule compares xᵀP x with a threshold.
+The look-ahead rule (the default) also simulates the pendulum, whose parameters are in the configuration. The numbers
+the export computes (the LQR, and the examples' outputs) can differ in their last digits between a g++ and a Visual
+Studio build, whose maths libraries differ. The parameters, the normaliser and the `.onnx` file are identical.
+
+`rl_tests.exe` checks the export with no other software: it decodes the `.onnx` file and runs its graph with its own
+float32 code, and reads the `.json` back with a strict parser (see [PPO checks](#ppo-checks)). To test that check,
+five bugs were planted one at a time in a copy of the exporter: numbers written with too few digits, transposed
+weights, a missing square root in the normaliser, a hard-coded clip, and unclipped worked examples. The check failed
+on each one, and named the file that was wrong.
+
+### From the Python skeleton to C++
+
+The code keeps the skeleton's modules, names and return values. Each Python file became a header in `rl/`, and the
+pieces PyTorch and Gym would have provided are written out as well.
+
+| Skeleton | C++ | Notes |
+|---|---|---|
+| `config.py` `Config` | `rl/config.hpp` `Config` | All of the skeleton's fields, plus the network size, evaluation and output settings and the task (`EnvConfig`). Every field is a command-line option and is saved in the checkpoint |
+| `networks.py` `ActorCritic` | `rl/networks.hpp` | Gaussian policy: a tanh MLP for the mean and a learned, state-independent log std; a separate tanh MLP critic; orthogonal initialisation. `get_value` gives values of shape [N]. `get_action_and_value` returns action, log_prob, entropy and value; it samples, or scores a given action. `act` gives the mean action for evaluation. `backward` is the hand-written gradient |
+| `normalize.py` `RunningNorm` | `rl/normalize.hpp` | `update` (parallel mean/variance merge, Chan et al.), `normalize` (with clipping), `state_dict` / `load_state_dict`, saved with the checkpoint |
+| `buffer.py` `RolloutBuffer` | `rl/buffer.hpp` | `add`, `compute_gae(last_value, last_done, gamma, lam)`, `minibatches(batch_size)`: obs, actions, old_logp, advantages, returns (and the old values, for the optional clipped value loss) |
+| `rollout.py` `collect_rollout` | `rl/rollout.hpp` | Returns last_obs, last_done and stats (episode returns, lengths, successes). Terminated and truncated episodes are told apart: a truncated step's reward gets γ·V(final observation) added, a terminated one gets nothing |
+| `ppo.py` `ppo_update` | `rl/ppo.hpp` | Returns policy_loss, value_loss, entropy, approx_kl, clip_fraction and explained_variance (and the gradient norm) |
+| `evaluate.py` `evaluate` | `rl/evaluate.hpp` | Returns success_rate, mean_time_to_success and per-seed results; deterministic or sampled actions |
+| `train.py` `train` | `rl/train.hpp` | Seeds, environment setup, the update loop, linear LR annealing, console and CSV logging, checkpoints of the best policy |
+| (PyTorch, Gym) | `rl/nn.hpp`, `rl/env.hpp`, `rl/task.hpp`, `rl/parallel.hpp`, `rl/checkpoint.hpp` | Matrices, MLP forward and backward passes, orthogonal initialisation, Adam, gradient clipping and random numbers; the environment and the task's pieces (observation, action, reward, success); a thread pool; the checkpoint file format |
+
+### Implementation notes
+
+* **PPO:** the clipped surrogate objective (ε = 0.2) with GAE (γ = 0.99, λ = 0.95). Advantages are normalised per
+  minibatch. The loss is policy loss + 0.5 × value loss − ent_coef × entropy (ent_coef is 0 by default; PPO2's
+  clipped value loss is available with `--clip-vloss`). Each update runs 10 epochs of 512-sample minibatches over
+  a rollout of 16 environments × 256 steps. The global gradient norm is clipped to 0.5, and Adam (lr 3·10⁻⁴,
+  ε = 10⁻⁵) anneals linearly to 0. `--target-kl` ends an update early.
+* **Diagnostics:** approx_kl = mean((r − 1) − log r), which is never negative and has low variance; explained
+  variance = 1 − Var(R − V) / Var(R).
+* **Networks:** 64-64 tanh hidden layers for both actor and critic (9 413 parameters), orthogonal initialisation
+  with gain √2, 0.01 for the action mean and 1 for the value, and an initial log std of 0. The backward pass is
+  written by hand and checked against finite differences.
+* **Speed:** environments step in parallel, and so do the slices of each minibatch. The work is split into a
+  fixed number of parts and combined in a fixed order, so results do not depend on the thread count.
+* **Checkpoints:** a binary file with the configuration as text, the network, the normaliser statistics and the
+  training record, protected by a checksum. It is written to a temporary file and then renamed into place, so a
+  reader never sees half a file. That is what lets the simulator reload it while training runs.
+
+### PPO checks
+
+`rl_tests.exe` checks every part against independent maths. These are the latest results:
+
+| Check | Result |
+|---|---|
+| Random numbers (xoshiro256\*\*, Box–Muller): reproducible; moments of 10⁶ samples | uniform: mean 0.4999, variance 0.08338 (1/12 = 0.08333); normal: mean 0.0004, variance 0.9990, kurtosis 3.000 |
+| Orthogonal initialisation, 5 shapes | rows or columns orthonormal (× gain) to 2·10⁻¹⁵ |
+| MLP back-propagation vs finite differences, all 111 parameters of a 5-7-6-3 tanh network | max error 3·10⁻¹⁰ of the largest gradient |
+| The whole PPO loss vs finite differences, all 673 parameters (actor, log std, critic), 70 % of the ratios clipped | max error 4·10⁻¹⁰ (plain value loss) and 5·10⁻¹⁰ (clipped value loss); bit-identical with 4 threads |
+| Gaussian policy: log-probabilities vs the formula; 200 000 samples | log-prob error 4·10⁻¹⁵; sample mean within 0.001 sd, spread within 0.24 %; entropy 2.6379, Monte Carlo estimate 2.6339 |
+| GAE vs explicit sums of TD errors, with random episode ends | 1·10⁻¹⁵; with λ = 1 the returns equal the discounted reward sums (8·10⁻¹⁶) |
+| Running normaliser: 12 batches vs the statistics of all the data | 8·10⁻¹⁵ |
+| Adam vs its formulas; a badly scaled quadratic; gradient clipping | 2·10⁻¹⁶; minimum found to 9·10⁻¹⁶; a norm of 5 clipped to 0.5 |
+| Minibatches | every sample exactly once, with all its fields |
+| Environment with the motors off vs the simulator's own steps (rods, friction, drag) | identical to the last bit; holding torques keep the arms still (drift 0) |
+| Episodes | the time limit truncates (after 50 steps of a 1 s episode); 25 rad/s trips the cut-out; rewards and success timing as specified; start states come out in the asked shares (hanging / random / near upright) |
+| Rollouts | only time-limit ends get γ·V(final observation) added; cut-outs get nothing; done flags mark each episode's first step |
+| Checkpoints and options | read back bit-identical; a flipped bit or a cut-short file is refused; bad options are rejected |
+| PPO on a contextual bandit with a known best action | mean squared miss 0.893 before, 0.0022 after 60 updates |
+| LQR design, for the elbow motor alone and for both motors: the linear model against a control step of the full physics; the gain and Riccati equations; the closed loop | the linear model is off by 4·10⁻⁸; residuals 7·10⁻¹⁷ and 9·10⁻¹³; 10 s of the closed loop shrink any state 10⁸-fold |
+| LQR handover, elbow motor | Region rule: 299 of 300 states spread through the measured region are balanced by the LQR alone. Look-ahead rule: of 400 states near the top (both arms within 15°, turning at up to 1 rad/s), the LQR takes over in exactly the 46 that its look-ahead says it catches, only 8 of them inside the region, and balances all 46 without letting go. Away from the top the motors get the policy's actions, bit for bit as without handover |
+| Export, for a policy with both motors and one with the elbow alone and the LQR | ONNX file: decodes to the expected graph; every weight and bias is the float32 of the policy's; run in float32 on 64 states each (79 observation values at the normaliser's clip), it gives the policy's actions and values to 2·10⁻⁷. JSON file: parses strictly; every parameter (by PyTorch name and shape), the normaliser, the LQR and the 8 worked examples read back bit for bit |
+| Determinism | 3 full updates (rollouts, GAE, epochs): bit-identical networks with 1 and with 5 threads |
+
+## What changed from the prototype
+
+| | `sim1.cpp` (prototype) | This simulator |
+|---|---|---|
+| Output | None (computes 5 s of motion and exits) | Real-time 3D graphics, readouts, charts, interaction |
+| Bodies | Point masses on weightless rods | Real rods and balls with their mass distribution; with weightless rods and point-like balls the engine reproduces the prototype exactly |
+| Integrator | Semi-implicit Euler, 1st order; 17 % energy error in 60 s | RK4, 4th order; ~10⁻¹⁰ energy error in 60 s |
+| Losses | None | Bearing friction, air drag on balls and rods, with energy accounting |
+| Timing | A fixed 5000 steps | Real time, adjustable from 0.05× to 4× |
+| Portability | Uses `M_PI` (not standard C++) | Standard C++17 physics engine; the GUI builds with g++ or MSVC |
+| Checks | None | Test suite against analytical results |
+| Control | None | Motors in both bearings, driven by a PPO agent trained from scratch |
+
+## Files
+
+| File | Contents |
+|---|---|
+| `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
+| `pendulum_sim.cpp` | The Windows application (Win32 + Direct3D 11 + Direct2D + DirectWrite): the window, the scene, navigation, the panel and charts |
+| `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
+| `physics_tests.cpp` | The physics validation suite |
+| `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
+| `ppo_train.cpp` | The trainer, evaluator and exporter (console) |
+| `rl_tests.cpp` | The PPO checks |
+| `check_export.py` | Checks exported files with NumPy, onnxruntime and PyTorch; an example of using them from Python |
+| `policy.ckpt` | The trained agent that agent mode runs (`policy_log.csv`: its training log) |
+| `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
+| `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
+| `build.bat` | Build script (g++ or Visual Studio) |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe` | Ready-built programs |
+| `sim1.cpp` | The original prototype, unchanged |
+| `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
+
+The physics engine and the PPO code have no Windows dependencies, so they can be reused in a console program or with
+any other graphics library.
+
+### The 3D view
+
+The world follows Blender's conventions: metres, Z up, and the front view (numpad 1) looking along +Y, so the arms
+swing across the view as in the 2D picture of a double pendulum. Arm 1 swings just in front of its bearing block,
+and arm 2 swings in front of arm 1, on an axle out of ball 1. This is how real double pendulums let the arms pass
+each other, and in 3D it can be seen. The arms and balls are drawn at their real sizes; only very thin rods and
+small balls are drawn thicker, so that they stay a few pixels wide. The stand (base plate, post and bearing block)
+is not part of the physics: it is sized to suit the pendulum.
+
+`viewport3d.hpp` draws the scene with Direct3D 11, then Direct2D draws the panel, the charts and the text over it
+on the same device. Its shaders are compiled when the program starts (`d3dcompiler_47.dll`, part of Windows).
+The metal parts reflect a photo studio that the shader makes up from the direction alone: a dark grey floor, light
+walls that meet it at the horizon, a large softbox where the key light is, a tall strip light and a dim panel.
+Polished steel shows it sharply and brushed aluminium blurred: the blur follows each material's roughness, and how
+much a rough surface reflects comes from Karis's fit of the split-sum integral, as in physically based real-time
+renderers. Painted parts (the stand and the paint on the balls) are lit as in Blender's solid view, by the key light
+that casts the shadows, a fill light that follows the view and light from the sky, with a faint gloss of the
+studio. Where a surface turns a lot within a pixel, as on small balls and thin rods, its reflection is blurred to
+match, so highlights do not sparkle as the pendulum moves. The objects get Blender-like dark outlines (inverted
+hulls), and an orange one for the arm being dragged. Their shadows, on the floor and on each other, are worked out
+per pixel from capsules that stand in for the parts, with a penumbra that widens with the distance from the part. The grid is drawn per pixel in one full-screen pass, with lines every
+10 m, 1 m, 10 cm and 1 cm that fade in as you zoom close enough to see them. Lines (the trail, the reach arcs,
+the torque arcs) are antialiased screen-space strips. The image is drawn with 4× multisampling where the graphics
+card supports it.
+
+If the 3D renderer cannot be started (for example if `d3dcompiler_47.dll` is missing), the window says why and
+everything else keeps working.
+
+## Assumptions and limits
+
+* Rigid arms and bearings: no flexing, no play.
+* Bearing friction is viscous (proportional to speed). Real ball bearings also have a small constant friction
+  torque, which would eventually stop the swing completely.
+* The drag coefficients are constant, which is accurate for Reynolds numbers of about 10³–2·10⁵, i.e. normal
+  swinging speeds. Very slow motion has relatively more drag in reality, but at those speeds drag is negligible
+  anyway.
+* Air buoyancy and the air carried along by the balls are ignored. Air is about 1/6400 as dense as steel.
+
+## Performance
+
+The physics takes about 0.03 ms per frame. Drawing runs at the display's refresh rate, and most of a frame's work
+is drawing the panel, the charts and the labels with Direct2D. So the program keeps what changes seldom:
+
+* The side panel, the labels and controls over the 3D view, and the charts' grids and labels are recorded as lists
+  of drawing calls, and what each list draws is kept in a bitmap. While a frame's list is the same as the last
+  one's, the bitmap is shown, with only the readouts that change all the time drawn over it. A list that changes
+  every frame (a slider being dragged, the view turning) is drawn directly instead.
+* The charts' curves are kept tessellated on the graphics card (Direct2D 1.2 geometry realizations; before Windows
+  8.1 they are drawn afresh). The energy chart's curves are made again about once a second and moved along as the
+  chart scrolls, and the configuration path is kept in stretches of 64 points; only the newest samples are
+  tessellated every frame.
+* The motion blur's and the ghosts' copies (up to a few hundred parts) are drawn with instancing, a couple of draw
+  calls a frame. The blur costs no measurable CPU time and about 2 % more of the graphics card.
+
+Frames look as they did before. Compared pixel by pixel with the earlier build at the same moments, the panel, the
+labels and the 3D view differ by at most 1 level in 255 (rounding). The curves differ only in the antialiasing of
+some edge pixels, where the balance curve's dashes start, and where the configuration path's stretches join.
+
+On a mid-range laptop (i5-1135G7, with its integrated graphics, on mains power), with the energy chart full, the
+simulator uses about 46 % of one core: 7.7 ms per frame, down from 11.1 ms. Agent mode uses about 40 % (from about
+60 %), and focus mode about 23 % (from about 33 %). The graphics card is about 21 % busy (27 % in focus mode),
+mostly drawing the 3D view. When the simulation is paused and nothing on screen is changing, the program waits for
+input and uses no CPU. In agent mode, the policy's network runs 50 times per simulated second; each run takes a few
+microseconds.
+
+A profiling build shows where a frame's time goes:
+
+```bat
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
+```
+
+Every 600 frames it adds a report to `dp_profile.txt` in the temp folder. The report gives:
+
+* the main thread's time in each part of a frame: the 3D view, its overlay, each chart, the panel, presenting;
+* the text layouts, shapes and paths made;
+* the CPU time of the program's other threads, mostly the graphics driver's.
+
+Training runs at about 11 500 environment steps per second on 8 threads (i5-1135G7); each of those steps is 10 RK4
+steps of the physics. One PPO update (4096 steps, then 10 epochs over them) takes about 0.36 s. Evaluation needs
+no learning and is much faster: `ppo_train eval` runs 1000 ten-second episodes in about 1.2 s.
