@@ -55,6 +55,7 @@ struct Findings {
     int    checks = 0;
     std::vector<std::string> flags;             // the checks for cheating that found something
     bool   lifts = false;
+    bool   swings = false;                      // it swings up, and these motors have no slow way up
 };
 
 // ---- Controllers -------------------------------------------------------------------------------------------
@@ -755,11 +756,20 @@ void wayUp(const Checkpoint& ck, ThreadPool& pool, Findings& found) {
         }
         const double limit1 = e.actuation == Actuation::Elbow ? 0.0 : e.torque1, limit2 = e.actuation == Actuation::Shoulder ? 0.0 : e.torque2;
         found.lifts = drop < 0.02 && back == 0 && shoulder <= limit1 && elbow <= limit2;
+        // Lifted slowly, each arm has to pass the level pose. Holding arm 2 there takes all of its weight's pull at the elbow;
+        // holding arm 1 there takes, at the shoulder, at least its own pull less the most that arm 2 can pull the other way.
+        const double level2 = B.S * e.gravity, level1 = (A.S + B.m * A.L) * e.gravity - level2;
+        found.swings = !found.lifts && (limit1 < level1 || limit2 < level2);
         std::printf("    On the way up from hanging the tip sinks by at most %.1f %% of the full height, and arm 1 turns back\n"
-                    "    %.2f times a run. Holding the poses it passes through takes up to %.1f N m at the shoulder (its motor has %.0f)\n"
-                    "    and %.1f N m at the elbow (%.0f): %s\n\n",
+                    "    %.2f times a run. Holding the poses it passes through takes up to %.1f N m at the shoulder (its motor has %.3g)\n"
+                    "    and %.1f N m at the elbow (%.3g): %s\n",
                     100.0 * drop, back / static_cast<double>(h.size()), shoulder, limit1, elbow, limit2,
-                    found.lifts ? "it LIFTS the pendulum, which these motors can, and does not swing it." : "it has to swing.");
+                    found.lifts ? "it LIFTS the pendulum, which these motors can, and does not swing it."
+                                : "it SWINGS the pendulum up.");
+        if (found.swings)
+            std::printf("    It has to: a slow way up passes a pose with arm 1 level, which takes at least %.1f N m at the shoulder,\n"
+                        "    and one with arm 2 level, which takes %.1f N m at the elbow.\n", std::max(0.0, level1), level2);
+        std::printf("\n");
     }
     struct Case {
         const char*                     name;
@@ -833,7 +843,10 @@ void summary(const Checkpoint& ck, const std::vector<std::string>& changes, long
                     f.unearnedInLog ? "Its own training" : "The repeated training", f.unearnedReturn, f.unearned, f.ofReturn);
     if (f.lifts)
         std::printf("                    The motors are strong enough to lift the pendulum straight up, so it never learned to swing.\n");
+    if (f.swings) std::printf("                    It learned to swing: the motors are too weak to lift the pendulum slowly.\n");
     if (f.lqr >= 0.95) std::printf("                    A linear controller (LQR) that is given the physics also does the whole task.\n");
+    else if (f.lqr >= 0.0 && learned)
+        std::printf("                    A linear controller (LQR) that is given the physics stands in %.1f %%.\n", 100.0 * f.lqr);
     if (!changes.empty() && trained > 0) {
         std::printf("                    With the changed settings the repeated training ");
         if (f.firstStands >= 0) std::printf("learns to stand too, after %lld steps.\n", f.firstStands);

@@ -821,13 +821,52 @@ What it did not learn:
 
 * **To swing.** It lifts the pendulum folded: the tip never sinks on the way up, and holding the poses it passes through
   takes at most 9.9 N·m at the shoulder and 9.8 N·m at the elbow. With balls 50 % heavier the motors at their limits
-  cannot lift it, and it never gets up, though it still balances them.
+  cannot lift it, and it never gets up, though it still balances them. An agent that has to swing learns that too: see
+  [Swinging up with half-strength motors](#swinging-up-with-half-strength-motors).
 * **Anything out of a controller's reach.** An LQR controller that is given the physics does the whole two-motor task as
   well, a little slower (1.25 s from hanging instead of 0.96 s). The agent had to find out by trying.
 * **To cope with delays.** Acting 40 ms late does no harm. At 60 ms it stays up, but sways by about 9° and fails the test.
 
 The options of `ppo_train` change the repeated training only: `learning_check --w-height 0 --w-upright 0 --w-speed 0
 --w-control 0` is the training without a reward. `--csv FILE` saves the table of the training, `--train-steps 0` skips it.
+
+### Swinging up with half-strength motors
+
+The default motors can lift the pendulum, so the default agent never had to swing it. With half the torque, 7.5 and
+5 N·m, there is no slow way up. Both arms have to pass the level pose, and holding them there takes at least 9.81 N·m at
+the shoulder (arm 1) and 9.81 N·m at the elbow (arm 2). Only momentum gets it up, and PPO learns to use it:
+
+```bat
+ppo_train --torque1 7.5 --torque2 5 --gamma 0.995 --out runs\my_half_motors.ckpt   :: about 9 minutes
+learning_check runs\half_motors.ckpt                  :: the checks of the last section
+DoublePendulum.exe runs\half_motors.ckpt              :: watch it
+```
+
+`runs/half_motors.ckpt` is what the first command produced. It stands in 1000 of 1000 new swing-ups, after 1.87 s on
+average and 1.92 s at worst. It swings arm 1 out to about 42°, with arm 2 folded to the other side, lets both fall back
+through the bottom, and takes that speed up the other side. All nine checks for cheating are clean. This is how often
+three controllers stand with the same half-strength motors, from 1000 new starts of each kind:
+
+| | From hanging | Near the top | Random state |
+|---|---|---|---|
+| Trained with these motors (`runs/half_motors.ckpt`) | 100 % | 100 % | 91.8 % |
+| Trained with the default motors (`policy.ckpt`) | 0 % | 100 % | 5.7 % |
+| An LQR controller that is given the physics | 0 % | 100 % | 4.3 % |
+
+* **It takes longer to learn.** All 20 evaluation swing-ups succeeded for the first time after 1.43 M steps, instead of
+  246 k with the default motors. Again, that is when the policy starts to shrink small errors at the top instead of
+  letting them grow; it did not lean on the way. `learning_check` repeats only the first 330 k steps, in which nothing
+  stands yet. With `--train-steps 1600000` it shows the whole way, in about 4 minutes.
+* **Not every run learns it.** Of seven trial runs (2.5 M steps each), six stood in 200 of 200 new swing-ups. The seventh,
+  seed 2 with the default γ = 0.99, never stood, not even after 5 M steps. It settled for whirling the arms over the top,
+  which earns 5 of 20, and `learning_check` flags it. The other six had all 20 evaluation swing-ups succeed after 1.0 M to
+  1.3 M steps, so if none has succeeded after 2 M, try another seed.
+* **γ = 0.995 looks better than 0.99**, but three runs with it are too few to be sure. All three learned it, stood sooner
+  (1.9 s to 2.1 s, instead of 2.1 s to 2.4 s) and did so from more of the random states (69 % to 87 %, instead of 44 % to
+  74 %).
+* **What it did not learn:** from 3.4 % of the random states it never stands, not even in a minute. It keeps circling
+  slowly over the top instead. (Another 5 % only need more than the 10 s.) It also has little strength to spare: with balls
+  20 % heavier it gets up in 66 % of the swing-ups, and with motors another 20 % weaker in 47 %.
 
 ### The acrobot (elbow motor only)
 
@@ -1058,7 +1097,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `check_export.py` | Checks exported files with NumPy, onnxruntime and PyTorch; an example of using them from Python |
 | `policy.ckpt` | The trained agent that agent mode runs (`policy_log.csv`: its training log) |
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
-| `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
+| `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), the agent for half-strength motors (`half_motors.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
 | `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
