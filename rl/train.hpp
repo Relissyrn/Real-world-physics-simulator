@@ -6,7 +6,8 @@
 //  rollout, compute GAE, run the PPO update, log. Every eval_every updates
 //  (and after the last) it evaluates the deterministic policy on fixed seeds
 //  and saves it to cfg.out when it is the best so far: a higher success rate,
-//  or the same rate and a higher return. A CSV log records every update.
+//  or the same rate and a higher return. A CSV log records every update, and an
+//  observer, if given, sees the policy after each one.
 // =============================================================================
 #pragma once
 
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -41,6 +43,10 @@ struct TrainSummary {
     EvalResult best;                 // the evaluation of the saved policy
 };
 
+// Called after every update with the policy as it then is and the run so far (learning_check.cpp tests the
+// policy with it as it learns). It cannot change the run, but it may set the stop flag.
+using TrainObserver = std::function<void(const Checkpoint& policy, const TrainSummary& so_far)>;
+
 // The evaluation seeds used during training. They are fixed, so runs compare; the
 // final verdict on a policy should use other seeds (ppo_train eval does).
 inline std::vector<uint64_t> eval_seeds(int n, uint64_t first = 1000) {
@@ -65,7 +71,8 @@ inline bool file_exists(const std::string& path) {
 
 // Python: train(cfg). Progress goes to `con` (nullptr: silent). Setting *stop ends the run
 // after the current update.
-inline TrainSummary train(const Config& cfg, const std::atomic<bool>* stop = nullptr, std::FILE* con = stdout) {
+inline TrainSummary train(const Config& cfg, const std::atomic<bool>* stop = nullptr, std::FILE* con = stdout,
+                          const TrainObserver& observer = nullptr) {
     using Clock      = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto elapsed     = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
@@ -231,6 +238,7 @@ inline TrainSummary train(const Config& cfg, const std::atomic<bool>* stop = nul
             else std::fprintf(csv, ",,,0\n");
             std::fflush(csv);
         }
+        if (observer) observer(ck, sum);
     }
     if (csv) std::fclose(csv);
     sum.seconds = elapsed();
