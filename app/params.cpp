@@ -4,12 +4,14 @@
 namespace dpapp {
 
 double App::paramValue(int id) const {
+    if (id >= kRunParams) return dropParam_[id - kRunParams];
     if (id == kTimeScale) return timeScale_;
     if (id == kTimeStep) return sim_.timeStep() * 1000.0;
     return readParam(params_, id);
 }
 
 double App::presetValue(int id) const {
+    if (id >= kRunParams) return kSliders[id].reference;
     if (id == kTimeScale) return 1.0;
     if (id == kTimeStep) return 0.5;
     return readParam(presetParams_, id);
@@ -135,6 +137,7 @@ void App::setParamValue(int id, double v) {
     const SliderSpec& spec = kSliders[id];
     v = std::clamp(v, spec.lo, spec.hi);
     if (spec.lo == 0.0 && v < spec.snapZero) v = 0.0;
+    if (id >= kRunParams) return setDropParam(id, v);
     if (v != paramValue(id)) {  // one step for a drag, or for changes of one slider less than 1.5 s apart
         const double now = nowSeconds();
         if (!(undoGroup_ == id && (activeSlider_ == id || now - undoGroupT_ < 1.5))) {
@@ -170,9 +173,20 @@ void App::setParamValue(int id, double v) {
 
 std::wstring App::paramText(int id) const { return valueText(id, paramValue(id)); }
 
+// The pendulum's slider whose values are written and typed as a slider of the ball drop's are.
+static int sameKind(int id) {
+    switch (id) {
+    case kDropHeight:  return kLength1;
+    case kDropGravity: return kGravity;
+    case kDropAir:     return kAir;
+    case kDropSpeed:   return kTimeScale;
+    default:           return id;
+    }
+}
+
 // A slider's value as the panel shows it.
 std::wstring valueText(int id, double v) {
-    switch (id) {
+    switch (sameKind(id)) {
     case kGravity: return wfmt(L"%.2f m/s" U_SQ, v);
     case kLength1:
     case kLength2: return wfmt(L"%.2f m", v);
@@ -188,6 +202,7 @@ std::wstring valueText(int id, double v) {
     case kAir:       return v <= 0.0 ? std::wstring(L"vacuum") : wfmt(L"%.3f kg/m" U_CUBE, v);
     case kTimeScale: return wfmt(U_TIMES L"%.2f", v);
     case kTimeStep:  return wfmt(L"%.2f ms", v);
+    case kDropPressure: return wfmt(L"%.1f psi", v);
     default:         return L"";
     }
 }
@@ -196,7 +211,7 @@ std::wstring valueText(int id, double v) {
 // (what a number typed without a unit is multiplied by).
 std::wstring typedStart(int id, double v, double& unit, std::wstring& unitText) {
     unit = 1.0;
-    switch (id) {
+    switch (sameKind(id)) {
     case kGravity: unitText = L"m/s" U_SQ; return wfmt(L"%.2f", v);
     case kLength1:
     case kLength2: unitText = L"m"; return wfmt(L"%.2f", v);
@@ -215,6 +230,7 @@ std::wstring typedStart(int id, double v, double& unit, std::wstring& unitText) 
     case kAir:       unitText = L"kg/m" U_CUBE; return wfmt(L"%.3f", v);
     case kTimeScale: unitText = U_TIMES; return wfmt(L"%.2f", v);
     case kTimeStep:  unitText = L"ms"; return wfmt(L"%.2f", v);
+    case kDropPressure: unitText = L"psi"; return wfmt(L"%.1f", v);
     default:         unitText.clear(); return L"";
     }
 }
@@ -222,6 +238,7 @@ std::wstring typedStart(int id, double v, double& unit, std::wstring& unitText) 
 // Reads a typed value for slider id: a number with or without a unit (see kSliderInfo), or a name for
 // one (Moon, vacuum, ...). False when it is neither.
 bool parseTyped(int id, const std::wstring& typed, double unit, double& v) {
+    id = sameKind(id);
     std::wstring t;
     for (wchar_t c : typed) {
         if (c == L',') c = L'.';  // a decimal comma
@@ -270,6 +287,7 @@ bool parseTyped(int id, const std::wstring& typed, double unit, double& v) {
         {kLength1, L"mm", 0.001}, {kBall1, L"kg", 1.0},       {kBall1, L"g", 0.001},     {kFriction, L"mnms", 1.0},
         {kFriction, L"nms", 1000.0}, {kAir, L"kg/m3", 1.0},   {kAir, L"g/l", 1.0},       {kTimeScale, L"x", 1.0},
         {kTimeScale, L"%", 0.01}, {kTimeStep, L"ms", 1.0},     {kTimeStep, L"s", 1000.0}, {kTimeStep, L"us", 0.001},
+        {kDropPressure, L"psi", 1.0}, {kDropPressure, L"bar", bounce::kBar / bounce::kPsi}, {kDropPressure, L"kpa", 1000.0 / bounce::kPsi},
     };
     const int kind = id == kLength2 ? kLength1 : (id == kBall2 || id == kRod1 || id == kRod2) ? kBall1 : id;  // same units
     for (const Unit& n : kUnits)

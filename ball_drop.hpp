@@ -1,7 +1,8 @@
 // =============================================================================
 //  ball_drop.hpp  -  balls of different elastic force falling on smooth asphalt
 // =============================================================================
-//  Portable, header-only C++17. drop_test.cpp compares it with measured bounces.
+//  Portable, header-only C++17. drop_test.cpp compares it with measured bounces, and the simulator's
+//  window shows it (key D, app/drop.cpp).
 //
 //  The fall is the engine's (pendulum_physics.hpp): its gravity, air density, drag coefficient of a ball, and RK4
 //  with 0.5 ms steps. The pendulum's balls hang on rods and never touch anything, so the bounce is a model of its own.

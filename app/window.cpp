@@ -96,6 +96,7 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         hoverSlider_   = -1;
         hoverButton_   = -1;
         hoverGizmo_    = -1;
+        hoverDrop_     = -1;
         return 0;
     case WM_CAPTURECHANGED:
         onCaptureLost();
@@ -118,6 +119,7 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::wstring file(n, L'\0');
         if (n > 0) DragQueryFileW(drop, 0, &file[0], n + 1);
         DragFinish(drop);
+        openDrop(false);  // (a set-up or a policy is for the pendulum)
         if (file.size() > 8 && _wcsicmp(file.c_str() + file.size() - 8, L".dpsetup") == 0) {
             openSetupFile(file);
         } else if (!file.empty()) {
@@ -196,9 +198,12 @@ void App::computeLayout() {
     }
     const float panelW = kPanelWidth * panelScale_;
     panel_  = D2D1::RectF(snap(clientW_ - panelW), 0.0f, clientW_, clientH_);
-    const float stripH = std::clamp(clientH_ * 0.25f, 150.0f, 250.0f);
+    const float stripH = dropOpen_ ? std::clamp(clientH_ * 0.27f, 178.0f, 270.0f)  // (it has eight lanes, each with a name)
+                                   : std::clamp(clientH_ * 0.25f, 150.0f, 250.0f);
     canvas_ = D2D1::RectF(0.0f, 0.0f, panel_.left, snap(clientH_ - stripH));
-    const float pad = 12.0f, top = canvas_.bottom, bottom = clientH_ - pad, side = bottom - top;
+    // The chart at the right is square. The ball drop's gets more room, for the names at its eight curves.
+    const float pad = 12.0f, top = canvas_.bottom, bottom = clientH_ - pad;
+    const float side = dropOpen_ ? std::max(std::min(300.0f, 0.46f * canvas_.right), 0.34f * canvas_.right) : bottom - top;
     phaseRect_  = D2D1::RectF(panel_.left - pad - side, top, panel_.left - pad, bottom);
     energyRect_ = D2D1::RectF(pad, top, phaseRect_.left - pad, bottom);
 }

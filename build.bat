@@ -141,7 +141,7 @@ if defined RUNTESTS (
     .\app_tests.exe || goto :failed
 )
 echo.
-echo Start DoublePendulum.exe to run the simulator; press A there for the PPO agent.
+echo Start DoublePendulum.exe to run the simulator; press A there for the PPO agent, D for the ball drop.
 echo Train a new agent with ppo_train.exe (ppo_train help lists the options).
 echo Compare the default physics with real pendulums with reality_check.exe.
 echo Drop balls of different elastic force on smooth asphalt with drop_test.exe.

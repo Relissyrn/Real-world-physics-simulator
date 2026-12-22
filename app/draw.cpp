@@ -121,6 +121,13 @@ void App::circle(D2D1_POINT_2F p, float r, const D2D1_COLOR_F& c, float width, I
 
 void App::polyline(const std::vector<D2D1_POINT_2F>& pts, const D2D1_COLOR_F& c, float width, ID2D1StrokeStyle* style) {
     if (pts.size() < 2) return;
+    if (DrawCall* d = recordCall(DrawCall::kPolyline)) {
+        setFloats(*d, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, width);
+        d->points = pts;
+        d->color  = c;
+        d->style  = style;
+        return commitCall();
+    }
     PROFILE(++gProfile.geometries; gProfile.points += static_cast<unsigned>(pts.size()));
     ID2D1PathGeometry* geometry = nullptr;
     if (FAILED(d2d_->CreatePathGeometry(&geometry))) return;
@@ -291,6 +298,7 @@ void App::play(const DrawCall& d) {
     case DrawCall::kLine: line(D2D1::Point2F(d.v[0], d.v[1]), D2D1::Point2F(d.v[2], d.v[3]), d.color, d.v[5], d.style); break;
     case DrawCall::kDisc: disc(D2D1::Point2F(d.v[0], d.v[1]), d.v[4], d.color); break;
     case DrawCall::kCircle: circle(D2D1::Point2F(d.v[0], d.v[1]), d.v[4], d.color, d.v[5], d.style); break;
+    case DrawCall::kPolyline: polyline(d.points, d.color, d.v[5], d.style); break;
     case DrawCall::kPolygon: polygon(d.points.data(), static_cast<UINT32>(d.points.size()), d.color, d.edge); break;
     case DrawCall::kText: text(d.text, r, static_cast<FontId>(d.font), d.color); break;
     }

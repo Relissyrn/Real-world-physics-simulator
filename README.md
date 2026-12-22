@@ -33,6 +33,9 @@ A set-up file (`.dpsetup`) opens when it is dropped on the window or named on th
 Press **`A`** to hand the pendulum to the trained agent (`policy.ckpt`). To train your own, run **`ppo_train.exe`**
 (see [The PPO agent](#the-ppo-agent)).
 
+Press **`D`** to watch eight balls of different elastic force fall on perfectly smooth asphalt instead (see
+[Ball drop](#ball-drop)).
+
 ## Build it
 
 ```bat
@@ -94,6 +97,7 @@ All the programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic
 | `F` | **Arrows** on the balls on / off: velocity, weight and the arms' pull |
 | `K` | **Chaos**: 8 copies with ball 2 started 0.001°–0.008° off, to watch them split (see [Chaos side by side](#chaos-side-by-side)) |
 | `M` | **Map of chaos**: how soon an arm goes over the top, from every pair of starting angles; click it to start there (see [Map of chaos](#map-of-chaos)) |
+| `D` | **Ball drop**: eight balls of different elastic force fall on perfectly smooth asphalt; again: back to the pendulum (see [Ball drop](#ball-drop)) |
 | `P` | **Poincaré section** in the configuration chart, instead of the path (or click *Poincaré* on its heading; see [Poincaré section](#poincaré-section)) |
 | `Ctrl`+`S` / `Ctrl`+`O` | **Save** the set-up and the moment shown as a `.dpsetup` file / **open** one (or drop it on the window) |
 | `Ctrl`+`E` | **Export** the run's data as CSV: a row every 10 ms, up to the last 10 minutes |
@@ -236,6 +240,46 @@ Checked against the simulation's own double-precision runs on a sample of 400 st
 over and when (within 0.05 s) for 95% of them, and for every one that goes over within 5 s. The others lie in
 the chaotic filaments, where any difference grows until the two runs part, as the copies of `K` show; there a
 started run can go over at another time than the map says. It needs a Direct3D 11 graphics card.
+
+### Ball drop
+
+`D` (or *Ball drop* on the panel) lets go of eight balls of different elastic force, from a soft squash ball to solid
+steel, over a slab of perfectly smooth asphalt. The pendulum waits meanwhile, exactly as it was left, and `D` or `Esc`
+goes back to it.
+
+![Eight balls after their first bounce on perfectly smooth asphalt, with a mark where each one got to](screenshot_drop.png)
+
+The first touch is over in 0.2 to 9 ms, so it is shown in slow motion: just before it, the time slows down 235 times, and
+it picks up again after it. Arrows on the balls are their elastic forces, all to one scale, and marks stay where each
+ball got to the first time. The balls are drawn round and at their real sizes (tiny ones a little larger, to be seen):
+the part that is squashed sinks into the asphalt. The steel ball leaves a dent there.
+
+The panel lists how hard each ball pushes back when squashed by 1 mm, its peak force, how deep it is squashed, how long
+it touches the asphalt and how high it comes back. Click a ball, in the view, the list or the force chart, to see its
+bounce up close: the slow motion is then set for its touch alone (11,700 times slower for the steel ball), and the panel
+says where its energy went: back up with the ball, into heat in the ball, into the asphalt or into the air.
+
+The left chart shows the heights over time, a lane for each ball: drag along it to go to any moment. The right one shows
+the elastic force against the squash: the steeper the curve, the stiffer the ball. The thin curves are the balls springing
+back with less force than they were pressed in with, and the area between the two is the energy lost.
+
+The sliders set the height (0.1 to 3 m), gravity, the air (at sea level here, while the pendulum starts in a vacuum) and
+the pressure in the basketball (type it in psi, bar or kPa): a change lets the balls go again. The time scale works as for
+the pendulum.
+
+| Input | Action |
+|---|---|
+| Click a ball, or `1` – `8` | Its bounce up close; again, or `Esc`: all the balls |
+| `Space` | Pause / resume; once the balls lie still, drop them again |
+| `R` | Drop them again |
+| `S` or `→` / `←` | Step one frame on / back (pauses): 1/60 s, or less in slow motion; with `Shift`, 60 frames |
+| Drag along the height chart | Go to any moment (`End`: to where they lie still) |
+| `M` | Slow motion on / off |
+| `F` | The arrows for the elastic forces on / off |
+
+The view, the window, the text size, the theme, the pictures and the time scale have the same keys as for the pendulum.
+What the bounces are worked out from, and how close they come to measured ones, is in
+[Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt).
 
 ### Saving and sharing
 
@@ -542,10 +586,10 @@ Section VI, General Scholium ([1729 translation](https://en.wikisource.org/wiki/
 ### Balls on perfectly smooth asphalt
 
 `drop_test.exe` drops balls of different elastic force, the force with which a squashed ball pushes back, on perfectly
-smooth asphalt, and compares their bounces with measured ones. It takes about a second. The pendulum's
-balls hang on rods and never touch anything, so the bounce is a model of its own (`ball_drop.hpp`); the fall uses the
-engine's gravity, air density, drag coefficient and RK4. In short: a ball's losses decide how high it comes back, not its
-stiffness, unless it is hard enough to dent the asphalt.
+smooth asphalt, and compares their bounces with measured ones. It takes about a second. In the simulator, `D` shows these
+drops ([Ball drop](#ball-drop)). The pendulum's balls hang on rods and never touch anything, so the bounce is a model of
+its own (`ball_drop.hpp`); the fall uses the engine's gravity, air density, drag coefficient and RK4. In short: a ball's
+losses decide how high it comes back, not its stiffness, unless it is hard enough to dent the asphalt.
 
 The same ball with a different elastic force, a basketball pumped up and dropped 2.05 m (measured on a level floor,
 whose material the paper does not give):
@@ -584,7 +628,7 @@ Eight balls dropped 1 m on the smooth asphalt (calculated):
   it is rough: the 61 cm are from porous asphalt, whose surface is coarser. No measurements on perfectly smooth asphalt
   were found.
 * **The simulator's defaults.** The air, off by default for the pendulum, takes up to 4 cm off these rebounds (it is
-  counted here). The 0.5 ms steps are fine for the fall but too long for the bounce of a hard
+  counted here and in the ball drop). The 0.5 ms steps are fine for the fall but too long for the bounce of a hard
   ball, so the contact takes 215 to 465 steps of its own.
 
 Sources: five balls [Cross 1999](https://web.archive.org/web/2020id_/http://www.physics.usyd.edu.au/~cross/PUBLICATIONS/BallBounce.pdf);
@@ -612,10 +656,11 @@ runs from a console, in about 5 seconds, and exits with 0 only if every check pa
 | Poincaré section | a nearly periodic motion stays at nearly one point, a chaotic one spreads over arm 2's angles; a crossing is where a fine run has arm 1 at 0° |
 | Settings | kept and read back, also with LF line ends; a changed set-up comes back from its start; damaged lines are skipped |
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
+| Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
-`smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing,
-closes it as a user would and checks that it ends cleanly (putting back any settings file it had).
+`smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
+the ball drop and back, closes it as a user would and checks that it ends cleanly (putting back any settings file it had).
 
 `build.bat strict test` builds everything with warnings as errors and runs the three sets of checks. On GitHub,
 the *Checks* workflow (`.github/workflows/checks.yml`) does this with both Visual Studio and g++ on every push and
@@ -924,7 +969,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
 | `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
 | `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
-| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
 | `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |

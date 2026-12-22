@@ -12,6 +12,8 @@
 //      sliders, presets, and balls you can drag and throw with the mouse
 //    * agent mode (key A): a policy trained with PPO (ppo_train.exe, rl/)
 //      drives motors in the bearings to swing the pendulum up and balance it
+//    * the ball drop (key D): eight balls of different elastic force fall on
+//      perfectly smooth asphalt (ball_drop.hpp)
 //  Only Win32, Direct3D 11, Direct2D and DirectWrite are used. They ship with
 //  Windows, so there is nothing else to install.
 //

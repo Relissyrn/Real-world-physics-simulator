@@ -44,8 +44,8 @@ void App::frameGoal() {
     const v3d::Camera c = cameraFor(probe);
 
     v3d::V3 pts[2 * kRigFramePoints];
-    int     n = rigFramePoints(rig_, reach_, closeUp_ || track_, pts);
-    if (track_) {
+    int     n = dropOpen_ ? dropFramePoints(pts) : rigFramePoints(rig_, reach_, closeUp_ || track_, pts);
+    if (track_ && !dropOpen_) {
         // Following the pendulum, the view is no closer than the close-up: the close-up's room, moved
         // to the middle of the pendulum's, has to fit as well.
         const int m = rigFramePoints(rig_, upright_, true, pts + n);
@@ -77,8 +77,14 @@ void App::frameGoal() {
     // little on the left, shared out evenly so that the rig stands in the middle (the gizmo is at the
     // top, and where the room at the sides limits the size, as in the top view, the rig's ends are
     // half way down).
-    const float left = std::min(74.0f, 0.125f * W), right = left;
-    const float top = std::min(16.0f, 0.04f * Hc), bottom = std::min(30.0f, 0.06f * Hc);
+    float left = std::min(74.0f, 0.125f * W), right = left;
+    float top = std::min(16.0f, 0.04f * Hc), bottom = std::min(30.0f, 0.06f * Hc);
+    if (dropOpen_) {  // the ruler's figures at the left, the gizmo at the right, the balls' names at the bottom
+        left   = std::min(76.0f, 0.12f * W);
+        right  = std::min(104.0f, 0.12f * W);
+        top    = std::min(80.0f, 0.14f * Hc);
+        bottom = std::min(72.0f, 0.14f * Hc);
+    }
     const float x0 = -1.0f + 2.0f * left / W, x1 = 1.0f - 2.0f * right / W;
     const float y0 = -1.0f + 2.0f * bottom / Hc, y1 = 1.0f - 2.0f * top / Hc;
 
@@ -123,9 +129,11 @@ void App::frameAll() {
 }
 
 // The view the program starts with (numpad 0): the rig from the front, a little to the right and above.
+// The balls of the ball drop fall side by side, so they are seen straight from the front.
 void App::cameraView() {
-    viewGoal_.yaw   = view_.yaw + static_cast<float>(std::remainder(kCameraYaw - view_.yaw, dp::kTwoPi));
-    viewGoal_.pitch = kCameraPitch;
+    const float yaw = dropOpen_ ? 0.0f : kCameraYaw;
+    viewGoal_.yaw   = view_.yaw + static_cast<float>(std::remainder(yaw - view_.yaw, dp::kTwoPi));
+    viewGoal_.pitch = dropOpen_ ? kDropPitch : kCameraPitch;
     cameraView_ = true;
     axisView_   = 0;
     ortho_      = false;
@@ -148,11 +156,15 @@ void App::snapView(int v) {
     if (autoFrame_) frameGoal();
 }
 
+// How far down the view can turn. Under the asphalt of the ball drop there would be nothing to see (from the bottom
+// view, it turns back up).
+float App::lowestPitch() const { return dropOpen_ ? std::min(viewGoal_.pitch, 0.0f) : -0.5f * v3d::kPiF; }
+
 // Orbits with the mouse: the world turns with it, 0.4 degrees per DIP, like Blender's turntable.
 void App::orbit(float dx, float dy) {
     const float k = 0.4f * v3d::kPiF / 180.0f;
     view_.yaw  -= dx * k;
-    view_.pitch = std::clamp(view_.pitch + dy * k, -0.5f * v3d::kPiF, 0.5f * v3d::kPiF);
+    view_.pitch = std::clamp(view_.pitch + dy * k, lowestPitch(), 0.5f * v3d::kPiF);
     viewGoal_.yaw   = view_.yaw;
     viewGoal_.pitch = view_.pitch;
     axisView_   = 0;
@@ -166,7 +178,7 @@ void App::orbit(float dx, float dy) {
 // Orbits by a step (numpad 2, 4, 6, 8), smoothly.
 void App::orbitStep(float yaw, float pitch) {
     viewGoal_.yaw  += yaw;
-    viewGoal_.pitch = std::clamp(viewGoal_.pitch + pitch, -0.5f * v3d::kPiF, 0.5f * v3d::kPiF);
+    viewGoal_.pitch = std::clamp(viewGoal_.pitch + pitch, lowestPitch(), 0.5f * v3d::kPiF);
     axisView_   = 0;
     cameraView_ = false;
     if (autoOrtho_) {
@@ -211,6 +223,7 @@ std::wstring App::viewName() const {
 
 // Eases the view towards its goal, and frames the rig again when it changes size or energy.
 void App::updateCamera(double dt) {
+    if (dropOpen_) return dropCamera(dt);
     const dp::Params& p = sim_.params();
     rig_ = rigFor(p);
     // The energy the view is framed for. Without motors the pendulum can only lose energy, so the view
@@ -266,6 +279,10 @@ void App::updateCamera(double dt) {
             pushGoal_ = viewGoal_;
         }
     }
+    easeView(dt);
+}
+
+void App::easeView(double dt) {
     if (dt <= 0.0) return;
     // The view eases towards its goal as Blender's smooth view does, in about a quarter of a second;
     // closing in on the balancing pendulum takes it a little over a second. Following the pendulum, it
@@ -286,6 +303,41 @@ void App::updateCamera(double dt) {
 }
 
 // ---- 3D view: drawing ------------------------------------------------------------------------------------
+// The background, and a light above to the front left.
+v3d::FrameInputs App::worldLight() const {
+    v3d::FrameInputs in;
+    in.bgTop          = v3d::srgb(theme::kViewTop);
+    in.bgBottom       = v3d::srgb(theme::kViewBottom);
+    in.keyDir         = v3d::normalize({-0.45f, -0.55f, 1.0f});
+    in.keyIntensity   = 0.85f;
+    in.shadowStrength = 0.45f;
+    return in;
+}
+
+// The floor grid, with Blender's red X and green Y axis lines. In an axis view the grid lies in
+// the view's plane instead, behind everything.
+void App::worldGrid(v3d::FrameInputs& in) const {
+    const v3d::V3 X{1.0f, 0.0f, 0.0f}, Y{0.0f, 1.0f, 0.0f}, Z{0.0f, 0.0f, 1.0f};
+    in.grid.u      = X;
+    in.grid.v      = Y;
+    in.grid.uColor = v3d::rgba(theme::kAxisX, 0.85f);
+    in.grid.vColor = v3d::rgba(theme::kAxisY, 0.85f);
+    if (ortho_ && axisView_ > 0 && !viewMoving()) {
+        in.grid.background = true;
+        const int axis = (axisView_ - 1) / 2;  // the axis looked along
+        if (axis == 0) {
+            in.grid.u      = Y;
+            in.grid.uColor = v3d::rgba(theme::kAxisY, 0.85f);
+        }
+        if (axis != 2) {
+            in.grid.v         = Z;
+            in.grid.vColor    = v3d::rgba(theme::kAxisZ, 0.85f);
+            in.shadowStrength = 0.0f;  // the floor is seen edge on
+            in.aoStrength     = 0.0f;
+        }
+    }
+}
+
 // Draws the world straight into the back buffer: the stand, the arms and balls with their outlines,
 // the soft shadows of a light above to the front left, the floor grid, the trail and the motors'
 // torques.
@@ -318,12 +370,7 @@ bool App::drawWorld() {
     const V3 motor2a{ball1.x, g.y1 - 0.8f * g.r1, ball1.z}, motor2b{ball1.x, g.y2 + 0.5f * g.hub2T + 0.08f * g.u, ball1.z};
     const float motor2R = std::min(std::max(1.8f * g.axle2R, 0.32f * g.u), std::max(0.9f * g.r1, 1.5f * g.axle2R));
 
-    v3d::FrameInputs in;
-    in.bgTop          = v3d::srgb(theme::kViewTop);
-    in.bgBottom       = v3d::srgb(theme::kViewBottom);
-    in.keyDir         = v3d::normalize({-0.45f, -0.55f, 1.0f});
-    in.keyIntensity   = 0.85f;
-    in.shadowStrength = 0.45f;
+    v3d::FrameInputs in = worldLight();
     auto caster = [&in](V3 a, V3 b, float r) -> uint32_t {  // a shadow caster, and its bit for the self mask
         if (in.casterCount >= v3d::kMaxCasters) return 0u;
         in.casters[in.casterCount] = {a, b, r};
@@ -352,28 +399,7 @@ bool App::drawWorld() {
     in.footZ        = g.baseT;
     in.footReach    = 4.0f * g.postHalf.x;
     in.footStrength = 0.6f;
-
-    // The floor grid, with Blender's red X and green Y axis lines. In an axis view the grid lies in
-    // the view's plane instead, behind everything.
-    const V3 X{1.0f, 0.0f, 0.0f}, Y{0.0f, 1.0f, 0.0f}, Z{0.0f, 0.0f, 1.0f};
-    in.grid.u      = X;
-    in.grid.v      = Y;
-    in.grid.uColor = v3d::rgba(theme::kAxisX, 0.85f);
-    in.grid.vColor = v3d::rgba(theme::kAxisY, 0.85f);
-    if (ortho_ && axisView_ > 0 && !viewMoving()) {
-        in.grid.background = true;
-        const int axis = (axisView_ - 1) / 2;  // the axis looked along
-        if (axis == 0) {
-            in.grid.u      = Y;
-            in.grid.uColor = v3d::rgba(theme::kAxisY, 0.85f);
-        }
-        if (axis != 2) {
-            in.grid.v         = Z;
-            in.grid.vColor    = v3d::rgba(theme::kAxisZ, 0.85f);
-            in.shadowStrength = 0.0f;  // the floor is seen edge on
-            in.aoStrength     = 0.0f;
-        }
-    }
+    worldGrid(in);
     if (!renderer_.begin(cam, in)) return false;
 
     // The materials: polished steel balls, each with a band of its arm's colour painted round it

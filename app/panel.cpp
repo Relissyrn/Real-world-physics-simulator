@@ -116,7 +116,7 @@ void App::drawPanel() {
     float y = 14.0f;
 
     // Title
-    text(L"Double Pendulum", D2D1::RectF(L, y, R, y + 28.0f), kFontTitle, hex(theme::kText));
+    text(dropOpen_ ? L"Ball Drop" : L"Double Pendulum", D2D1::RectF(L, y, R, y + 28.0f), kFontTitle, hex(theme::kText));
 #ifdef DP_REPLAY_CHECK
     liveText(wfmt(L"replay %u / %u missed", static_cast<unsigned>(gReplayChecks), static_cast<unsigned>(gReplayMisses)),
              D2D1::RectF(L, y, R, y + 28.0f), kFontSmallRight, hex(gReplayMisses ? theme::kBad : theme::kGood));
@@ -134,6 +134,26 @@ void App::drawPanel() {
     }
     y += 25.0f;
 
+    if (dropOpen_) drawDropPanel(y);
+    else drawRunPanel(y);
+    float full = y;
+    for (int i = 0; i < 3; ++i)
+        if (folded_[i] && !dropOpen_) full += foldedH_[i];
+    if (std::fabs(y - panelContentH_) > 0.5f || std::fabs(full - panelFullH_) > 0.5f) relayout_ = true;  // (a section folded or opened)
+    panelContentH_ = y;
+    panelFullH_    = full;
+
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (const float most = panelMaxScroll(); most > 0.0f) {  // where the panel is scrolled to
+        const float h = std::max(30.0f, clientH_ * clientH_ / (clientH_ + most)), top = (clientH_ - h) * panelScroll_ / most;
+        fillRound(D2D1::RectF(clientW_ - 6.0f, top + 2.0f, clientW_ - 2.0f, top + h - 2.0f), 2.0f, hex(theme::kInk, 0.25f));
+    }
+    endLayer(panelLayer_);
+}
+
+// The panel's sections for the pendulum, from y down.
+void App::drawRunPanel(float& y) {
+    const float L = kPad, R = kPanelWidth - kPad;
     // Status
     {
         const wchar_t* label = L"RUNNING";
@@ -235,7 +255,7 @@ void App::drawPanel() {
              D2D1::RectF(L + 120.0f, y - 26.0f, R, y - 8.0f), kFontSmallRight, hex(theme::kMuted));
         for (int i = 0; i < kParamCount; ++i) sliderRow_[i] = sliderHit_[i] = sliderValue_[i] = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
     } else {
-    for (int i = 0; i < kParamCount; ++i) {
+    for (int i = 0; i < kRunParams; ++i) {
         drawSlider(i, y);
         y += 26.0f;
     }
@@ -250,6 +270,10 @@ void App::drawPanel() {
     // Controls
     drawSection(L"CONTROLS", y);
     {
+        float right = R + 4.0f;
+        drawLink(kBtnDrop, right, y - 27.0f, L"Ball drop");
+    }
+    {
         const float gap = 7.0f, bw = (R - L - 4.0f * gap) / 5.0f;
         const std::wstring labels[5] = {paused_ ? (replay_ ? L"Replay" : L"Resume") : L"Pause", L"Reset", L"Step", L"Trail",
                                         L"Agent"};
@@ -263,16 +287,7 @@ void App::drawPanel() {
     drawSection(L"PRESETS", y);
     {  // on the heading, right to left: a picture, and saving and opening set-ups
         float right = R + 4.0f;
-        if (gifRecording_) {  // the time recorded so far, in red, as the window's title shows it
-            const std::wstring label = wfmt(L"\u25CF %.1f s", std::min(nowSeconds() - gifStart_, kGifSeconds));
-            const float        w     = textWidth(label, kFontSmall);
-            buttonRect_[kBtnGif]     = D2D1::RectF(right - w - 10.0f, y - 27.0f, right, y - 7.0f);
-            if (hoverButton_ == kBtnGif) fillRound(buttonRect_[kBtnGif], 4.0f, hex(theme::kInk, 0.07f));
-            text(label, D2D1::RectF(right - w - 5.0f, y - 26.0f, right - 5.0f, y - 8.0f), kFontSmall, hex(theme::kBad));
-            right -= w + 12.0f;
-        } else {
-            drawLink(kBtnGif, right, y - 27.0f, gifSaving_ ? L"Saving GIF" U_ELLIPSIS : L"GIF");
-        }
+        drawGifLink(right, y - 27.0f);
         drawLink(kBtnPicture, right, y - 27.0f, L"Picture");
         drawLink(kBtnOpenSetup, right, y - 27.0f, L"Open" U_ELLIPSIS);
         drawLink(kBtnSaveSetup, right, y - 27.0f, L"Save" U_ELLIPSIS);
@@ -298,19 +313,17 @@ void App::drawPanel() {
          L"  H help",
          D2D1::RectF(L, y, R, y + 16.0f), kFontSmall, hex(theme::kMuted));
     y += 26.0f;
-    float full = y;
-    for (int i = 0; i < 3; ++i)
-        if (folded_[i]) full += foldedH_[i];
-    if (std::fabs(y - panelContentH_) > 0.5f || std::fabs(full - panelFullH_) > 0.5f) relayout_ = true;  // (a section folded or opened)
-    panelContentH_ = y;
-    panelFullH_    = full;
+}
 
-    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
-    if (const float most = panelMaxScroll(); most > 0.0f) {  // where the panel is scrolled to
-        const float h = std::max(30.0f, clientH_ * clientH_ / (clientH_ + most)), top = (clientH_ - h) * panelScroll_ / most;
-        fillRound(D2D1::RectF(clientW_ - 6.0f, top + 2.0f, clientW_ - 2.0f, top + h - 2.0f), 2.0f, hex(theme::kInk, 0.25f));
-    }
-    endLayer(panelLayer_);
+// The link that records a GIF; while one is recorded, the time so far, in red, as the window's title shows it.
+void App::drawGifLink(float& right, float y) {
+    if (!gifRecording_) return drawLink(kBtnGif, right, y, gifSaving_ ? L"Saving GIF" U_ELLIPSIS : L"GIF");
+    const std::wstring label = wfmt(L"\u25CF %.1f s", std::min(nowSeconds() - gifStart_, kGifSeconds));
+    const float        w     = textWidth(label, kFontSmall);
+    buttonRect_[kBtnGif]     = D2D1::RectF(right - w - 10.0f, y, right, y + 20.0f);
+    if (hoverButton_ == kBtnGif) fillRound(buttonRect_[kBtnGif], 4.0f, hex(theme::kInk, 0.07f));
+    text(label, D2D1::RectF(right - w - 5.0f, y + 1.0f, right - 5.0f, y + 19.0f), kFontSmall, hex(theme::kBad));
+    right -= w + 12.0f;
 }
 
 // A card left of the panel, beside what it is about: a slider or a button the mouse rests on, the slider
@@ -346,14 +359,17 @@ void App::drawTooltip() {
                                         L"  units: " + std::wstring(info.units);
                 hintColor = hex(typedBad_ ? theme::kBad : theme::kMuted);
             } else {
-                hint = L"Click the value to type one  " U_DOT L"  double-click: the preset's value  " U_DOT
-                       L"  wheel: nudge it (Shift: finer)";
+                hint = std::wstring(L"Click the value to type one  " U_DOT L"  double-click: ") +
+                       (dropOpen_ ? L"back to " + valueText(item, spec.reference) : std::wstring(L"the preset's value")) +
+                       L"  " U_DOT L"  wheel: nudge it (Shift: finer)";
             }
         }
     } else {
         const int b = item - kTipButton;
         at          = buttonRect_[b];
-        if (b >= kBtnPreset0 && b < kBtnPreset0 + kPresetCount) {
+        if (dropTip(b, title, about, more, hint)) {
+            // (the ball drop's own)
+        } else if (b >= kBtnPreset0 && b < kBtnPreset0 + kPresetCount) {
             title = std::wstring(L"Preset: ") + kPresets[b - kBtnPreset0].name;
             about = kPresets[b - kBtnPreset0].blurb;
             hint  = wfmt(L"Key %d  " U_DOT L"  sets every slider and the starting angles", b - kBtnPreset0 + 1);
@@ -485,7 +501,7 @@ void App::drawHelp() {
         const wchar_t* key;
         const wchar_t* what;
     };
-    static const Row rows[] = {
+    static const Row kPendulumRows[] = {
         {L"Drag a ball", L"Move it; release while moving to throw it"},
         {L"Drag the view", L"Orbit  (Shift: pan, Ctrl: zoom; the middle button too; Alt over a ball)"},
         {L"Right drag  /  wheel", L"Pan  /  zoom the view  (Ctrl / Shift + wheel: pan sideways / up and down)"},
@@ -509,6 +525,7 @@ void App::drawHelp() {
         {L"K", L"Chaos: 8 copies started 0.001" U_ENDASH L"0.008" U_DEG L" apart, to watch them split"},
         {L"P", L"Poincar\u00E9 section instead of the path: arm 2 each time arm 1 passes 0" U_DEG},
         {L"M", L"Map of chaos: how soon an arm flips, from any start; click it to start there"},
+        {L"D", L"Ball drop: eight balls of different elastic force fall on perfectly smooth asphalt"},
         {L"Ctrl+S  /  Ctrl+O", L"Save the set-up and the moment shown  /  open one (or drop a .dpsetup file)"},
         {L"Ctrl+E", L"Export the run's data as CSV: a row every 10 ms, up to the last 10 minutes"},
         {L"L", L"Light or dark theme"},
@@ -520,6 +537,29 @@ void App::drawHelp() {
         {L"G  /  B", L"Ghosts: the arms 0.05" U_ENDASH L"0.3 s ago  /  motion blur on or off"},
         {L"+  /  " U_MINUS, L"Faster / slower time  (the keys next to 0, not the numpad's)"},
         {L"H,  F1,  Esc", L"Show / hide this help  (Esc also leaves full screen)"},
+    };
+    static const Row kDropRows[] = {
+        {L"Click a ball  /  1 " U_ENDASH L" 8", L"Its bounce up close: the force, the squash, where the energy goes  (again: all balls)"},
+        {L"Space", L"Pause / resume; once the balls lie still, drop them again"},
+        {L"R", L"Drop them again"},
+        {L"M", L"Slow motion on or off: the first touch then takes 2.5 s to watch, however short it is"},
+        {U_LEFT L"  " U_RIGHT L"  or  S", L"One frame back or on: 1/60 s, or less in slow motion  (pauses; Shift: 60 frames)"},
+        {L"Drag the height chart", L"Go to any moment"},
+        {L"End", L"Go to where they lie still"},
+        {L"+  /  " U_MINUS, L"Faster / slower time  (the keys next to 0, not the numpad's)"},
+        {L"F", L"Arrows on the balls: their elastic force"},
+        {L"Drag a slider", L"Change the drop  (wheel: fine steps, double-click: usual value, click the value: type it)"},
+        {L"Drag the view", L"Orbit  (Shift: pan, Ctrl: zoom; the middle button too; Alt over a ball)"},
+        {L"Right drag  /  wheel", L"Pan  /  zoom the view  (Ctrl / Shift + wheel: pan sideways / up and down)"},
+        {L"Numpad", L"Views: 1 front, 3 right, 7 top, 0 camera, and so on  " U_DOT L"  5: perspective / orthographic"},
+        {L"Home", L"Frame the balls"},
+        {L"Tab  /  F11", L"Hide / show the panel and the plots (the last gizmo button too)  /  full screen"},
+        {L"B  /  L", L"Motion blur on or off  /  light or dark theme"},
+        {L"Ctrl+=  /  -  /  0", L"Larger  /  smaller text  /  back to 100%"},
+        {L"F12  /  Shift+F12", L"Save a picture of the window  /  record a 4 s GIF of the 3D view; both are copied too"},
+        {L"D", L"Back to the pendulum, which waits as it was left"},
+        {L"Esc", L"One step back: this help, the ball up close, the ball drop"},
+        {L"H,  F1", L"Show / hide this help"},
     };
     static const wchar_t kPhysics[] =
         L"Each arm is a solid aluminium rod with a solid steel ball at its end, so its mass, centre of mass and "
@@ -539,11 +579,27 @@ void App::drawHelp() {
         L"be trained for the elbow motor alone (the acrobot), and to hand the pendulum over to an LQR controller "
         L"near the top: the badge shows when the LQR is in control.";
 
+    static const wchar_t kBounce[] =
+        L"A squashed ball pushes back with an elastic force that grows with the squash: in step with it for a ball full of air, "
+        L"to the power of 1.5 for a solid one (Hertz's law). Of two balls of the same weight, the stiffer one touches the asphalt "
+        L"for a shorter time and pushes back harder. On the way out the force is lower than on the way in: the difference stays in "
+        L"the ball as heat, and that decides how high it comes back, not its stiffness. The asphalt is perfectly smooth and level. "
+        L"It is squeezed too, by its own stiffness, and dents where the pressure is too high for it. Every bounce meets fresh "
+        L"asphalt. In the picture a ball stays round, and the part that is squashed sinks into the asphalt.";
+    static const wchar_t kNumbers[] =
+        L"The stiffness and the bounce of a ball come from published measurements on hard plates or from the rules of its sport; "
+        L"point at a ball in the panel to see which. Three constants are fitted: two for the wall of a ball full of air, and "
+        L"the pressure at which asphalt dents. Of five balls on a brass rod, the peak forces are typically 13% off the measured "
+        L"ones, 20% at worst. Real asphalt is rough: it sends a golf ball back to 61 to 65 cm from 1 m, not 75. drop_test.exe "
+        L"makes these comparisons, and the README names the sources.";
+
     // Wrapped paragraphs, measured first so the box fits its contents.
-    const float W = 720.0f, L = 30.0f, R = W - 30.0f;
+    const Row*   rows  = dropOpen_ ? kDropRows : kPendulumRows;
+    const size_t count = dropOpen_ ? sizeof(kDropRows) / sizeof(Row) : sizeof(kPendulumRows) / sizeof(Row);
+    const float  W = 720.0f, L = 30.0f, R = W - 30.0f;
     IDWriteTextLayout* para[2] = {};
     float              paraH[2] = {};
-    const wchar_t*     paraText[2] = {kPhysics, kAgent};
+    const wchar_t*     paraText[2] = {dropOpen_ ? kBounce : kPhysics, dropOpen_ ? kNumbers : kAgent};
     for (int i = 0; i < 2; ++i) {
         const UINT32 n = static_cast<UINT32>(std::wcslen(paraText[i]));
         if (SUCCEEDED(dwrite_->CreateTextLayout(paraText[i], n, font_[kFontHelp], R - L, 2000.0f, &para[i]))) {
@@ -552,7 +608,7 @@ void App::drawHelp() {
             paraH[i] = m.height;
         }
     }
-    const float rowsH = 25.0f * static_cast<float>(sizeof(rows) / sizeof(rows[0]));
+    const float rowsH = 25.0f * static_cast<float>(count);
     const float H     = 64.0f + rowsH + 2.0f * (14.0f + 30.0f) + paraH[0] + paraH[1] + 48.0f;
 
     fillRect(D2D1::RectF(0.0f, 0.0f, clientW_, clientH_), hex(0x000000, 0.62f));
@@ -566,12 +622,12 @@ void App::drawHelp() {
     float y = 22.0f;
     text(L"How to use", D2D1::RectF(L, y, R, y + 30.0f), kFontTitle, hex(theme::kText));
     y += 42.0f;
-    for (const Row& r : rows) {
-        text(r.key, D2D1::RectF(L, y, L + 160.0f, y + 22.0f), kFontKey, hex(theme::kAccent));
-        text(r.what, D2D1::RectF(L + 160.0f, y, R, y + 22.0f), kFontBody, hex(theme::kText));
+    for (size_t i = 0; i < count; ++i) {
+        text(rows[i].key, D2D1::RectF(L, y, L + 160.0f, y + 22.0f), kFontKey, hex(theme::kAccent));
+        text(rows[i].what, D2D1::RectF(L + 160.0f, y, R, y + 22.0f), kFontBody, hex(theme::kText));
         y += 25.0f;
     }
-    static const wchar_t* const kHeadings[2] = {L"The physics", L"Agent mode"};
+    const wchar_t* const kHeadings[2] = {dropOpen_ ? L"The bounce" : L"The physics", dropOpen_ ? L"Where the numbers come from" : L"Agent mode"};
     for (int i = 0; i < 2; ++i) {
         y += 14.0f;
         text(kHeadings[i], D2D1::RectF(L, y, R, y + 24.0f), kFontHeading, hex(theme::kText));

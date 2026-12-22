@@ -47,6 +47,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../ball_drop.hpp"
 #include "../pendulum_physics.hpp"
 #include "../rl/checkpoint.hpp"
 #include "../viewport3d.hpp"
@@ -418,7 +419,12 @@ const Preset kPresets[] = {
 constexpr int kPresetCount = static_cast<int>(sizeof(kPresets) / sizeof(kPresets[0]));
 
 // ---- Sliders ------------------------------------------------------------------------------
-enum ParamId { kGravity, kLength1, kLength2, kBall1, kBall2, kRod1, kRod2, kFriction, kAir, kTimeScale, kTimeStep, kParamCount };
+enum ParamId {
+    kGravity, kLength1, kLength2, kBall1, kBall2, kRod1, kRod2, kFriction, kAir, kTimeScale, kTimeStep,
+    kRunParams,  // how many the pendulum has; the ball drop's follow
+    kDropHeight = kRunParams, kDropGravity, kDropAir, kDropPressure, kDropSpeed,
+    kParamCount
+};
 
 enum class Mapping { Linear, Power, Log };
 
@@ -443,6 +449,11 @@ const SliderSpec kSliders[kParamCount] = {
     {L"Air density",      0.0,  3.0,   Mapping::Linear, 1.0, 0.01,  1.225},  // kg/m^3 (sea level)
     {L"Time scale",       0.05, 4.0,   Mapping::Log,    1.0, 0.0,   1.0},    // x real time
     {L"Time step",        0.05, 20.0,  Mapping::Log,    1.0, 0.0,   0.5},    // ms (default)
+    {L"Drop height",      0.1,  3.0,   Mapping::Linear, 1.0, 0.0,   1.0},    // m, of the balls' lowest points
+    {L"Gravity",          0.5,  25.0,  Mapping::Linear, 1.0, 0.0,   9.81},   // m/s^2 (Earth)
+    {L"Air density",      0.0,  3.0,   Mapping::Linear, 1.0, 0.01,  1.225},  // kg/m^3 (sea level)
+    {L"Basketball",       0.0,  13.0,  Mapping::Linear, 1.0, 0.0,   8.0},    // psi, over the air's
+    {L"Time scale",       0.05, 4.0,   Mapping::Log,    1.0, 0.0,   1.0},    // x real time
 };
 
 // What each slider sets, for its tooltip: what it is, the real-world mark on its track, and the units
@@ -472,6 +483,15 @@ const SliderInfo kSliderInfo[kParamCount] = {
      L"real time", U_TIMES L" or %"},
     {L"The integrator's step. Smaller steps are more accurate and cost more; RK4 needs no less than 0.5 ms.", L"default",
      L"ms or s"},
+    {L"How high the balls are let go, from the asphalt to their lowest points.", L"as measured on real asphalt", L"m, cm or mm"},
+    {L"How fast the balls fall: 9.81 m/s" U_SQ L" on Earth, 1.62 on the Moon, 3.71 on Mars.",
+     L"Earth", L"m/s" U_SQ L", or type Earth, Moon, Mars, Venus or Jupiter"},
+    {L"The air's drag slows the balls on their way: the light, large ones most. Air at sea level is 1.225 kg/m" U_CUBE
+     L"; 0 is a vacuum.", L"sea level", L"kg/m" U_CUBE L" (or g/L), or type vacuum or sea level"},
+    {L"The pressure in the basketball, over that of the air. It is what pushes back when the ball is squashed: pump the "
+     L"ball up to give it a greater elastic force.", L"as in play", L"psi, bar or kPa"},
+    {L"How fast simulated time runs against real time; the slow motion too  (keys + and " U_MINUS L").",
+     L"real time", U_TIMES L" or %"},
 };
 
 inline double sliderToValue(const SliderSpec& s, double u) {
@@ -514,6 +534,9 @@ inline double readParam(const dp::Params& p, int id) {
     }
 }
 
+constexpr int kDropBalls = 8;  // bounce::eightBalls: these of them are special
+constexpr int kDropBasketball = 3, kDropSteel = 7;
+
 enum ButtonId {
     kBtnPause,
     kBtnReset,
@@ -533,6 +556,10 @@ enum ButtonId {
     kBtnTheme,  // the links on the panel's subtitle: light or dark, smaller or larger text
     kBtnTextSmaller,
     kBtnTextBigger,
+    kBtnDrop,      // the ball drop, and back to the pendulum
+    kBtnDropAll,   // its balls: all of them, or one up close
+    kBtnDropBall0,
+    kBtnDropSlow = kBtnDropBall0 + kDropBalls,
     kButtonCount
 };
 
@@ -705,7 +732,7 @@ struct TextEntry {
 // is the same, the bitmap is shown instead, with only the readouts that change all the time (marked
 // live) drawn over it. Comparing the lists catches any change, whatever made it.
 struct DrawCall {
-    enum Kind : uint8_t { kRect, kRectEdge, kRound, kRoundEdge, kLine, kDisc, kCircle, kPolygon, kText, kClip, kUnclip };
+    enum Kind : uint8_t { kRect, kRectEdge, kRound, kRoundEdge, kLine, kDisc, kCircle, kPolyline, kPolygon, kText, kClip, kUnclip };
     Kind                       kind = kRect;
     uint8_t                    font = 0;
     D2D1_MATRIX_3X2_F          transform{};
@@ -713,7 +740,7 @@ struct DrawCall {
     D2D1_COLOR_F               color{}, edge{};  // (edge: a polygon's outline)
     ID2D1StrokeStyle*          style = nullptr;
     std::wstring               text;
-    std::vector<D2D1_POINT_2F> points;  // a polygon's corners
+    std::vector<D2D1_POINT_2F> points;  // a polyline's or a polygon's
     D2D1_RECT_F                clip{};  // a live call: what it is clipped to (DIPs)
 };
 
@@ -755,6 +782,19 @@ struct ChunkKey {
         return generation == o.generation && a == o.a && b == o.b && c == o.c && dpi == o.dpi;
     }
 };
+
+// How a ball of the ball drop looks, and what it is called.
+struct BallLook {
+    const wchar_t* name;        // under the ball, in the table and on the charts
+    const wchar_t* title;       // in full
+    const wchar_t* about;       // where its numbers come from
+    uint32_t       color;       // sRGB; the steel ball is metal instead
+    float          roughness;
+    uint32_t       mark;        // a band painted round it, or a cap (see v3d::Material)
+    float          markFrom, markTo;
+    v3d::V3        markAxis;
+};
+extern const BallLook kBallLooks[kDropBalls];  // in the order of bounce::eightBalls (app/drop.cpp)
 
 // ---- The rig in 3D ----------------------------------------------------------------------------
 // The pendulum's world is in metres with Z up, as in Blender; the front view looks along +Y. The
@@ -988,6 +1028,7 @@ constexpr float kGizmoButton = 14.0f;
 constexpr int   kGizmoButtons = 5;  // under the gizmo: zoom, pan, camera view, orthographic, focus mode
 constexpr float kCameraYaw   = 0.42f;  // the camera view (numpad 0): from the front, a little right and above
 constexpr float kCameraPitch = 0.2f;
+constexpr float kDropPitch   = 0.12f;  // the ball drop's: straight from the front, a little above
 // Agent mode closes the view in on the pendulum once it has balanced upright for kCloseUpAfter of
 // simulated time, with room for the arms to lean up to kCloseUpTilt either way. It counts as upright
 // within the agent's own tolerance (10 degrees) while neither arm turns faster than kCloseUpSpin.

@@ -16,13 +16,17 @@ void App::frame() {
     } else if (dt > 0.0) {
         fps_ = fps_ > 0.0 ? fps_ + (1.0 / dt - fps_) * 0.05 : 1.0 / dt;
     }
-    if (agentOn_) pollPolicy(false);
-    scrollScrub(dt);
-    advance(dt);
-    sectionTrack();
-    if (poincare_ && !focus_) sectionCompute();
-    if (replay_)  // the energy chart keeps the moment shown in sight
-        chartEnd_ = std::clamp(chartEnd_, std::max(sim_.time(), kEnergyWindow), sim_.time() + kEnergyWindow);
+    if (dropOpen_) {  // the pendulum waits
+        dropFrame(dt);
+    } else {
+        if (agentOn_) pollPolicy(false);
+        scrollScrub(dt);
+        advance(dt);
+        sectionTrack();
+        if (poincare_ && !focus_) sectionCompute();
+        if (replay_)  // the energy chart keeps the moment shown in sight
+            chartEnd_ = std::clamp(chartEnd_, std::max(sim_.time(), kEnergyWindow), sim_.time() + kEnergyWindow);
+    }
     updateHover();
     PROFILE(gProfile.mark(Profile::kSim));
     render(dt);
@@ -43,6 +47,7 @@ void App::idle() {
 // True while the picture changes without input: the simulation is running or a view is easing.
 bool App::animating() const {
     if (!dc_) return true;  // device resources are being recreated
+    if (dropOpen_) return dropPlaying() || viewMoving() || gifRecording_ || relayout_;
     if (!paused_ && dragBall_ == 0 && !sim_.diverged()) return true;
     return scrubbing_ || viewMoving() || energyTop_ != energyTarget_ || gifRecording_ || relayout_ ||
            (mapOpen_ && !mapDone_ && !mapFailed_) || (poincare_ && !focus_ && !agentOn_ && !secDone_);  // (scrubbing: the chart may scroll)
@@ -58,12 +63,12 @@ void App::render(double dt) {
     computeLayout();
     updateCamera(dt);
     if (pictureWanted_) {  // a picture shows the window without what the mouse is over
-        hoverSlider_ = hoverButton_ = hoverGizmo_ = -1;
+        hoverSlider_ = hoverButton_ = hoverGizmo_ = hoverDrop_ = -1;
         hoverBall_                              = 0;
         hoverChart_                             = false;
         tipItem_                                = -1;
     }
-    const bool world = drawWorld();  // the 3D view, straight into the back buffer
+    const bool world = dropOpen_ ? drawDropWorld() : drawWorld();  // the 3D view, straight into the back buffer
     PROFILE(gProfile.mark(Profile::kWorld));
 
     prepareRetained();
@@ -76,9 +81,11 @@ void App::render(double dt) {
     PROFILE(dc_->Flush(); gProfile.mark(Profile::kOverlay));
     if (!focus_) {
         dc_->FillRectangle(D2D1::RectF(0.0f, canvas_.bottom, panel_.left, clientH_), background_);
-        drawEnergyChart(energyRect_);
+        if (dropOpen_) drawDropHeights(energyRect_);
+        else drawEnergyChart(energyRect_);
         PROFILE(dc_->Flush(); gProfile.mark(Profile::kEnergy));
-        drawPhasePlot(phaseRect_);
+        if (dropOpen_) drawDropForces(phaseRect_);
+        else drawPhasePlot(phaseRect_);
         PROFILE(dc_->Flush(); gProfile.mark(Profile::kPhase));
         drawPanel();
         if (!pictureWanted_ && !gifRecording_) drawTooltip();  // (a tooltip's card is over the 3D view)

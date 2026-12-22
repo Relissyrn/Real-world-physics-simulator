@@ -6,8 +6,12 @@ namespace dpapp {
 // ---- 2D overlays on the 3D view -------------------------------------------------------------------------
 void App::drawCanvas() {
     beginLayer(overlayLayer_, canvas_);  // kept while the view and the labels stay as they are
-    drawCursor3D();
-    drawCanvasInfo();
+    if (dropOpen_) {
+        drawDropInfo();
+    } else {
+        drawCursor3D();
+        drawCanvasInfo();
+    }
     drawGizmo();
     endLayer(overlayLayer_);
 }
@@ -194,16 +198,9 @@ void App::drawGizmo() {
     }
 }
 
-void App::drawCanvasInfo() {
-    const dp::Params& p = sim_.params();
-    const float x = canvas_.left + 16.0f, r = canvas_.right - 140.0f;
-    // A long heading ends left of the middle, where the framed pendulum stands upright (in the
-    // camera view a little left of it).
-    const float column = 0.5f * (canvas_.left + canvas_.right) - 44.0f;
-    float y = canvas_.top + 10.0f;
-
-    // As in Blender's viewport: the view's name, and in an orthographic view the grid's scale (the
-    // finest grid lines drawn clearly: the grid fades a level in from 6 to 24 pixels per cell).
+// As in Blender's viewport: the view's name, and in an orthographic view the grid's scale (the
+// finest grid lines drawn clearly: the grid fades a level in from 6 to 24 pixels per cell).
+void App::drawViewName(float x, float& y, float right) {
     std::wstring view = viewName();
     if (ortho_) {
         const float    px   = camera_.pixelSize(view_.dist);  // metres per pixel
@@ -214,8 +211,18 @@ void App::drawCanvasInfo() {
         view += L"   ";
         view += unit;
     }
-    shadowText(view, D2D1::RectF(x, y, r, y + 18.0f), kFontBody, hex(theme::kViewText));
+    shadowText(view, D2D1::RectF(x, y, right, y + 18.0f), kFontBody, hex(theme::kViewText));
     y += 20.0f;
+}
+
+void App::drawCanvasInfo() {
+    const dp::Params& p = sim_.params();
+    const float x = canvas_.left + 16.0f, r = canvas_.right - 140.0f;
+    // A long heading ends left of the middle, where the framed pendulum stands upright (in the
+    // camera view a little left of it).
+    const float column = 0.5f * (canvas_.left + canvas_.right) - 44.0f;
+    float y = canvas_.top + 10.0f;
+    drawViewName(x, y, r);
 
     y += infoText(setupName() + (isModified() ? L"  (modified)" : L""), x, y, column, 22.0f, kFontHeading, hex(theme::kText));
     if (showTrail_) {  // the trails' speed scale
@@ -343,9 +350,7 @@ void App::drawCanvasInfo() {
 
     // Status banners.
     if (!renderError_.empty()) {
-        std::wstring why = renderError_.substr(0, renderError_.find_first_of(L"\r\n"));
-        if (why.size() > 110) why = why.substr(0, 107) + L"...";
-        drawBanner(L"The 3D view could not be started", why, theme::kBad, y);
+        drawRenderError(y);
     } else if (sim_.diverged()) {
         drawBanner(L"The numerical integration blew up", L"Use a smaller time step or the RK4 integrator, then press R", theme::kBad, y);
     } else if (agentOn_ && !policyLoaded_) {
@@ -373,24 +378,35 @@ void App::drawCanvasInfo() {
             brief = up ? wfmt(L"UPRIGHT FOR %.1f s", sim_.time() - agentUprightSince_) : lqrOn_ ? L"LQR CATCHING" : L"SWINGING UP";
             label = lqrOn_ && up ? L"LQR  " U_DOT L"  " + brief : brief;
         }
-        auto width = [&](const std::wstring& s) {
-            return std::max(s.size() > 20 ? 236.0f : 176.0f, textWidth(s, kFontBadge) + 36.0f);
-        };
-        const float right = canvas_.right - 134.0f;
-        float       w     = width(label);
-        if (right - w < 0.5f * (canvas_.left + canvas_.right) + 24.0f) {  // keep clear of the upright pendulum
-            label = brief;
-            w     = width(brief);
-        }
-        const D2D1_RECT_F b = D2D1::RectF(right - w, canvas_.top + 14.0f, right, canvas_.top + 40.0f);
-        fillRound(b, 13.0f, hex(theme::kChip, 0.8f));
-        fillRound(b, 13.0f, hex(color, 0.16f));
-        strokeRound(b, 13.0f, hex(color, 0.6f));
-        liveText(label, b, kFontBadge, hex(color));  // counts in tenths of a second in a replay or upright
+        drawBadge(label, brief, color);
     }
 
     shadowText(hint, D2D1::RectF(canvas_.left, canvas_.bottom - 28.0f, canvas_.right - 16.0f, canvas_.bottom - 8.0f), kFontSmallRight,
                hex(theme::kViewText2));
+}
+
+// The badge left of the gizmo; `brief` when the label would reach the middle, where the pendulum stands upright.
+void App::drawBadge(std::wstring label, const std::wstring& brief, uint32_t color) {
+    auto width = [&](const std::wstring& s) {
+        return std::max(s.size() > 20 ? 236.0f : 176.0f, textWidth(s, kFontBadge) + 36.0f);
+    };
+    const float right = canvas_.right - 134.0f;
+    float       w     = width(label);
+    if (right - w < 0.5f * (canvas_.left + canvas_.right) + 24.0f) {
+        label = brief;
+        w     = width(brief);
+    }
+    const D2D1_RECT_F b = D2D1::RectF(right - w, canvas_.top + 14.0f, right, canvas_.top + 40.0f);
+    fillRound(b, 13.0f, hex(theme::kChip, 0.8f));
+    fillRound(b, 13.0f, hex(color, 0.16f));
+    strokeRound(b, 13.0f, hex(color, 0.6f));
+    liveText(label, b, kFontBadge, hex(color));  // counts in tenths of a second in a replay or upright
+}
+
+void App::drawRenderError(float below) {
+    std::wstring why = renderError_.substr(0, renderError_.find_first_of(L"\r\n"));
+    if (why.size() > 110) why = why.substr(0, 107) + L"...";
+    drawBanner(L"The 3D view could not be started", why, theme::kBad, below);
 }
 
 // A message across the top of the canvas.

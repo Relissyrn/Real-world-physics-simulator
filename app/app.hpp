@@ -86,12 +86,16 @@ private:
     void         frameAll();
     void         cameraView();
     void         snapView(int axisView);
+    float        lowestPitch() const;
     void         orbit(float dx, float dy);
     void         orbitStep(float yaw, float pitch);
     void         pan(float dx, float dy);
     void         zoomBy(float factor, bool smooth);
     void         setOrtho(bool on);
     std::wstring viewName() const;
+    void         easeView(double dt);
+    v3d::FrameInputs worldLight() const;
+    void         worldGrid(v3d::FrameInputs& in) const;
     bool         drawWorld();
     void         queueTorque(v3d::V3 c, float radiusDips, double toward, double u, uint32_t color);
     void         queueArrow(v3d::V3 from, v3d::V3 vec, uint32_t color);
@@ -105,9 +109,14 @@ private:
     void          gizmoBalls(GizmoBall out[6]) const;
     int           hitGizmo(float x, float y) const;
     void          drawCanvasInfo();
+    void          drawViewName(float x, float& y, float right);
+    void          drawBadge(std::wstring label, const std::wstring& brief, uint32_t color);
+    void          drawRenderError(float below);
     void  drawEnergyChart(const D2D1_RECT_F& r);
     void  drawPhasePlot(const D2D1_RECT_F& r);
     void  drawPanel();
+    void  drawRunPanel(float& y);
+    void  drawGifLink(float& right, float y);
     void  drawSection(const wchar_t* title, float& y);
     // A heading that folds its section away (which: 0 motion, 1 energy, 2 parameters); folded, a
     // summary shows on it instead. Returns whether the section shows.
@@ -152,6 +161,7 @@ private:
     bool         isModified() const;
 
     // typing a slider's value (click it), and the tooltips
+    int  nextSlider(int id, int step) const;  // among those shown
     void beginTyping(int id);
     bool endTyping(bool apply);  // false: what was typed is no value (typing goes on)
     void typingKey(WPARAM key);
@@ -160,6 +170,95 @@ private:
     void drawTyping(int id);
     void drawTooltip();
     std::wstring setupName() const;
+
+    // The ball drop (D; app/drop.cpp and app/drop_charts.cpp): eight balls of different elastic force fall on
+    // perfectly smooth asphalt in place of the pendulum, which waits as it is. Each drop is worked out to its end
+    // when it begins (ball_drop.hpp), so any moment of it can be shown.
+    struct DropRun {
+        bounce::Ball   ball;
+        bounce::Flight flight;
+        double         perMm = 0.0;            // N: its elastic force when it is squashed 1 mm deep
+        float          x = 0.0f, r = 0.0f;     // m: its place along the asphalt, and its radius
+        std::vector<D2D1_POINT_2F> in, out;    // its first touch: squash (mm) and force (N), pressed in and springing back
+        double         made[4] = {};           // what it was worked out for: height, gravity, air, the ball's stiffness
+    };
+    struct Ruler {  // lines every `step` up to `most` (m above the asphalt), from x0 to x1
+        double step, most;
+        float  x0, x1;
+    };
+    struct PendulumView {  // what the ball drop changes of the view and the panel, to put it back
+        View  view, goal;
+        bool  ortho, autoOrtho, autoFrame, cameraView, pushIn;
+        int   axisView;
+        float contentH, fullH, scroll;
+    };
+    void          openDrop(bool on);
+    void          dropCompute();
+    void          setDropParam(int id, double v);
+    void          dropPick(int ball);  // up close (again: all of them); -1: all of them
+    std::wstring  dropTitle(int ball) const;
+    double        dropStop() const;    // s: when what is shown lies still
+    bool          dropPlaying() const;
+    double        dropRate(double t) const;  // simulated seconds a second at time t: slow motion while the balls first touch
+    bool          dropSlowed() const;
+    void          dropStep(double dt);       // on by dt seconds of the screen's time (back when negative)
+    void          dropFrame(double dt);
+    bool          dropKey(WPARAM key, bool repeats);
+    bool          dropActivate(int button);
+    std::wstring  dropClock() const;
+    std::wstring  dropRateText() const;
+    v3d::V3       dropSlab() const;                  // the asphalt's half sizes; its top is where the heights start
+    float         dropRadius(int i) const;           // m: a ball's radius in the picture
+    v3d::V3       dropCentre(int i, double t) const; // a ball's centre at time t
+    Ruler         dropRuler() const;
+    bool          dropRuled() const;
+    float         dropDips(int i, v3d::V3 centre) const;
+    int           dropFramePoints(v3d::V3* out) const;
+    void          dropCamera(double dt);             // updateCamera, for the ball drop
+    int           hitDrop(float x, float y) const;   // the ball there in the view, or -1
+    bool          drawDropWorld();
+    void          drawDropInfo();
+    bool          onCanvas(v3d::V3 p, D2D1_POINT_2F& at) const;
+    void          drawDropPanel(float& y);
+    void          drawDropClose(float& y);
+    bool          dropTip(int button, std::wstring& title, std::wstring& about, std::wstring& more, std::wstring& hint) const;
+    D2D1_RECT_F   dropHeightPlot() const;
+    D2D1_RECT_F   dropForcePlot() const;
+    double        dropTimeAt(float x) const;
+    int           dropLaneAt(float y) const;
+    int           hitDropCurve(float x, float y) const;
+    struct ForceLabel {  // a name in the force chart
+        int          ball;
+        D2D1_RECT_F  at;
+        std::wstring name;
+        int          hides;  // how much of the curves it covers
+    };
+    void          makeDropCurves();
+    ForceLabel    dropLabel(int ball, const std::wstring& name, D2D1_POINT_2F end, const D2D1_RECT_F& room);
+    int           dropCurvesIn(const D2D1_RECT_F& box, int without) const;
+    void          drawDropHeights(const D2D1_RECT_F& r);
+    void          drawDropForces(const D2D1_RECT_F& r);
+    bool                 dropOpen_   = false;
+    bool                 dropFresh_  = true;   // to be worked out (again): a slider has changed
+    bool                 dropPaused_ = false;
+    bool                 dropSlow_   = true;   // slow motion while the balls touch the asphalt for the first time
+    bool                 dropForces_ = true;   // F: arrows for the elastic forces
+    int                  dropBall_   = -1;     // the ball shown up close, or -1
+    int                  hoverDrop_  = -1;     // the ball under the mouse, in the view, the table or a chart
+    double               dropT_      = 0.0;    // s since the balls were let go
+    double               dropEnd_    = 0.0;    // s: when the last of them lies still
+    double               dropParam_[kParamCount - kRunParams] = {1.0, dp::kEarthGravity, dp::kSeaLevelAirDensity, 8.0, 1.0};
+    std::vector<DropRun> drops_;
+    unsigned             dropRuns_   = 0;      // times they have been worked out
+    PendulumView         pendulumView_{};
+    float                dropPanelH_ = 830.0f;  // the panel's height, when last shown
+    float                dropFrameKey_[6] = {};  // what the view was framed for
+    D2D1_RECT_F          dropName_[kDropBalls] = {};  // where the balls' names are in the view (DIPs)
+    // The charts' curves and labels as drawn, kept until the drops or the charts' places change.
+    std::vector<D2D1_POINT_2F> dropHeights_[kDropBalls], dropForceIn_[kDropBalls], dropForceOut_[kDropBalls];
+    std::vector<ForceLabel>    dropLabels_;
+    double                     dropForceTop_ = 1.0, dropSquashTop_ = 1.0;  // N, mm: the ends of the force chart's axes
+    float                      dropCurveKey_[10] = {};
 
     // agent mode
     void         setAgent(bool on);

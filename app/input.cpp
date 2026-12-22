@@ -55,6 +55,7 @@ void App::updateHover() {
     hoverSlider_ = -1;
     hoverButton_ = -1;
     hoverGizmo_  = -1;
+    hoverDrop_   = -1;
     hoverChart_  = false;
     hoverPhaseMode_ = -1;
     if (!mouseInside_ || showHelp_ || activeSlider_ >= 0 || dragBall_ || scrubbing_ || nav_ != Nav::None) return;
@@ -62,10 +63,17 @@ void App::updateHover() {
         const D2D1_POINT_2F q = toPanel(mouseX_, mouseY_);
         hoverSlider_ = hitSlider(q, false);
         hoverButton_ = hitButton(q);
+        if (hoverButton_ >= kBtnDropBall0 && hoverButton_ < kBtnDropBall0 + kDropBalls) hoverDrop_ = hoverButton_ - kBtnDropBall0;
     } else if (inCanvas(mouseX_, mouseY_)) {
         if (mapOpen_) return;
         hoverGizmo_ = hitGizmo(mouseX_, mouseY_);
-        if (hoverGizmo_ < 0 && GetKeyState(VK_MENU) >= 0) hoverBall_ = hitBall(mouseX_, mouseY_);
+        if (hoverGizmo_ < 0 && GetKeyState(VK_MENU) >= 0) {
+            if (dropOpen_) hoverDrop_ = hitDrop(mouseX_, mouseY_);
+            else hoverBall_ = hitBall(mouseX_, mouseY_);
+        }
+    } else if (dropOpen_) {
+        hoverChart_ = overChart(mouseX_, mouseY_);
+        hoverDrop_  = hoverChart_ ? dropLaneAt(mouseY_) : hitDropCurve(mouseX_, mouseY_);
     } else {
         hoverChart_     = overChart(mouseX_, mouseY_);
         hoverPhaseMode_ = -1;
@@ -145,6 +153,10 @@ void App::onMouseDown(float x, float y, bool doubleClick) {
         SetCursor(LoadCursorW(nullptr, cursorShape()));
         return;
     }
+    if (dropOpen_ && !inCanvas(x, y)) {
+        if (const int curve = hitDropCurve(x, y); curve >= 0) dropPick(curve);
+        return;
+    }
     if (!inCanvas(x, y)) return;
     const int item = hitGizmo(x, y);
     if (item >= 0) {  // the gizmo: a click acts on release, a drag orbits (or zooms, or pans)
@@ -155,7 +167,13 @@ void App::onMouseDown(float x, float y, bool doubleClick) {
         beginNav(item == 7 ? Nav::Zoom : item == 8 ? Nav::Pan : Nav::Orbit, 1, x, y);
         return;
     }
-    const int ball = GetKeyState(VK_MENU) < 0 ? 0 : hitBall(x, y);  // with Alt the view moves, even over a ball
+    if (dropOpen_ && GetKeyState(VK_MENU) >= 0) {  // a ball: up close
+        if (const int ball = hitDrop(x, y); ball >= 0) {
+            dropPick(ball);
+            return;
+        }
+    }
+    const int ball = dropOpen_ || GetKeyState(VK_MENU) < 0 ? 0 : hitBall(x, y);  // with Alt the view moves, even over a ball
     if (ball) {
         beginDrag(ball);
         SetCapture(hwnd_);
@@ -296,12 +314,18 @@ void App::setSliderFromX(int id, float panelX) {
     setParamValue(id, sliderToValue(kSliders[id], u));
 }
 
+// The slider `step` after slider id (before it, if negative) among those the panel shows, going round.
+int App::nextSlider(int id, int step) const {
+    const int first = dropOpen_ ? kRunParams : 0, n = (dropOpen_ ? kParamCount : kRunParams) - first;
+    return first + (id - first + step + n) % n;
+}
+
 // ---- Typing a value ----------------------------------------------------------------------------------
 // A click on a slider's value turns it into a box with the value selected. Enter sets what was typed,
 // Esc leaves it as it was, Tab and the up and down keys go on to the next or the previous slider. A value
 // beyond the slider's range is kept within it, with a note saying so.
 void App::beginTyping(int id) {
-    folded_[2] = false;
+    if (id < kRunParams) folded_[2] = false;
     typing_     = id;
     typed_      = typedStart(id, paramValue(id), typedUnit_, typedUnitText_);
     caret_      = typed_.size();
@@ -348,8 +372,8 @@ void App::typingChar(wchar_t c) {
         return;
     }
     if (c == L'\t') {  // set it, and type the next (or with Shift the previous) slider's value
-        const int id = typing_, step = GetKeyState(VK_SHIFT) < 0 ? kParamCount - 1 : 1;
-        if (endTyping(true)) beginTyping((id + step) % kParamCount);
+        const int next = nextSlider(typing_, GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
+        if (endTyping(true)) beginTyping(next);
         return;
     }
     if (c == L'\b') {
@@ -390,8 +414,8 @@ void App::typingKey(WPARAM key) {
     switch (key) {
     case VK_UP:
     case VK_DOWN: {  // set it, and type the previous (or the next) slider's value
-        const int id = typing_, step = key == VK_UP ? kParamCount - 1 : 1;
-        if (endTyping(true)) beginTyping((id + step) % kParamCount);
+        const int next = nextSlider(typing_, key == VK_UP ? -1 : 1);
+        if (endTyping(true)) beginTyping(next);
         break;
     }
     case VK_DELETE:
@@ -436,6 +460,7 @@ void App::onKey(WPARAM key, LPARAM lp) {
         onNumpad(pad);
         return;
     }
+    if (dropOpen_ && dropKey(key, (lp & (1 << 30)) != 0)) return;
     if (GetKeyState(VK_CONTROL) < 0 && !(lp & (1 << 30))) {  // saving and sharing (not while a key repeats)
         switch (key) {
         case 'S': saveSetupDialog(); return;
@@ -486,6 +511,9 @@ void App::onKey(WPARAM key, LPARAM lp) {
             chaos_ = !chaos_;
             if (chaos_) seedTwins();
         }
+        break;
+    case 'D':
+        if (!(lp & (1 << 30))) activate(kBtnDrop);  // (not while it repeats)
         break;
     case 'A':      activate(kBtnAgent); break;
     case 'I':      activate(kBtnIntegrator); break;
@@ -589,6 +617,7 @@ void App::onNumpad(int key) {
 }
 
 void App::activate(int button) {
+    if (dropOpen_ && dropActivate(button)) return;
     switch (button) {
     case kBtnPause:
         if (sim_.diverged()) {  // after a blow-up, Space restarts the run
@@ -606,6 +635,7 @@ void App::activate(int button) {
     case kBtnStep:  singleStep(1.0 / 60.0); break;
     case kBtnTrail: showTrail_ = !showTrail_; break;
     case kBtnAgent: setAgent(!agentOn_); break;
+    case kBtnDrop:  openDrop(!dropOpen_); break;
     case kBtnSaveSetup: saveSetupDialog(); break;
     case kBtnExportCsv: exportCsvDialog(); break;
     case kBtnOpenSetup: openSetupDialog(); break;
@@ -706,7 +736,8 @@ void App::endDrag() {
 LPCWSTR App::cursorShape() const {
     if (nav_ != Nav::None && (gizmoPress_ < 0 || gizmoMoved_ || gizmoPress_ == 7 || gizmoPress_ == 8)) return IDC_SIZEALL;
     if (scrubbing_ || hoverChart_) return IDC_SIZEWE;
-    if (dragBall_ || hoverBall_ || activeSlider_ >= 0 || hoverButton_ >= 0 || hoverGizmo_ >= 0 || gizmoPress_ >= 0)
+    if (dragBall_ || hoverBall_ || hoverDrop_ >= 0 || activeSlider_ >= 0 || hoverButton_ >= 0 || hoverGizmo_ >= 0 ||
+        gizmoPress_ >= 0)
         return IDC_HAND;
     if (mouseInside_ && overPanel(mouseX_) && !focus_) {
         const D2D1_POINT_2F q = toPanel(mouseX_, mouseY_);

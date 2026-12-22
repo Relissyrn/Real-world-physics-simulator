@@ -5,7 +5,8 @@
 //  Build:  build.bat, or  g++ -std=c++17 -O2 drop_test.cpp -o drop_test.exe
 //  Run:    drop_test.exe      (about a second; exit code 0 = every part ran)
 //
-//  The model, the eight balls and the sources named in [brackets] are in ball_drop.hpp.
+//  The model, the eight balls and the sources named in [brackets] are in ball_drop.hpp. The simulator's window
+//  shows the same drops: key D.
 // =============================================================================
 #include "ball_drop.hpp"
 
