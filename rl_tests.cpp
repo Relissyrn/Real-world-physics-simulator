@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -1446,6 +1447,49 @@ void testDeterminism() {
            "3 updates (rollouts, GAE, PPO epochs): the same seed gives bit-identical networks with 1 and with 5 threads");
 }
 
+// learning_check.cpp watches a training run through train()'s observer: that must not change the run.
+void testTrainObserver() {
+    namespace fs = std::filesystem;
+    std::error_code   ignore;
+    const std::string file = (fs::temp_directory_path(ignore) / "rl_tests_observer").string();
+    Config            cfg;
+    cfg.n_envs         = 4;
+    cfg.n_steps        = 64;
+    cfg.minibatch_size = 64;
+    cfg.epochs         = 3;
+    cfg.hidden         = {16, 16};
+    cfg.total_steps    = 6 * 256;
+    cfg.eval_every     = 6;  // so the file it saves is the network after the last update
+    cfg.eval_episodes  = 2;
+    cfg.threads        = 2;
+    cfg.out            = file + ".ckpt";
+    cfg.log            = file + ".csv";
+    auto saved         = [&](const std::atomic<bool>* stop, const TrainObserver& observer) {
+        Checkpoint  ck;
+        std::string error;
+        train(cfg, stop, nullptr, observer);
+        const bool ok = load_checkpoint(cfg.out, ck, error);
+        for (const char* ext : {".ckpt", ".ckpt.tmp", ".ckpt.bak", ".csv"}) fs::remove(file + ext, ignore);
+        return ok ? ck.agent.params : std::vector<double>();
+    };
+    const std::vector<double>        alone = saved(nullptr, nullptr);
+    std::vector<std::vector<double>> seen;
+    bool                             inOrder = true;
+    const std::vector<double>        watched = saved(nullptr, [&](const Checkpoint& now, const TrainSummary& run) {
+        seen.push_back(now.agent.params);
+        inOrder = inOrder && run.updates == static_cast<int>(seen.size()) && run.steps == 256 * run.updates;
+        evaluate(now.agent, now.obs_norm, [&](uint64_t s) { return PendulumEnv(cfg.env, s); }, eval_seeds(2, 7), false);
+    });
+    const bool everyUpdate = inOrder && seen.size() == 6 && std::adjacent_find(seen.begin(), seen.end()) == seen.end();
+    std::atomic<bool> stop{false};
+    int               calls = 0;
+    saved(&stop, [&](const Checkpoint&, const TrainSummary&) { stop = ++calls == 2; });
+    result(!alone.empty() && watched == alone && everyUpdate && seen.back() == alone && calls == 2,
+           "An observer sees the policy after every update of a training run, and changes nothing",
+           "6 updates, seen in order, end with the same network bit for bit when the policy is tested after each; the "
+           "observer can stop the run");
+}
+
 }  // namespace
 
 int main() {
@@ -1469,6 +1513,7 @@ int main() {
     testLqrHandover();
     testExport();
     testDeterminism();
+    testTrainObserver();
     std::printf("==========\n");
     if (gFailures == 0) std::printf("All checks passed.\n");
     else std::printf("%d check(s) FAILED.\n", gFailures);

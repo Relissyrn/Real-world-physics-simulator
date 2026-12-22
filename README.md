@@ -55,6 +55,7 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_test
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static reality_check.cpp -o reality_check.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static drop_test.cpp -o drop_test.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static learning_check.cpp -o learning_check.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
 :: Visual Studio (Developer Command Prompt)
@@ -64,6 +65,7 @@ cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
 cl /std:c++17 /O2 /EHsc reality_check.cpp /Fe:reality_check.exe
 cl /std:c++17 /O2 /EHsc drop_test.cpp /Fe:drop_test.exe
+cl /std:c++17 /O2 /EHsc learning_check.cpp /Fe:learning_check.exe
 cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 ```
 
@@ -670,7 +672,7 @@ pull request, then runs the smoke test.
 
 Press **`A`** (or the *Agent* button) and the pendulum gets two motors. One sits in the pivot (the *shoulder*,
 ±15 N·m) and drives arm 1; the other sits in the joint (the *elbow*, ±10 N·m) and drives arm 2 against arm 1. A
-neural network trained with PPO sets both torques 50 times a second. From hanging at rest, it swings the pendulum up
+neural network trained with PPO sets both torques 50 times a second. From hanging at rest, it brings the pendulum up
 in about a second and balances it upside down. Drag a ball and throw it, and the agent catches the pendulum again
 ([Results](#results) shows how hard a throw it handles).
 The motors appear on the rig: behind the bearing block for the shoulder, on the elbow's axle for the elbow. Their
@@ -692,7 +694,7 @@ shoulder, arm 2's for the elbow), and listed in the panel. The motors' work ente
 
 | | |
 |---|---|
-| Motors | Shoulder ±15 N·m, elbow ±10 N·m. Holding both arms out level would take 29 N·m at the shoulder, so the agent has to pump energy in by swinging |
+| Motors | Shoulder ±15 N·m, elbow ±10 N·m. Holding both arms out level would take 29 N·m at the shoulder. Folded, with ball 2 straight below or above the pivot, no pose takes more than 9.81 N·m at either joint, so these motors can lift the pendulum without swinging it, and the agent does (see [Does it really learn, or does it cheat?](#does-it-really-learn-or-does-it-cheat)) |
 | Observation | cos θ₁, sin θ₁, cos θ₂, sin θ₂, ω₁, ω₂, normalised with their running mean and variance |
 | Action | One number per motor, clipped to [−1, 1] and scaled by the motor's limit. It is held for 20 ms (50 Hz control), as a digital controller would |
 | Physics | The simulator's own engine: RK4 with 2 ms steps, 10 per action |
@@ -721,10 +723,15 @@ deterministic policy is evaluated on 20 fixed hanging starts. It is saved if it 
 successes first, then a higher return. `Ctrl+C` stops after the current update, and the best policy is already on
 disk. When a new run first saves over an existing checkpoint, the old one is kept as `.bak`.
 
-Training is reproducible: the same seed gives bit-identical networks, whatever the number of threads. With the
-defaults it runs at about 11 500 steps per second on the 8 threads of a mid-range laptop CPU (i5-1135G7), so the
-5 M steps take about 7 minutes. On battery power the same laptop ran three to four times slower. The
-agent can swing up after a few hundred thousand steps; the rest of the run makes it faster and steadier.
+Training is reproducible: the same program and seed give bit-identical networks, whatever the number of threads.
+Another compiler, or other code in the program, can round the last digit of a sine differently, and training
+amplifies that into a run of its own. Today's `ppo_train`, which has the exporter in it, therefore leaves the shipped
+run after 4 updates; its policy is as good (1000 of 1000 new swing-ups stand, after 1.00 s on average). A program
+with only the trainer in it repeats the shipped run to the last bit.
+
+With the defaults it runs at about 11 500 steps per second on the 8 threads of a mid-range laptop CPU (i5-1135G7), so
+the 5 M steps take about 7 minutes. On battery power the same laptop ran three to four times slower. The agent can
+swing up after a few hundred thousand steps; the rest of the run makes it faster and steadier.
 
 `ppo_train options` lists all 56 options. The pendulum and the task can be changed as well. For example,
 `--length1 0.5 --ball2 0.2 --friction 0.001 --air-density 1.225` trains for another pendulum, `--torque1 8`
@@ -736,7 +743,7 @@ for.
 
 ### Results
 
-The shipped `policy.ckpt` is what `ppo_train` produces with the default settings (seed 1). It is the best of that
+The shipped `policy.ckpt` is what `ppo_train` produced with the default settings (seed 1). It is the best of that
 run's evaluations, reached after 3.97 M of its 5 M steps. These are its results with `ppo_train eval` on 1000
 seeds never used in training:
 
@@ -756,6 +763,71 @@ The run's log (`policy_log.csv`) shows how it learned:
 
 Two more seeds, trained for 1.5 M steps, also had all 20 evaluation swing-ups succeed after 287 k steps. Their best
 policies swing up from hanging in 1000 / 1000 new episodes, in 1.04 s (seed 2) and 1.02 s (seed 3) on average.
+
+### Does it really learn, or does it cheat?
+
+`learning_check.exe` answers both questions for a checkpoint, in about a minute (`policy.ckpt`, unless you name
+another). It flies the policy from new starts, reads the log of its training, repeats the first 330 k steps of that
+training while testing the policy after every update, and looks for nine ways to earn the reward without doing the
+task. In short: **it learns, and the finished policy does not cheat. The reward does have a soft spot, and most
+training runs pass through it for a short while.**
+
+It learns a skill, not a motion:
+
+* It stands in 200 of 200 new swing-ups. The same network before training, random torques and idle motors stand in none.
+* Its torques, replayed without looking at the pendulum, stand again only from exactly the same start. From
+  0.000001 rad away they drop it in 100 of 100 runs, after 3.5 s on average. The policy stands in all 100.
+* At the top it makes a small error 9.5 % smaller every 20 ms. With the motors off, the error grows by 12.3 %.
+* The reward is what teaches it. Trained without one, it does not learn to stand.
+
+This is how it learns (the repeated training, g++ build). The success rate shows nothing for 250 k steps, in which the
+arms whirl over the top, but the feedback at the top gets better all the while. When it starts to shrink errors instead of
+letting them grow, the policy goes from never standing to always standing within 20 k steps:
+
+| Steps | Reward from hanging, of 20 | Stands | A small error at the top, in 20 ms |
+|---|---|---|---|
+| 4 k | 0.0 | 0 % | grows 12.4 % |
+| 82 k | 4.6 | 0 % | grows 6.3 % |
+| 164 k | 6.4 | 0 % | grows 3.6 % |
+| 246 k | 7.5 | 0 % | grows 0.9 % |
+| 266 k | 15.4 | 100 % | shrinks 1.8 % |
+| 328 k | 16.0 | 100 % | shrinks 4.8 % |
+| 3.97 M (`policy.ckpt`) | 18.5 | 100 % | shrinks 9.5 % |
+
+Does it cheat?
+
+* **The finished policy does not.** No state pays more than standing straight up at rest (2.00 per second), and 97.6 % of
+  what the policy earns comes from within 10° of upright. It does not lean (0.4°) or shake the motors, and it does not live
+  off the simulation's errors: with time steps 40 times finer its path changes by 7·10⁻¹⁰ rad. Trained on 10 s, it
+  still stands after 10 minutes.
+* **The soft spot:** leaning just outside the test's 10° pays up to 92 % of standing, and most training runs pass
+  through it. Tested after every update, 11 of 16 runs (seeds 1 to 16) stayed up 10° to 28° off upright for 4 k to
+  12 k steps, and earned up to 83 % of the reward without one success. Then they straightened up, because standing
+  pays more; all 16 stood after 205 k to 350 k steps. Rarer tests mostly miss this. In the shipped logs, with 41 k
+  steps from test to test, only `runs/seed2_log.csv` shows it: a return of 13.1 with no success after 246 k steps.
+  The finished `seed2.ckpt` leans 0.75°. So judge an agent by its success rate, not by its return.
+* **A narrower bonus does not close it.** With `--upright-sigma 0.1` instead of 0.3 leaning pays at most 61 %, and no
+  run earned more than 60 % without standing. But 13 of 16 runs still leaned, and not for less time: 9.5 k steps on
+  average against 4.6 k (p = 0.08), one of them for 41 k. With 0.2 and with 0.15, 4 of 8 runs did. A likely reason: a
+  narrow bonus does not reach the arms where they lean. At 15° off, straightening up by 1° earns 2.5 % more with the
+  default, but only 0.2 % more with 0.1. The finished agents are about as good (0.3, 0.15 and 0.1, three seeds each,
+  1.6 M steps): all nine stand in 200 of 200 swing-ups, after 1.0 s, and none cheats. The narrower ones rest a little
+  straighter, 0.1° to 0.6° off instead of 0.6° to 0.7°, but one with 0.1 stands from only 88.5 % of the random
+  states, the others from 97.5 % or more. So 0.3 is still the default.
+* **The acrobot without the LQR** (`runs/acrobot.ckpt`) does earn without standing: 8.9 of 20, for carrying the arms
+  over the top again and again. The program flags it, as it does an agent paid for speed (`--w-speed -0.05`).
+
+What it did not learn:
+
+* **To swing.** It lifts the pendulum folded: the tip never sinks on the way up, and holding the poses it passes through
+  takes at most 9.9 N·m at the shoulder and 9.8 N·m at the elbow. With balls 50 % heavier the motors at their limits
+  cannot lift it, and it never gets up, though it still balances them.
+* **Anything out of a controller's reach.** An LQR controller that is given the physics does the whole two-motor task as
+  well, a little slower (1.25 s from hanging instead of 0.96 s). The agent had to find out by trying.
+* **To cope with delays.** Acting 40 ms late does no harm. At 60 ms it stays up, but sways by about 9° and fails the test.
+
+The options of `ppo_train` change the repeated training only: `learning_check --w-height 0 --w-upright 0 --w-speed 0
+--w-control 0` is the training without a reward. `--csv FILE` saves the table of the training, `--train-steps 0` skips it.
 
 ### The acrobot (elbow motor only)
 
@@ -948,6 +1020,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | LQR handover, elbow motor | Region rule: 299 of 300 states spread through the measured region are balanced by the LQR alone. Look-ahead rule: of 400 states near the top (both arms within 15°, turning at up to 1 rad/s), the LQR takes over in exactly the 46 that its look-ahead says it catches, only 8 of them inside the region, and balances all 46 without letting go. Away from the top the motors get the policy's actions, bit for bit as without handover |
 | Export, for a policy with both motors and one with the elbow alone and the LQR | ONNX file: decodes to the expected graph; every weight and bias is the float32 of the policy's; run in float32 on 64 states each (79 observation values at the normaliser's clip), it gives the policy's actions and values to 2·10⁻⁷. JSON file: parses strictly; every parameter (by PyTorch name and shape), the normaliser, the LQR and the 8 worked examples read back bit for bit |
 | Determinism | 3 full updates (rollouts, GAE, epochs): bit-identical networks with 1 and with 5 threads |
+| Watching a training run, as `learning_check.cpp` does | the observer sees the policy after each of 6 updates, in order, and can stop the run; testing the policy every time leaves the trained network bit-identical |
 
 ## What changed from the prototype
 
@@ -981,12 +1054,13 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
 | `ppo_train.cpp` | The trainer, evaluator and exporter (console) |
 | `rl_tests.cpp` | The PPO checks |
+| `learning_check.cpp` | Checks whether an agent really learned to balance, and whether it cheats on its reward (see [Does it really learn, or does it cheat?](#does-it-really-learn-or-does-it-cheat)) |
 | `check_export.py` | Checks exported files with NumPy, onnxruntime and PyTorch; an example of using them from Python |
 | `policy.ckpt` | The trained agent that agent mode runs (`policy_log.csv`: its training log) |
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
 | `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
-| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe` | Ready-built programs |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
 | `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
 
