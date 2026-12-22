@@ -1,5 +1,5 @@
 // ===========================================================================
-//  app_tests.cpp - checks of the simulator program itself (pendulum_sim.cpp),
+//  app_tests.cpp - checks of the simulator program itself (app/*.cpp),
 //  without its window: what physics_tests.cpp and rl_tests.cpp do not cover.
 //
 //    set-ups as text      saving and opening give back the very same run
@@ -12,15 +12,14 @@
 //    map of chaos         the GPU's single-precision map against a CPU reference
 //                         (Direct3D 11, the WARP software device if there is no GPU)
 //
-//  Build:  g++ -std=c++17 -O2 app_tests.cpp -o app_tests.exe -ld2d1 -ldwrite
+//  Build:  build.bat, or
+//          g++ -std=c++17 -O2 app_tests.cpp app/*.cpp -o app_tests.exe -ld2d1 -ldwrite
 //              -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
-//          (32-bit g++: add -msse2 -mfpmath=sse; or build.bat, which does it)
-//     or:  cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp
+//          (32-bit g++: add -msse2 -mfpmath=sse)
+//     or:  cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp app\*.cpp
 //  Exit code 0 when every check passes.
 // ===========================================================================
-#define DP_NO_WINMAIN    // pendulum_sim.cpp without its WinMain
-#define DP_REPLAY_CHECK  // and counting whether replays reach every snapshot exactly
-#include "pendulum_sim.cpp"
+#include "app/app.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
 
 #include <cstdio>
 
@@ -72,14 +71,9 @@ double contrast(uint32_t a, uint32_t b) {
 
 }  // namespace
 
-namespace {
-// Friend of App (pendulum_sim.cpp): the checks see its insides.
+namespace dpapp {
+// Friend of App (app/app.hpp): the checks see its insides.
 struct AppChecks {
-    static void windowOnly() {  // (the window's entry points, unused here)
-        (void)&App::init;
-        (void)&App::idle;
-    }
-
     static void run(App& a, int steps) {
         for (int i = 0; i < steps; ++i) a.stepOnce();
     }
@@ -391,11 +385,11 @@ struct AppChecks {
         dev->Release();
     }
 };
-}  // namespace
+}  // namespace dpapp
 
 int main() {
+    using dpapp::AppChecks;
     SetProcessDPIAware();
-    AppChecks::windowOnly();
     AppChecks::setupText();
     AppChecks::csv();
     AppChecks::rewind();

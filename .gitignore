@@ -5,3 +5,5 @@
 *.ilk
 *.exp
 *.lib
+obj/
+*.o

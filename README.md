@@ -46,18 +46,18 @@ Or by hand:
 
 ```bat
 :: MinGW-w64 g++
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
 :: Visual Studio (Developer Command Prompt)
-cl /std:c++17 /O2 /EHsc pendulum_sim.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
+cl /std:c++17 /O2 /EHsc /utf-8 /MP pendulum_sim.cpp app\*.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
 cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
 cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
-cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp /Fe:app_tests.exe
+cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 ```
 
 `-msse2 -mfpmath=sse` matters for **32-bit** g++ (i686). Its default x87 maths keeps some results in 80-bit
@@ -484,7 +484,7 @@ given start is accurate.
 
 ### Checks of the simulator itself
 
-`app_tests.exe` checks the program around the physics. It compiles `pendulum_sim.cpp` without its window, so it
+`app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its window, so it
 runs from a console, in about 5 seconds, and exits with 0 only if every check passes:
 
 | Feature | What is checked |
@@ -806,7 +806,9 @@ pieces PyTorch and Gym would have provided are written out as well.
 | File | Contents |
 |---|---|
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
-| `pendulum_sim.cpp` | The Windows application (Win32 + Direct3D 11 + Direct2D + DirectWrite): the window, the scene, navigation, the panel and charts |
+| `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
+| `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
@@ -894,7 +896,7 @@ microseconds.
 A profiling build shows where a frame's time goes:
 
 ```bat
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp app\*.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 ```
 
 Every 600 frames it adds a report to `dp_profile.txt` in the temp folder. The report gives:

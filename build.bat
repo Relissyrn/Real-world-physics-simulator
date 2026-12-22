@@ -48,16 +48,39 @@ rem exactly as on 64-bit builds.
 echo %TARGET%| findstr /b /i "i386 i486 i586 i686" >nul && set "FLAGS=%FLAGS% -msse2 -mfpmath=sse"
 if defined STRICT set "FLAGS=%FLAGS% -Wpedantic -Wshadow -Werror"
 echo Compiler: g++ (%TARGET%)
+rem Every source file compiles at once, each in a process of its own (the simulator is in
+rem app\*.cpp: see pendulum_sim.cpp); then the programs are linked.
+set "OUT=obj\gcc"
+if not exist "%OUT%" mkdir "%OUT%"
+del /q "%OUT%\*.o" "%OUT%\*.log" "%OUT%\*.done" 2>nul
+set /a COUNT=0
+set "APPOBJS="
+for %%F in (app\*.cpp) do call set "APPOBJS=%%APPOBJS%% %OUT%\%%~nF.o"
+echo   compiling, in parallel
+for %%F in (pendulum_sim.cpp app_tests.cpp ppo_train.cpp physics_tests.cpp rl_tests.cpp app\*.cpp) do (
+    set /a COUNT+=1
+    start "" /b cmd /c "g++ %FLAGS% -c %%F -o %OUT%\%%~nF.o >%OUT%\%%~nF.log 2>&1 && (echo ok>%OUT%\%%~nF.done) || (echo failed>%OUT%\%%~nF.done)"
+)
+:gcc_wait
+set /a DONE=0
+for %%D in ("%OUT%\*.done") do set /a DONE+=1
+if %DONE% LSS %COUNT% (
+    ping -n 2 127.0.0.1 >nul
+    goto :gcc_wait
+)
+for %%L in ("%OUT%\*.log") do if %%~zL GTR 0 type "%%L"
+findstr /m /c:"failed" "%OUT%\*.done" >nul && goto :failed
+set "LIBS=-ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32"
 echo   DoublePendulum.exe
-g++ %FLAGS% -mwindows -static pendulum_sim.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs || goto :failed
-echo   ppo_train.exe
-g++ %FLAGS% -static ppo_train.cpp -o ppo_train.exe || goto :failed
-echo   physics_tests.exe
-g++ %FLAGS% -static physics_tests.cpp -o physics_tests.exe || goto :failed
-echo   rl_tests.exe
-g++ %FLAGS% -static rl_tests.cpp -o rl_tests.exe || goto :failed
+g++ -mwindows -static %OUT%\pendulum_sim.o %APPOBJS% -o DoublePendulum.exe %LIBS% || goto :failed
 echo   app_tests.exe
-g++ %FLAGS% -static app_tests.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs || goto :failed
+g++ -static %OUT%\app_tests.o %APPOBJS% -o app_tests.exe %LIBS% || goto :failed
+echo   ppo_train.exe
+g++ -static %OUT%\ppo_train.o -o ppo_train.exe || goto :failed
+echo   physics_tests.exe
+g++ -static %OUT%\physics_tests.o -o physics_tests.exe || goto :failed
+echo   rl_tests.exe
+g++ -static %OUT%\rl_tests.o -o rl_tests.exe || goto :failed
 goto :built
 
 rem ---- Visual Studio (MSVC) --------------------------------------------------
@@ -75,17 +98,25 @@ where cl >nul 2>nul || goto :nocompiler
 set "FLAGS=/nologo /std:c++17 /O2 /EHsc /W4 /permissive- /utf-8"
 if defined STRICT set "FLAGS=%FLAGS% /WX"
 echo Compiler: Visual Studio (cl.exe)
+rem /MP compiles the files at once, on every processor; then the programs are linked.
+set "OUT=obj\msvc"
+if not exist "%OUT%" mkdir "%OUT%"
+del /q "%OUT%\*.obj" 2>nul
+set "APPOBJS="
+for %%F in (app\*.cpp) do call set "APPOBJS=%%APPOBJS%% %OUT%\%%~nF.obj"
+echo   compiling, in parallel
+cl %FLAGS% /MP /c pendulum_sim.cpp app_tests.cpp ppo_train.cpp physics_tests.cpp rl_tests.cpp app\*.cpp /Fo%OUT%\ >build.log || (type build.log & goto :failed)
 echo   DoublePendulum.exe
-cl %FLAGS% pendulum_sim.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS >build.log || (type build.log & goto :failed)
-echo   ppo_train.exe
-cl %FLAGS% ppo_train.cpp /Fe:ppo_train.exe >build.log || (type build.log & goto :failed)
-echo   physics_tests.exe
-cl %FLAGS% physics_tests.cpp /Fe:physics_tests.exe >build.log || (type build.log & goto :failed)
-echo   rl_tests.exe
-cl %FLAGS% rl_tests.cpp /Fe:rl_tests.exe >build.log || (type build.log & goto :failed)
+cl /nologo %OUT%\pendulum_sim.obj %APPOBJS% /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS >build.log || (type build.log & goto :failed)
 echo   app_tests.exe
-cl %FLAGS% app_tests.cpp /Fe:app_tests.exe >build.log || (type build.log & goto :failed)
-del /q pendulum_sim.obj ppo_train.obj physics_tests.obj rl_tests.obj app_tests.obj build.log 2>nul
+cl /nologo %OUT%\app_tests.obj %APPOBJS% /Fe:app_tests.exe >build.log || (type build.log & goto :failed)
+echo   ppo_train.exe
+cl /nologo %OUT%\ppo_train.obj /Fe:ppo_train.exe >build.log || (type build.log & goto :failed)
+echo   physics_tests.exe
+cl /nologo %OUT%\physics_tests.obj /Fe:physics_tests.exe >build.log || (type build.log & goto :failed)
+echo   rl_tests.exe
+cl /nologo %OUT%\rl_tests.obj /Fe:rl_tests.exe >build.log || (type build.log & goto :failed)
+del /q build.log 2>nul
 goto :built
 
 rem ---- Results ----------------------------------------------------------------

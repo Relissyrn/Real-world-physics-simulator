@@ -1,0 +1,591 @@
+// app/panel.cpp - the side panel and tooltips.
+#include "app.hpp"
+
+namespace dpapp {
+
+// ---- Side panel ------------------------------------------------------------------------------------------
+void App::drawSection(const wchar_t* title, float& y) {
+    const float L = kPad, R = kPanelWidth - kPad;
+    text(title, D2D1::RectF(L, y, R, y + 18.0f), kFontSection, hex(theme::kCaption));
+    line(D2D1::Point2F(L, y + 20.5f), D2D1::Point2F(R, y + 20.5f), hex(theme::kLine));
+    y += 26.0f;
+}
+
+bool App::drawFoldable(int which, const wchar_t* title, float& y) {
+    const float L = kPad, R = kPanelWidth - kPad;
+    const int   id = kBtnFoldMotion + which;
+    buttonRect_[id] = D2D1::RectF(L - 6.0f, y - 3.0f, R + 6.0f, y + 21.0f);
+    const bool hot  = hoverButton_ == id;
+    if (hot) fillRound(buttonRect_[id], 5.0f, hex(theme::kInk, 0.035f));
+    const D2D1_COLOR_F c = hex(hot ? theme::kMuted : theme::kCaption);
+    text(title, D2D1::RectF(L, y, R, y + 18.0f), kFontSection, c);
+    // A chevron after the title: down when open, right when folded.
+    const float cx = L + textWidth(title, kFontSection) + 10.0f, cy = y + 9.5f;
+    if (folded_[which]) {
+        line(D2D1::Point2F(cx - 1.5f, cy - 3.5f), D2D1::Point2F(cx + 2.0f, cy), c, 1.4f);
+        line(D2D1::Point2F(cx + 2.0f, cy), D2D1::Point2F(cx - 1.5f, cy + 3.5f), c, 1.4f);
+    } else {
+        line(D2D1::Point2F(cx - 3.5f, cy - 1.5f), D2D1::Point2F(cx, cy + 2.0f), c, 1.4f);
+        line(D2D1::Point2F(cx, cy + 2.0f), D2D1::Point2F(cx + 3.5f, cy - 1.5f), c, 1.4f);
+    }
+    line(D2D1::Point2F(L, y + 20.5f), D2D1::Point2F(R, y + 20.5f), hex(theme::kLine));
+    y += 26.0f;
+    return !folded_[which];
+}
+
+void App::drawSlider(int id, float y) {
+    const SliderSpec& spec = kSliders[id];
+    const float L = kPad, R = kPanelWidth - kPad;
+    const float x0 = L + 122.0f, x1 = R - 96.0f, cy = y + 13.0f;
+    sliderRow_[id] = D2D1::RectF(L - 6.0f, y, R + 6.0f, y + 26.0f);
+    sliderHit_[id] = D2D1::RectF(x0 - 10.0f, y, x1 + 10.0f, y + 26.0f);
+    sliderX0_[id]  = x0;
+    sliderX1_[id]  = x1;
+
+    const bool active = activeSlider_ == id, hot = active || hoverSlider_ == id;
+    if (hot) fillRound(sliderRow_[id], 6.0f, hex(theme::kInk, 0.035f));
+    text(spec.label, D2D1::RectF(L, y, x0 - 8.0f, y + 26.0f), kFontBody, hex(hot ? theme::kText : theme::kMuted));
+
+    const float u  = static_cast<float>(valueToSlider(spec, paramValue(id)));
+    const float kx = x0 + (x1 - x0) * u;
+    fillRound(D2D1::RectF(x0, cy - 2.0f, x1, cy + 2.0f), 2.0f, hex(theme::kTrack));
+    if (kx > x0 + 0.5f) fillRound(D2D1::RectF(x0, cy - 2.0f, kx, cy + 2.0f), 2.0f, hex(theme::kAccent, hot ? 1.0f : 0.8f));
+    if (spec.reference >= spec.lo) {  // tick at the real-world reference value
+        const float rx = x0 + (x1 - x0) * static_cast<float>(valueToSlider(spec, spec.reference));
+        line(D2D1::Point2F(rx, cy + 5.0f), D2D1::Point2F(rx, cy + 10.0f), hex(theme::kMuted), 1.0f);
+    }
+    const float kr = active ? 8.0f : (hot ? 7.5f : 6.5f);
+    disc(D2D1::Point2F(kx, cy), kr, hex(theme::kKnob));
+    circle(D2D1::Point2F(kx, cy), kr, hex(theme::kAccent), 2.0f);
+    sliderValue_[id] = D2D1::RectF(x1 + 12.0f, y + 2.0f, R + 4.0f, y + 24.0f);
+    if (typing_ == id) drawTyping(id);
+    else text(paramText(id), D2D1::RectF(x1 + 8.0f, y, R, y + 26.0f), kFontValue, hex(theme::kText));
+}
+
+// The box a value is typed in, over the slider's value (live: the caret blinks).
+void App::drawTyping(int id) {
+    const D2D1_RECT_F b = sliderValue_[id];
+    live_ = true;
+    fillRound(b, 4.0f, hex(theme::kField));
+    strokeRound(b, 4.0f, hex(typedBad_ ? theme::kBad : theme::kAccent), 1.5f);
+    const float ux = b.right - 6.0f - textWidth(typedUnitText_, kFontSmall), tx = b.left + 6.0f;
+    text(typedUnitText_, D2D1::RectF(ux, b.top, b.right - 6.0f, b.bottom), kFontSmall, hex(theme::kMuted));
+    const float tw = typed_.empty() ? 0.0f : textWidth(typed_, kFontKey);
+    if (typedAll_ && !typed_.empty()) fillRect(D2D1::RectF(tx - 1.0f, b.top + 4.0f, tx + tw + 1.0f, b.bottom - 4.0f), hex(theme::kAccent, 0.35f));
+    if (!typed_.empty()) text(typed_, D2D1::RectF(tx, b.top, ux, b.bottom), kFontKey, hex(theme::kText));
+    if (!typedAll_ && std::fmod(nowSeconds() - caretSince_, 1.06) < 0.53) {
+        const float cx = tx + (caret_ == 0 ? 0.0f : textWidth(typed_.substr(0, caret_), kFontKey));
+        line(D2D1::Point2F(cx + 0.5f, b.top + 5.0f), D2D1::Point2F(cx + 0.5f, b.bottom - 5.0f), hex(theme::kText), 1.2f);
+    }
+    live_ = false;
+}
+
+// A small text button, placed left of `right` (which moves left past it).
+void App::drawLink(int id, float& right, float y, const std::wstring& label) {
+    const float       w = textWidth(label, kFontSmall);
+    const D2D1_RECT_F r = D2D1::RectF(right - w - 10.0f, y, right, y + 20.0f);
+    buttonRect_[id]     = r;
+    const bool hot = hoverButton_ == id, down = pressedButton_ == id && hot;
+    if (hot) fillRound(r, 4.0f, hex(theme::kInk, down ? 0.12f : 0.07f));
+    text(label, D2D1::RectF(r.left + 5.0f, y + 1.0f, r.right - 5.0f, y + 19.0f), kFontSmall, hex(hot ? theme::kText : theme::kMuted));
+    right = r.left - 2.0f;
+}
+
+void App::drawButton(int id, const D2D1_RECT_F& r, const std::wstring& label, bool active) {
+    buttonRect_[id] = r;
+    const bool hot = hoverButton_ == id, down = pressedButton_ == id && hot;
+    D2D1_COLOR_F fill = hex(down ? theme::kBtnDown : hot ? theme::kBtnHot : theme::kBtnFill);
+    D2D1_COLOR_F edge = hex(hot ? theme::kBtnEdgeHot : theme::kBtnEdge);
+    if (active) {
+        fill = hex(0x1F6FEB, down ? 0.6f : hot ? 1.0f : 0.82f);
+        edge = hex(0x388BFD);
+    }
+    fillRound(r, 6.0f, fill);
+    strokeRound(r, 6.0f, edge);
+    text(label, r, kFontButton, hex(active ? 0xFFFFFF : hot ? theme::kText : theme::kBtnText));
+}
+
+void App::drawPanel() {
+    beginLayer(panelLayer_, D2D1::RectF(panel_.left, 0.0f, clientW_, clientH_));  // kept but for its readouts
+    fillRect(panel_, hex(theme::kPanel));
+    line(D2D1::Point2F(panel_.left + 0.5f, 0.0f), D2D1::Point2F(panel_.left + 0.5f, clientH_), hex(theme::kLine));
+    panelScroll_ = std::clamp(panelScroll_, 0.0f, panelMaxScroll());
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(panelScale_, panelScale_) * D2D1::Matrix3x2F::Translation(panel_.left, -panelScroll_));
+
+    const float L = kPad, R = kPanelWidth - kPad;
+    float y = 14.0f;
+
+    // Title
+    text(L"Double Pendulum", D2D1::RectF(L, y, R, y + 28.0f), kFontTitle, hex(theme::kText));
+#ifdef DP_REPLAY_CHECK
+    liveText(wfmt(L"replay %u / %u missed", static_cast<unsigned>(gReplayChecks), static_cast<unsigned>(gReplayMisses)),
+             D2D1::RectF(L, y, R, y + 28.0f), kFontSmallRight, hex(gReplayMisses ? theme::kBad : theme::kGood));
+#else
+    liveText(animating() ? wfmt(L"%.0f fps", fps_) : std::wstring(L"idle"), D2D1::RectF(L, y, R, y + 28.0f), kFontSmallRight,
+             hex(theme::kFaint));
+#endif
+    y += 27.0f;
+    text(L"Real-world physics simulator", D2D1::RectF(L, y, R, y + 16.0f), kFontSmall, hex(theme::kMuted));
+    {
+        float right = R + 5.0f;
+        drawLink(kBtnTextBigger, right, y - 2.0f, L"A+");
+        drawLink(kBtnTextSmaller, right, y - 2.0f, L"A" U_MINUS);
+        drawLink(kBtnTheme, right, y - 2.0f, theme::light ? L"Dark" : L"Light");
+    }
+    y += 25.0f;
+
+    // Status
+    {
+        const wchar_t* label = L"RUNNING";
+        uint32_t       color = theme::kGood;
+        if (sim_.diverged()) {
+            label = L"UNSTABLE";
+            color = theme::kBad;
+        } else if (dragBall_) {
+            label = L"DRAGGING";
+            color = theme::kAccent;
+        } else if (paused_) {
+            label = L"PAUSED";
+            color = theme::kWarn;
+        } else if (replay_) {
+            label = L"REPLAY";
+            color = theme::kAccent;
+        } else if (agentOn_) {
+            label = policyLoaded_ ? L"AGENT" : L"NO POLICY";
+            color = policyLoaded_ ? theme::kPhase : theme::kWarn;
+        }
+        const D2D1_RECT_F pill = D2D1::RectF(L, y, L + 104.0f, y + 24.0f);
+        fillRound(pill, 12.0f, hex(color, 0.13f));
+        strokeRound(pill, 12.0f, hex(color, 0.45f));
+        disc(D2D1::Point2F(L + 14.0f, y + 12.0f), 3.5f, hex(color));
+        text(label, D2D1::RectF(L + 20.0f, y, pill.right - 4.0f, y + 24.0f), kFontBadge, hex(color));
+        liveText(wfmt(paused_ ? L"t = %.2f s" : L"t = %.1f s", sim_.time()), D2D1::RectF(pill.right + 14.0f, y, R, y + 24.0f), kFontBody,
+                 hex(theme::kText));
+        text(wfmt(U_TIMES L"%.2f", timeScale_), D2D1::RectF(L, y, R, y + 24.0f), kFontBodyRight, hex(theme::kMuted));
+        y += 34.0f;
+    }
+
+    // Motion. While the run plays, values have fewer decimals, so they do not flicker; paused, all of them.
+    const dp::State&     s    = sim_.state();
+    const dp::Kinematics km   = dp::kinematics(sim_.model(), s);
+    const bool           fine = paused_ || dragBall_ != 0 || sim_.diverged();
+    auto angle  = [fine](double a) { return fine ? angleText(a) : wfmt(L"%+.0f" U_DEG, wrapAngle(a) * 180.0 / kPi); };
+    auto energy = [fine](double j) { return fine ? energyText(j) : energyShort(j); };
+    const float c1 = L + 252.0f, c2 = R;  // right edges of the two value columns
+    float sectionTop = y + 26.0f;  // where a section's content starts, to measure it
+    if (!drawFoldable(0, L"MOTION", y)) {  // folded: the angles, in the arms' colours
+        liveText(angle(s.th1), D2D1::RectF(c1 - 92.0f, y - 26.0f, c1, y - 8.0f), kFontValue, hex(theme::kArm1));
+        liveText(angle(s.th2), D2D1::RectF(c2 - 92.0f, y - 26.0f, c2, y - 8.0f), kFontValue, hex(theme::kArm2));
+    } else {
+    text(L"ARM 1", D2D1::RectF(c1 - 92.0f, y - 26.0f, c1, y - 8.0f), kFontSmallRight, hex(theme::kArm1));
+    text(L"ARM 2", D2D1::RectF(c2 - 92.0f, y - 26.0f, c2, y - 8.0f), kFontSmallRight, hex(theme::kArm2));
+    auto row2 = [&](const std::wstring& label, const std::wstring& a, const std::wstring& b) {
+        text(label, D2D1::RectF(L, y, c1 - 92.0f, y + 18.0f), kFontBody, hex(theme::kMuted));
+        liveText(a, D2D1::RectF(c1 - 92.0f, y, c1, y + 18.0f), kFontValue, hex(theme::kText));
+        liveText(b, D2D1::RectF(c2 - 92.0f, y, c2, y + 18.0f), kFontValue, hex(theme::kText));
+        y += 18.0f;
+    };
+    const wchar_t* const omega = fine ? L"%+.2f rad/s" : L"%+.1f rad/s";
+    const wchar_t* const speed = fine ? L"%.2f m/s" : L"%.1f m/s";
+    row2(L"Angle " U_THETA, angle(s.th1), angle(s.th2));
+    row2(L"Angular velocity " U_OMEGA, wfmt(omega, s.w1), wfmt(omega, s.w2));
+    row2(L"Ball speed", wfmt(speed, std::hypot(km.jointVel.x, km.jointVel.y)), wfmt(speed, std::hypot(km.tipVel.x, km.tipVel.y)));
+    row2(L"Flips over the top", wfmt(L"%d", sim_.flips(0)), wfmt(L"%d", sim_.flips(1)));
+    if (agentActive()) {  // shoulder motor turns arm 1, elbow motor turns arm 2 against arm 1
+        const dp::Drive& d = sim_.drive();
+        const wchar_t* const torque = fine ? L"%+.2f N" U_DOT L"m" : L"%+.1f N" U_DOT L"m";
+        row2(L"Motor torque " U_TAU, wfmt(torque, d.shoulder), wfmt(torque, d.elbow));
+    } else {
+        row2(L"Motor torque " U_TAU, L"off", L"off");
+    }
+    y += 8.0f;
+    foldedH_[0] = y - sectionTop;
+    }
+
+    // Energy
+    const dp::Energy e        = sim_.energy();
+    const double     err      = std::fabs(sim_.energyBalanceError());
+    const uint32_t   errColor = err < 1e-6 ? theme::kGood : err < 1e-3 ? theme::kWarn : theme::kBad;
+    sectionTop = y + 26.0f;
+    if (!drawFoldable(1, L"ENERGY", y)) {  // folded: the mechanical energy, and the balance's error if it shows
+        const bool   off = err >= 1e-6;
+        std::wstring sum = L"mechanical " + energy(e.total()) + (off ? wfmt(L"  " U_DOT L"  error %.1e", err) : L"");
+        liveText(sum, D2D1::RectF(L + 120.0f, y - 26.0f, R, y - 8.0f), kFontSmallRight, hex(off ? errColor : theme::kMuted));
+    } else {
+    auto row1 = [&](const std::wstring& label, const std::wstring& value, uint32_t dot, uint32_t valueColor) {
+        if (dot) disc(D2D1::Point2F(L + 4.0f, y + 9.0f), 3.0f, hex(dot));
+        text(label, D2D1::RectF(L + 14.0f, y, R - 100.0f, y + 18.0f), kFontBody, hex(theme::kMuted));
+        liveText(value, D2D1::RectF(R - 130.0f, y, R, y + 18.0f), kFontValue, hex(valueColor));
+        y += 18.0f;
+    };
+    row1(L"Kinetic", energy(e.kinetic), theme::kKinetic, theme::kText);
+    row1(L"Potential", energy(e.potential), theme::kPotential, theme::kText);
+    row1(L"Mechanical (kinetic + potential)", energy(e.total()), theme::kMechanical, theme::kText);
+    row1(L"Lost to friction and air drag", energy(s.dissipated), 0, theme::kText);
+    row1(L"Put in by the motors", energy(sim_.motorWork()), 0, theme::kText);
+    row1(L"Energy-balance error (numerical)", wfmt(L"%.1e", err), 0, errColor);
+    y += 8.0f;
+    foldedH_[1] = y - sectionTop;
+    }
+
+    // Parameters
+    sectionTop = y + 26.0f;
+    if (!drawFoldable(2, L"PARAMETERS", y)) {  // folded: the arms and the balls; the sliders cannot be hit
+        text(wfmt(L"arms %.3g + %.3g m  " U_DOT L"  balls %.3g + %.3g kg", paramValue(1), paramValue(2), paramValue(3), paramValue(4)),
+             D2D1::RectF(L + 120.0f, y - 26.0f, R, y - 8.0f), kFontSmallRight, hex(theme::kMuted));
+        for (int i = 0; i < kParamCount; ++i) sliderRow_[i] = sliderHit_[i] = sliderValue_[i] = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    } else {
+    for (int i = 0; i < kParamCount; ++i) {
+        drawSlider(i, y);
+        y += 26.0f;
+    }
+    const dp::NormalModes nm = dp::normalModes(sim_.model());
+    text(L"Small-swing periods (normal modes)", D2D1::RectF(L, y + 2.0f, R, y + 20.0f), kFontSmall, hex(theme::kMuted));
+    text(nm.omega[0] > 0.0 ? wfmt(L"%.2f s  " U_DOT L"  %.2f s", nm.period(0), nm.period(1)) : std::wstring(L"n/a"),
+         D2D1::RectF(L, y + 2.0f, R, y + 20.0f), kFontSmallRight, hex(theme::kText));
+    y += 30.0f;
+    foldedH_[2] = y - sectionTop;
+    }
+
+    // Controls
+    drawSection(L"CONTROLS", y);
+    {
+        const float gap = 7.0f, bw = (R - L - 4.0f * gap) / 5.0f;
+        const std::wstring labels[5] = {paused_ ? (replay_ ? L"Replay" : L"Resume") : L"Pause", L"Reset", L"Step", L"Trail",
+                                        L"Agent"};
+        const bool         active[5] = {false, false, false, showTrail_, agentOn_};
+        for (int i = 0; i < 5; ++i) {
+            const float bx = L + static_cast<float>(i) * (bw + gap);
+            drawButton(kBtnPause + i, D2D1::RectF(bx, y, bx + bw, y + 30.0f), labels[i], active[i]);
+        }
+        y += 40.0f;
+    }
+    drawSection(L"PRESETS", y);
+    {  // on the heading, right to left: a picture, and saving and opening set-ups
+        float right = R + 4.0f;
+        if (gifRecording_) {  // the time recorded so far, in red, as the window's title shows it
+            const std::wstring label = wfmt(L"\u25CF %.1f s", std::min(nowSeconds() - gifStart_, kGifSeconds));
+            const float        w     = textWidth(label, kFontSmall);
+            buttonRect_[kBtnGif]     = D2D1::RectF(right - w - 10.0f, y - 27.0f, right, y - 7.0f);
+            if (hoverButton_ == kBtnGif) fillRound(buttonRect_[kBtnGif], 4.0f, hex(theme::kInk, 0.07f));
+            text(label, D2D1::RectF(right - w - 5.0f, y - 26.0f, right - 5.0f, y - 8.0f), kFontSmall, hex(theme::kBad));
+            right -= w + 12.0f;
+        } else {
+            drawLink(kBtnGif, right, y - 27.0f, gifSaving_ ? L"Saving GIF" U_ELLIPSIS : L"GIF");
+        }
+        drawLink(kBtnPicture, right, y - 27.0f, L"Picture");
+        drawLink(kBtnOpenSetup, right, y - 27.0f, L"Open" U_ELLIPSIS);
+        drawLink(kBtnSaveSetup, right, y - 27.0f, L"Save" U_ELLIPSIS);
+        drawLink(kBtnExportCsv, right, y - 27.0f, L"CSV" U_ELLIPSIS);
+    }
+    {
+        const float gap = 8.0f, bw = (R - L - 2.0f * gap) / 3.0f;
+        for (int i = 0; i < kPresetCount; ++i) {
+            const float bx = L + static_cast<float>(i % 3) * (bw + gap), by = y + static_cast<float>(i / 3) * 36.0f;
+            drawButton(kBtnPreset0 + i, D2D1::RectF(bx, by, bx + bw, by + 30.0f), kPresets[i].name, i == preset_);
+        }
+        y += 2.0f * 36.0f + 6.0f;
+    }
+    {
+        static const wchar_t* const kMethods[3] = {L"RK4  (4th order, accurate)", L"Euler-Cromer  (the prototype's)",
+                                                   L"Euler  (1st order, unstable)"};
+        text(L"Integrator", D2D1::RectF(L, y, L + 100.0f, y + 30.0f), kFontBody, hex(theme::kMuted));
+        drawButton(kBtnIntegrator, D2D1::RectF(L + 96.0f, y, R, y + 30.0f), kMethods[static_cast<int>(sim_.integrator())],
+                   sim_.integrator() != dp::Integrator::RK4);
+        y += 40.0f;
+    }
+    text(L"Space pause  " U_DOT L"  R reset  " U_DOT L"  " U_LEFT L" " U_RIGHT L" step  " U_DOT L"  A agent  " U_DOT L"  Tab panel  " U_DOT
+         L"  H help",
+         D2D1::RectF(L, y, R, y + 16.0f), kFontSmall, hex(theme::kMuted));
+    y += 26.0f;
+    float full = y;
+    for (int i = 0; i < 3; ++i)
+        if (folded_[i]) full += foldedH_[i];
+    if (std::fabs(y - panelContentH_) > 0.5f || std::fabs(full - panelFullH_) > 0.5f) relayout_ = true;  // (a section folded or opened)
+    panelContentH_ = y;
+    panelFullH_    = full;
+
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (const float most = panelMaxScroll(); most > 0.0f) {  // where the panel is scrolled to
+        const float h = std::max(30.0f, clientH_ * clientH_ / (clientH_ + most)), top = (clientH_ - h) * panelScroll_ / most;
+        fillRound(D2D1::RectF(clientW_ - 6.0f, top + 2.0f, clientW_ - 2.0f, top + h - 2.0f), 2.0f, hex(theme::kInk, 0.25f));
+    }
+    endLayer(panelLayer_);
+}
+
+// A card left of the panel, beside what it is about: a slider or a button the mouse rests on, the slider
+// whose value is being typed (with how to type it), or a note about a value just typed.
+void App::drawTooltip() {
+    if (showHelp_) return;
+    const double now = nowSeconds();
+    // what is typed first, then a note about a value just typed, then what the mouse rests on
+    const bool note = typing_ < 0 && noteSlider_ >= 0 && now < noteUntil_;
+    const int  item = typing_ >= 0 ? typing_ : note ? noteSlider_ : tipItem_ >= 0 && now - tipSince_ >= 0.6 ? tipItem_ : -1;
+    if (item < 0) return;
+    std::wstring       title, about, more, hint;
+    D2D1_RECT_F        at{};  // panel coordinates
+    D2D1_COLOR_F       hintColor = hex(theme::kFaint);
+    if (item < kTipButton) {
+        const SliderSpec& spec = kSliders[item];
+        const SliderInfo& info = kSliderInfo[item];
+        at                     = sliderRow_[item];
+        title                  = spec.label;
+        if (note) {
+            about     = note_;
+            hintColor = hex(theme::kWarn);
+        } else {
+            about = info.about;
+            more  = L"From " + valueText(item, spec.lo) + L" to " + valueText(item, spec.hi);
+            if (info.mark) more += L"  " U_DOT L"  the tick: " + std::wstring(info.mark) + L", " + valueText(item, spec.reference);
+            if (typing_ == item && noteSlider_ != item && now < noteUntil_) {  // about the slider typed before
+                hint      = note_;
+                hintColor = hex(theme::kWarn);
+            } else if (typing_ == item) {
+                hint      = typedBad_ ? L"That is not a value: type a number, in " + std::wstring(info.units)
+                                      : L"Enter: set it  " U_DOT L"  Esc: leave it  " U_DOT L"  Tab: the next one  " U_DOT
+                                        L"  units: " + std::wstring(info.units);
+                hintColor = hex(typedBad_ ? theme::kBad : theme::kMuted);
+            } else {
+                hint = L"Click the value to type one  " U_DOT L"  double-click: the preset's value  " U_DOT
+                       L"  wheel: nudge it (Shift: finer)";
+            }
+        }
+    } else {
+        const int b = item - kTipButton;
+        at          = buttonRect_[b];
+        if (b >= kBtnPreset0 && b < kBtnPreset0 + kPresetCount) {
+            title = std::wstring(L"Preset: ") + kPresets[b - kBtnPreset0].name;
+            about = kPresets[b - kBtnPreset0].blurb;
+            hint  = wfmt(L"Key %d  " U_DOT L"  sets every slider and the starting angles", b - kBtnPreset0 + 1);
+        } else {
+            switch (b) {
+            case kBtnPause:
+                title = paused_ ? (replay_ ? L"Replay" : L"Resume") : L"Pause";
+                about = paused_ && replay_ ? L"Plays on from the moment shown: what follows is worked out again, the same as before."
+                                           : L"Stops and starts the simulation. While it is stopped, the program uses no power.";
+                hint  = L"Space";
+                break;
+            case kBtnReset:
+                title = L"Reset";
+                about = L"Starts the run again from its starting angles, with the sliders as they are.";
+                hint  = L"R";
+                break;
+            case kBtnStep:
+                title = L"Step";
+                about = L"Pauses, then moves the run on by 1/60 s; Shift + " U_RIGHT L" moves it a whole second.";
+                hint  = L"S or " U_RIGHT L"  " U_DOT L"  " U_LEFT L" steps back";
+                break;
+            case kBtnTrail:
+                title = L"Trail";
+                about = wfmt(L"Shows the path of the lower ball over the last %.1f s.", kTrailSeconds);
+                hint  = L"T  " U_DOT L"  C clears it and the plots";
+                break;
+            case kBtnAgent:
+                title = L"Agent";
+                about = L"A neural network trained with PPO swings the pendulum up from hanging and balances it upright, "
+                        L"with motors in both bearings.";
+                hint  = L"A  " U_DOT L"  drop a .ckpt file on the window to run another policy";
+                break;
+            case kBtnSaveSetup:
+                title = L"Save the set-up";
+                about = L"Saves the sliders and the moment shown (the angles and how fast the arms turn) as a small "
+                        L".dpsetup text file. Whoever opens it sees the same run from there: the simulation is exact.";
+                hint  = L"Ctrl+S  " U_DOT L"  Ctrl+C copies it as a line of text, to paste in a message";
+                break;
+            case kBtnExportCsv:
+                title = L"Export the run's data";
+                about = L"Saves the run as a CSV file, for a spreadsheet or Python: a row every 10 ms of simulated time "
+                        L"(up to the last 10 minutes, to the moment shown), with the angles, angular velocities, the balls' "
+                        L"positions and speeds, the energies and the motors' torques, in SI units.";
+                hint  = L"Ctrl+E";
+                break;
+            case kBtnOpenSetup:
+                title = L"Open a set-up";
+                about = L"Opens a .dpsetup file and starts its run from the moment it was saved.";
+                hint  = L"Ctrl+O  " U_DOT L"  or drop the file on the window  " U_DOT L"  Ctrl+V pastes a set-up copied as text";
+                break;
+            case kBtnFoldMotion:
+            case kBtnFoldEnergy:
+            case kBtnFoldParams:
+                title = folded_[b - kBtnFoldMotion] ? L"Show this section" : L"Fold this section away";
+                about = folded_[b - kBtnFoldMotion] ? L"It shows a summary on its heading while folded."
+                                                    : L"Its heading then shows a summary, and the panel's text grows to "
+                                                      L"use the room.";
+                break;
+            case kBtnTheme:
+                title = theme::light ? L"Dark theme" : L"Light theme";
+                about = theme::light ? L"Dark colours, as in Blender: easy on the eyes in a dim room."
+                                     : L"Light colours: easier to read in daylight, and for printing a picture.";
+                hint  = L"L";
+                break;
+            case kBtnTextSmaller:
+            case kBtnTextBigger:
+                title = wfmt(L"Text size: %.0f%%", textSize_ * 100.0f);
+                about = L"Makes the text, the panel, the charts and the labels over the 3D view smaller or larger. "
+                        L"When the panel no longer fits, the wheel scrolls it (over a slider's track it still nudges the value).";
+                hint  = L"Ctrl+=  /  Ctrl+-  " U_DOT L"  Ctrl+0: 100%";
+                break;
+            case kBtnGif:
+                title = L"Animated GIF";
+                about = wfmt(L"Records the next %.0f seconds of the 3D view as a looping GIF, saves it in Pictures\\Double "
+                             L"Pendulum and copies the file, to paste in a message. Click again to stop sooner.",
+                             kGifSeconds);
+                hint  = L"Shift+F12";
+                break;
+            case kBtnPicture:
+                title = L"Picture";
+                about = L"Saves a PNG picture of the window in Pictures\\Double Pendulum, and copies it to the "
+                        L"clipboard, to paste in a message or a document.";
+                hint  = L"F12";
+                break;
+            case kBtnIntegrator:
+                title = L"Integrator";
+                about = L"How the motion is worked out step by step. RK4 is accurate; Euler-Cromer is what the "
+                        L"prototype used; plain Euler gains energy until it blows up. Click to go round them.";
+                hint  = L"I";
+                break;
+            default: return;
+            }
+        }
+    }
+    // Lay it out: wrapped lines in a card 320 DIPs wide, its top level with the item, kept in the window.
+    const float w = 320.0f, pad = 12.0f, inner = w - 2.0f * pad;
+    const std::vector<std::wstring> aboutLines = about.empty() ? std::vector<std::wstring>() : wrapText(about, inner, kFontSmall);
+    const std::vector<std::wstring> moreLines  = more.empty() ? std::vector<std::wstring>() : wrapText(more, inner, kFontSmall);
+    const std::vector<std::wstring> hintLines  = hint.empty() ? std::vector<std::wstring>() : wrapText(hint, inner, kFontSmall);
+    const float lh = 16.5f;
+    const float h  = pad + 20.0f + lh * static_cast<float>(aboutLines.size() + moreLines.size()) +
+                    (hintLines.empty() ? 0.0f : 6.0f + lh * static_cast<float>(hintLines.size())) + pad - 2.0f;
+    const float right = panel_.left - 10.0f, left = std::max(8.0f, right - w);
+    const float top   = std::clamp(at.top * panelScale_ - panelScroll_ - 4.0f, 8.0f, std::max(8.0f, clientH_ - 8.0f - h));
+    const D2D1_RECT_F card = D2D1::RectF(left, top, left + w, top + h);
+    fillRound(D2D1::RectF(card.left + 2.0f, card.top + 4.0f, card.right + 2.0f, card.bottom + 4.0f), 8.0f, hex(0x000000, theme::kShadowAlpha));
+    fillRound(card, 8.0f, hex(theme::kSurface, 0.98f));
+    strokeRound(card, 8.0f, hex(note ? theme::kWarn : theme::kLine));
+    float y = top + pad - 2.0f;
+    text(title, D2D1::RectF(left + pad, y, card.right - pad, y + 20.0f), kFontKey, hex(theme::kText));
+    y += 20.0f;
+    for (const std::wstring& l : aboutLines) {
+        text(l, D2D1::RectF(left + pad, y, card.right - pad, y + lh), kFontSmall, hex(note ? theme::kWarn : theme::kText, note ? 1.0f : 0.9f));
+        y += lh;
+    }
+    for (const std::wstring& l : moreLines) {
+        text(l, D2D1::RectF(left + pad, y, card.right - pad, y + lh), kFontSmall, hex(theme::kMuted));
+        y += lh;
+    }
+    if (!hintLines.empty()) y += 6.0f;
+    for (const std::wstring& l : hintLines) {
+        text(l, D2D1::RectF(left + pad, y, card.right - pad, y + lh), kFontSmall, hintColor);
+        y += lh;
+    }
+}
+
+void App::drawHelp() {
+    struct Row {
+        const wchar_t* key;
+        const wchar_t* what;
+    };
+    static const Row rows[] = {
+        {L"Drag a ball", L"Move it; release while moving to throw it"},
+        {L"Drag the view", L"Orbit  (Shift: pan, Ctrl: zoom; the middle button too; Alt over a ball)"},
+        {L"Right drag  /  wheel", L"Pan  /  zoom the view  (Ctrl / Shift + wheel: pan sideways / up and down)"},
+        {L"Numpad 1, 3, 7", L"Front, right, top view  (Ctrl: back, left, bottom)  " U_DOT L"  9: the opposite view"},
+        {L"Numpad 2 4 6 8", L"Orbit in 15" U_DEG L" steps  " U_DOT L"  5: perspective / orthographic  " U_DOT L"  + " U_MINUS L": zoom"},
+        {L"Numpad 0  /  Home", L"Back to the camera view  /  frame the whole pendulum"},
+        {L"Gizmo (top right)", L"Click an axis to look along it, drag it to orbit; buttons: zoom, pan, camera, ortho"},
+        {L"Tab  /  F11", L"Hide / show the panel and the plots (the last gizmo button too)  /  full screen"},
+        {L"Drag a slider", L"Change a parameter  (wheel: fine steps, double-click: preset value, click the value: type it)"},
+        {L"Space", L"Pause / resume"},
+        {L"R", L"Restart from the initial position"},
+        {U_LEFT L"  " U_RIGHT L"  or  S", L"Step 1/60 s back or forward  (pauses; Shift: a whole second)"},
+        {L"Drag the energy chart", L"Rewind: the last minute is kept, and replays exactly from any moment"},
+        {L"End", L"Back to now, after rewinding"},
+        {L"1 " U_ENDASH L" 6", L"Load a preset"},
+        {L"A", L"Agent mode: a policy trained with PPO drives motors in both bearings"},
+        {L"Drop a file", L"Drop a policy (.ckpt) on the window to run it in agent mode"},
+        {L"I", L"Switch integrator: RK4 / Euler-Cromer / Euler"},
+        {L"T  /  C", L"Toggle the trails (both balls, coloured by speed)  /  clear the trails and the plots"},
+        {L"F", L"Arrows on the balls: velocity, weight and the arms' pull"},
+        {L"K", L"Chaos: 8 copies started 0.001" U_ENDASH L"0.008" U_DEG L" apart, to watch them split"},
+        {L"P", L"Poincar\u00E9 section instead of the path: arm 2 each time arm 1 passes 0" U_DEG},
+        {L"M", L"Map of chaos: how soon an arm flips, from any start; click it to start there"},
+        {L"Ctrl+S  /  Ctrl+O", L"Save the set-up and the moment shown  /  open one (or drop a .dpsetup file)"},
+        {L"Ctrl+E", L"Export the run's data as CSV: a row every 10 ms, up to the last 10 minutes"},
+        {L"L", L"Light or dark theme"},
+        {L"Ctrl+=  /  -  /  0", L"Larger  /  smaller text  /  back to 100%"},
+        {L"Ctrl+Z  /  Ctrl+Y", L"Undo  /  redo a change of a slider, preset, set-up, throw or restart"},
+        {L"Ctrl+C  /  Ctrl+V", L"Copy the set-up as a line of text, to paste in a message  /  open one pasted"},
+        {L"F12", L"Save a picture of the window (Pictures\\Double Pendulum), and copy it"},
+        {L"Shift+F12", L"Record a 4 s GIF of the 3D view (again: stop); saved there and copied as a file"},
+        {L"G  /  B", L"Ghosts: the arms 0.05" U_ENDASH L"0.3 s ago  /  motion blur on or off"},
+        {L"+  /  " U_MINUS, L"Faster / slower time  (the keys next to 0, not the numpad's)"},
+        {L"H,  F1,  Esc", L"Show / hide this help  (Esc also leaves full screen)"},
+    };
+    static const wchar_t kPhysics[] =
+        L"Each arm is a solid aluminium rod with a solid steel ball at its end, so its mass, centre of mass and "
+        L"moment of inertia follow from real dimensions (a 1 kg steel ball is 62 mm across). The bearings have "
+        L"viscous friction, and the air pushes back on the balls and along the rods with quadratic drag, "
+        L"F = " U_HALF U_RHO L" Cd A |v| v. Lagrange's equations of motion are integrated with a fixed-step "
+        L"4th-order Runge" U_ENDASH L"Kutta method at true real-time speed.\n\n"
+        L"Friction and drag can only remove energy, so kinetic + potential + dissipated energy must stay constant "
+        L"(minus the work of the motors in agent mode). The dashed green line and the energy-balance error show how "
+        L"accurate the integration is: switch to the Euler integrators to see why the method matters.";
+    static const wchar_t kAgent[] =
+        L"Press A and a neural network trained by reinforcement learning (PPO, written from scratch in rl/) drives a "
+        L"motor in the pivot and one in the joint. Fifty times a second it reads the angles and angular velocities "
+        L"and picks the two torques, drawn as arcs around the bearings. It swings the pendulum up from hanging and "
+        L"balances it upside down: throw it off balance and it catches it again. Train your own policy with "
+        L"ppo_train.exe; this window picks up every better policy as soon as training saves it. A policy can also "
+        L"be trained for the elbow motor alone (the acrobot), and to hand the pendulum over to an LQR controller "
+        L"near the top: the badge shows when the LQR is in control.";
+
+    // Wrapped paragraphs, measured first so the box fits its contents.
+    const float W = 720.0f, L = 30.0f, R = W - 30.0f;
+    IDWriteTextLayout* para[2] = {};
+    float              paraH[2] = {};
+    const wchar_t*     paraText[2] = {kPhysics, kAgent};
+    for (int i = 0; i < 2; ++i) {
+        const UINT32 n = static_cast<UINT32>(std::wcslen(paraText[i]));
+        if (SUCCEEDED(dwrite_->CreateTextLayout(paraText[i], n, font_[kFontHelp], R - L, 2000.0f, &para[i]))) {
+            DWRITE_TEXT_METRICS m{};
+            para[i]->GetMetrics(&m);
+            paraH[i] = m.height;
+        }
+    }
+    const float rowsH = 25.0f * static_cast<float>(sizeof(rows) / sizeof(rows[0]));
+    const float H     = 64.0f + rowsH + 2.0f * (14.0f + 30.0f) + paraH[0] + paraH[1] + 48.0f;
+
+    fillRect(D2D1::RectF(0.0f, 0.0f, clientW_, clientH_), hex(0x000000, 0.62f));
+    const float sc = std::min(1.0f, std::min((clientW_ - 40.0f) / W, (clientH_ - 40.0f) / H));
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc) *
+                      D2D1::Matrix3x2F::Translation((clientW_ - W * sc) * 0.5f, (clientH_ - H * sc) * 0.5f));
+    const D2D1_RECT_F box = D2D1::RectF(0.0f, 0.0f, W, H);
+    fillRound(box, 14.0f, hex(theme::kCard));
+    strokeRound(box, 14.0f, hex(theme::kLine));
+
+    float y = 22.0f;
+    text(L"How to use", D2D1::RectF(L, y, R, y + 30.0f), kFontTitle, hex(theme::kText));
+    y += 42.0f;
+    for (const Row& r : rows) {
+        text(r.key, D2D1::RectF(L, y, L + 160.0f, y + 22.0f), kFontKey, hex(theme::kAccent));
+        text(r.what, D2D1::RectF(L + 160.0f, y, R, y + 22.0f), kFontBody, hex(theme::kText));
+        y += 25.0f;
+    }
+    static const wchar_t* const kHeadings[2] = {L"The physics", L"Agent mode"};
+    for (int i = 0; i < 2; ++i) {
+        y += 14.0f;
+        text(kHeadings[i], D2D1::RectF(L, y, R, y + 24.0f), kFontHeading, hex(theme::kText));
+        y += 30.0f;
+        if (para[i]) {
+            brush_->SetColor(hex(theme::kMuted));
+            dc_->DrawTextLayout(D2D1::Point2F(L, y), para[i], brush_);
+            safeRelease(para[i]);
+        }
+        y += paraH[i];
+    }
+    text(L"Click anywhere or press H to close", D2D1::RectF(L, H - 36.0f, R, H - 14.0f), kFontSmallCenter, hex(theme::kFaint));
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+}
+
+
+}  // namespace dpapp
