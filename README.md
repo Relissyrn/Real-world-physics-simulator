@@ -51,6 +51,7 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static reality_check.cpp -o reality_check.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static drop_test.cpp -o drop_test.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
 :: Visual Studio (Developer Command Prompt)
@@ -59,6 +60,7 @@ cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
 cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
 cl /std:c++17 /O2 /EHsc reality_check.cpp /Fe:reality_check.exe
+cl /std:c++17 /O2 /EHsc drop_test.cpp /Fe:drop_test.exe
 cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 ```
 
@@ -537,6 +539,65 @@ Sources: the double pendulum is [Kaheman et al. 2022](https://arxiv.org/abs/2205
 Section VI, General Scholium ([1729 translation](https://en.wikisource.org/wiki/The_Mathematical_Principles_of_Natural_Philosophy_%281729%29/Book_2/Section_6)); the bearings' coefficient is
 [Koyo's](https://koyo.jtekt.co.jp/en/support/bearing-knowledge/8-4000.html).
 
+### Balls on perfectly smooth asphalt
+
+`drop_test.exe` drops balls of different elastic force, the force with which a squashed ball pushes back, on perfectly
+smooth asphalt, and compares their bounces with measured ones. It takes about a second. The pendulum's
+balls hang on rods and never touch anything, so the bounce is a model of its own (`ball_drop.hpp`); the fall uses the
+engine's gravity, air density, drag coefficient and RK4. In short: a ball's losses decide how high it comes back, not its
+stiffness, unless it is hard enough to dent the asphalt.
+
+The same ball with a different elastic force, a basketball pumped up and dropped 2.05 m (measured on a level floor,
+whose material the paper does not give):
+
+| Pressure | 0 psi | 1 | 2 | 4 | 6 | 8 | 11 | 13 |
+|---|---|---|---|---|---|---|---|---|
+| Elastic force 1 cm deep | 199 N | 252 N | 304 N | 409 N | 514 N | 618 N | 776 N | 880 N |
+| Real rebound | 34 cm | 69 cm | 93 cm | 117 cm | 126 cm | 139 cm | 150 cm | 155 cm |
+| Calculated rebound | 35 cm | 68 cm | 89 cm | 115 cm | 130 cm | 140 cm | 150 cm | 154 cm |
+
+Eight balls dropped 1 m on the smooth asphalt (calculated):
+
+| Ball | Elastic force 1 mm deep | Peak force | Squash | Contact | Rebound | Bounces over 1 mm |
+|---|---|---|---|---|---|---|
+| Squash ball, cold | 6 N | 55 N | 8.5 mm | 4.2 ms | 12 cm | 2 |
+| Tennis ball | 7 N | 164 N | 8.4 mm | 5.0 ms | 61 cm | 16 |
+| Superball, worn | 18 N | 190 N | 4.8 mm | 2.8 ms | 55 cm | 10 |
+| Basketball, 8 psi | 62 N | 850 N | 13.7 mm | 9.1 ms | 71 cm | 19 |
+| Football, 0.80 bar | 73 N | 784 N | 10.7 mm | 7.3 ms | 76 cm | 27 |
+| Baseball | 159 N | 1016 N | 3.5 mm | 1.7 ms | 23 cm | 4 |
+| Golf ball | 662 N | 903 N | 1.2 mm | 0.8 ms | 75 cm | 24 |
+| Steel ball, 25.4 mm | 6538 N | 2922 N | 0.4 mm | 0.2 ms | 9 cm | 4 |
+
+* **Stiffness.** A ball of a golf ball's size, weight and losses comes back to 74 to 75 cm whether it is as soft as rubber
+  (0.001 GPa) or as stiff as soft plastic (1 GPa), although the stiff one hits 15 times harder and touches the asphalt
+  for a sixteenth of the time. From about 2 GPa on it dents the asphalt, which keeps the energy: 65 cm for hard plastic,
+  29 cm for brick, 11 cm for steel.
+* **The force against measurements**, on hard plates: given the measured contact time, the peak force is 13 % off
+  typically and 20 % at worst for five balls, and 7 % for a tennis ball from 1.4 to 14 m/s. For a football, with nothing
+  fitted to it, it is 7 % off. The five balls are squashed 5 to 33 % too deep.
+* **What is fitted.** The basketball's rebounds are fitted with two constants for its wall, taking the floor as rigid.
+  With the same wall, a football dropped 2 m comes back to 146 cm (FIFA's top class: 135 to 155 cm). A tennis ball with
+  its measured return speeds, dropped 2.54 m, comes back to 136 cm (the rules: 135 to 147 cm). The pressure at which
+  asphalt dents, 164 MPa, is fitted to the steel ball's rebound from real asphalt, so that rebound is no test.
+* **Real asphalt** sends a golf ball back to 61 to 65 cm from 1 m (54 to 68 cm is usual), not 75. Probably that is because
+  it is rough: the 61 cm are from porous asphalt, whose surface is coarser. No measurements on perfectly smooth asphalt
+  were found.
+* **The simulator's defaults.** The air, off by default for the pendulum, takes up to 4 cm off these rebounds (it is
+  counted here). The 0.5 ms steps are fine for the fall but too long for the bounce of a hard
+  ball, so the contact takes 215 to 465 steps of its own.
+
+Sources: five balls [Cross 1999](https://web.archive.org/web/2020id_/http://www.physics.usyd.edu.au/~cross/PUBLICATIONS/BallBounce.pdf);
+the tennis ball and its rule [Cross 1999](https://web.archive.org/web/2016id_/http://www.physics.usyd.edu.au/~cross/PUBLICATIONS/7.%20BallsDynamicTests.PDF);
+the golf ball's losses [Cross 2010](https://doi.org/10.1119/1.3488187); the football
+[Mills et al. 2022](https://doi.org/10.1007/s12283-022-00389-y) and
+[FIFA](https://digitalhub.fifa.com/m/4e93a32cd03542cf/original/testing-manual-fifa-quality-programme-for-footballs-2018.pdf);
+the basketball [Allen and Allen 2022](https://arxiv.org/abs/2202.03034); the squash ball
+[WSF](https://www.klubben.no/media/multicase/documents/wsf_ball-specifications.pdf); asphalt's stiffness
+[Gudmarsson et al. 2012](https://vpp.sbuf.se/Public/Documents/ProjectDocuments/2c09d4e2-94cf-4cfe-a5cb-1d61e9dfd2a0/FinalReport/SBUF%2012803%20Slutrapport%20Doktorsavhandling%20Resonance%20Testing%20of%20Asphalt%20Concrete.pdf);
+real asphalt [Tokyo Metropolitan Government](https://www.kensetsu.metro.tokyo.lg.jp/documents/d/kensetsu/2021006) and
+[Higuchi et al. 2010](http://library.jsce.or.jp/jsce/open/00035/2010/65-05/65-05-0038.pdf).
+
 ### Checks of the simulator itself
 
 `app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its window, so it
@@ -868,6 +929,8 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `physics_tests.cpp` | The physics validation suite |
 | `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
 | `reference/` | The recorded motion of a real double pendulum that `reality_check.cpp` uses, by K. Kaheman et al., with its MIT licence |
+| `ball_drop.hpp` | Balls of different elastic force falling on smooth asphalt: the bounce, the balls and where their numbers come from; portable and header-only too |
+| `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
@@ -878,7 +941,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
 | `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
-| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe` | Ready-built programs |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
 | `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
 
