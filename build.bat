@@ -1,7 +1,7 @@
 @echo off
 rem ===========================================================================
-rem  build.bat - builds the double pendulum simulator, the PPO trainer and
-rem              their checks
+rem  build.bat - builds the double pendulum simulator, the PPO trainer, their
+rem              checks and the comparison with real pendulums
 rem
 rem    build.bat          use g++ (MinGW-w64) if it is on PATH, else Visual Studio
 rem    build.bat gcc      use g++
@@ -12,7 +12,8 @@ rem    build.bat strict   treat compiler warnings as errors (as the GitHub check
 rem                       (combine freely, e.g.  build.bat msvc strict test)
 rem
 rem  Output: DoublePendulum.exe (the simulator), ppo_train.exe (trains the
-rem          agent), physics_tests.exe, rl_tests.exe and app_tests.exe (the checks).
+rem          agent), physics_tests.exe, rl_tests.exe and app_tests.exe (the checks),
+rem          reality_check.exe (compares the default physics with real pendulums).
 rem  smoke_test.ps1 then starts the simulator, closes it and checks it ran.
 rem ===========================================================================
 setlocal EnableExtensions
@@ -57,7 +58,7 @@ set /a COUNT=0
 set "APPOBJS="
 for %%F in (app\*.cpp) do call set "APPOBJS=%%APPOBJS%% %OUT%\%%~nF.o"
 echo   compiling, in parallel
-for %%F in (pendulum_sim.cpp app_tests.cpp ppo_train.cpp physics_tests.cpp rl_tests.cpp app\*.cpp) do (
+for %%F in (pendulum_sim.cpp app_tests.cpp ppo_train.cpp physics_tests.cpp rl_tests.cpp reality_check.cpp app\*.cpp) do (
     set /a COUNT+=1
     start "" /b cmd /c "g++ %FLAGS% -c %%F -o %OUT%\%%~nF.o >%OUT%\%%~nF.log 2>&1 && (echo ok>%OUT%\%%~nF.done) || (echo failed>%OUT%\%%~nF.done)"
 )
@@ -81,6 +82,8 @@ echo   physics_tests.exe
 g++ -static %OUT%\physics_tests.o -o physics_tests.exe || goto :failed
 echo   rl_tests.exe
 g++ -static %OUT%\rl_tests.o -o rl_tests.exe || goto :failed
+echo   reality_check.exe
+g++ -static %OUT%\reality_check.o -o reality_check.exe || goto :failed
 goto :built
 
 rem ---- Visual Studio (MSVC) --------------------------------------------------
@@ -105,7 +108,7 @@ del /q "%OUT%\*.obj" 2>nul
 set "APPOBJS="
 for %%F in (app\*.cpp) do call set "APPOBJS=%%APPOBJS%% %OUT%\%%~nF.obj"
 echo   compiling, in parallel
-cl %FLAGS% /MP /c pendulum_sim.cpp app_tests.cpp ppo_train.cpp physics_tests.cpp rl_tests.cpp app\*.cpp /Fo%OUT%\ >build.log || (type build.log & goto :failed)
+cl %FLAGS% /MP /c pendulum_sim.cpp app_tests.cpp ppo_train.cpp physics_tests.cpp rl_tests.cpp reality_check.cpp app\*.cpp /Fo%OUT%\ >build.log || (type build.log & goto :failed)
 echo   DoublePendulum.exe
 cl /nologo %OUT%\pendulum_sim.obj %APPOBJS% /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS >build.log || (type build.log & goto :failed)
 echo   app_tests.exe
@@ -116,12 +119,14 @@ echo   physics_tests.exe
 cl /nologo %OUT%\physics_tests.obj /Fe:physics_tests.exe >build.log || (type build.log & goto :failed)
 echo   rl_tests.exe
 cl /nologo %OUT%\rl_tests.obj /Fe:rl_tests.exe >build.log || (type build.log & goto :failed)
+echo   reality_check.exe
+cl /nologo %OUT%\reality_check.obj /Fe:reality_check.exe >build.log || (type build.log & goto :failed)
 del /q build.log 2>nul
 goto :built
 
 rem ---- Results ----------------------------------------------------------------
 :built
-echo Built DoublePendulum.exe, ppo_train.exe, physics_tests.exe, rl_tests.exe and app_tests.exe
+echo Built DoublePendulum.exe, ppo_train.exe, physics_tests.exe, rl_tests.exe, app_tests.exe and reality_check.exe
 if defined RUNTESTS (
     echo.
     .\physics_tests.exe || goto :failed
@@ -133,6 +138,7 @@ if defined RUNTESTS (
 echo.
 echo Start DoublePendulum.exe to run the simulator; press A there for the PPO agent.
 echo Train a new agent with ppo_train.exe (ppo_train help lists the options).
+echo Compare the default physics with real pendulums with reality_check.exe.
 set "RESULT=0"
 goto :finish
 

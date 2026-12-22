@@ -50,6 +50,7 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static reality_check.cpp -o reality_check.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
 :: Visual Studio (Developer Command Prompt)
@@ -57,6 +58,7 @@ cl /std:c++17 /O2 /EHsc /utf-8 /MP pendulum_sim.cpp app\*.cpp /Fe:DoublePendulum
 cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
 cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
+cl /std:c++17 /O2 /EHsc reality_check.cpp /Fe:reality_check.exe
 cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 ```
 
@@ -64,7 +66,7 @@ cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 registers, so the same calculation can round differently depending on the optimiser. With SSE2 the arithmetic is
 plain IEEE double, as on 64-bit builds, which already use SSE2. The flags are harmless there.
 
-All four programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic -Wshadow`) and with MSVC 2022
+All the programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic -Wshadow`) and with MSVC 2022
 (`/W4 /permissive-`).
 
 ## Using the simulator
@@ -482,6 +484,59 @@ It also reports the chaos: two runs of the prototype that start 10⁻⁹ rad apa
 That's why the long-term motion of a real double pendulum cannot be predicted, even though the simulation of a
 given start is accurate.
 
+### How close to real pendulums?
+
+`reality_check.exe` compares the **default settings** (1 kg balls on weightless 1 m rods, no air, no friction) with
+real pendulums of different sizes, running the simulator's own engine. It takes 5 to 25 seconds. In short: the motion
+is right, but by default the pendulum loses no energy, and real ones do.
+
+Against measured pendulums:
+
+| Measured | Pendulum | Real | Default | Air slider at sea level |
+|---|---|---|---|---|
+| Period of a small swing | 0.99 m, the seconds pendulum | 2.0000 s | 2.0002 s | |
+| | 0.17 + 0.23 m double pendulum | 1.1006 s | 1.1028 s | |
+| Speed lost in a minute | 0.5 m, balls of 12, 24 and 36 mm | 44, 34 and 29 % | none | 5, 11 and 12 % |
+| Swings until 1/8 of the width is lost, released at 1.9°, 7.6° and 30° | 3.2 m, wooden ball of 17.5 cm | 121, 36 and 10 | never | 239, 60 and 15 |
+| | 3.2 m, lead ball of 5 cm | 193, 90 and 30 | never | 1292, 323 and 79 |
+| Energy left after 30 s | 0.17 + 0.23 m double pendulum | 31 % | 100 % | |
+| Time until an arm is 10° off its recorded motion (median of 84 starts) | the same | | 2.8 s | |
+
+The equations hold: with sizes and losses fitted to two of the double pendulum's four recordings, they follow the
+other two for 10.8 s. With the fitted sizes but no losses it is 2.5 s, so the losses are what is missing. The friction
+slider alone gets 3.9 s at best, because it puts the same friction on both bearings; friction in the pivot alone would
+get 4.9 s.
+
+At other sizes, the program compares the default with a *real build* of it: aluminium rods 4.9 mm thick (in proportion in
+the scaled copies), good ball bearings and sea-level air. This is a calculation, not a measurement: the engine's
+equations plus what the default leaves out. The default always keeps 100 % of its energy.
+
+| Arms | 1 kg balls: real build's energy after a minute | default within 10° of it for | Scaled copies: real build's energy after a minute | default within 10° of it for |
+|---|---|---|---|---|
+| 0.1 m | 87 % | 5.0 s (6.0 swings) | 19 % (1 g balls) | 1.1 s (1.3 swings) |
+| 0.2 m | 85 % | 4.2 s (3.6 swings) | 34 % (8 g balls) | 1.5 s (1.3 swings) |
+| 0.5 m | 76 % | 4.7 s (2.5 swings) | 50 % (125 g balls) | 2.6 s (1.4 swings) |
+| 1 m, the default | 61 % | 3.7 s (1.4 swings) | 61 % (1 kg balls) | 3.7 s (1.4 swings) |
+| 2 m | 37 % | 3.1 s (0.8 swings) | 70 % (8 kg balls) | 5.3 s (1.4 swings) |
+
+* **What matters most** at 1 m is the air (acting on the balls alone it leaves 75 % of the energy after a minute, on the
+  rods alone 81 %) and the rods' weight (a 0.3 % shorter period). Each takes the default 10° off within 7 s. Bearing
+  friction, the equator's weaker gravity or a release 0.1° off take 10 to 14 s, and the integration's own error 33 s.
+* **To get closer**, give the rods their weight and switch the air on. With 50 g rods and air at 1.225 kg/m³, the
+  simulator stays within 10° of the real build for 10.4 s, as long as if the pendulum were released 0.1° off, and has
+  65 % of its energy after a minute.
+* **How sure this is.** The real build's drag coefficient for the balls, 0.64, fits all 26 of Newton's counts with a
+  typical error of 6 %. The simulator's 0.47, which is for a steady stream, gives 15 % at best. The bearings are assumed
+  to be good ones (friction coefficient 0.0015); others can lose much more, as the recorded double pendulum suggests. That
+  is the only double pendulum among the measurements; the others are single pendulums.
+
+Sources: the double pendulum is [Kaheman et al. 2022](https://arxiv.org/abs/2205.06231)
+([data](https://github.com/dynamicslab/MultiArm-Pendulum)); 0.5 m is
+[Lee and Ju 2020](https://arxiv.org/abs/2002.03796); 0.99 m is
+[Kater's pendulum](https://en.wikipedia.org/wiki/Kater%27s_pendulum); 3.2 m is Newton's *Principia*, Book II,
+Section VI, General Scholium ([1729 translation](https://en.wikisource.org/wiki/The_Mathematical_Principles_of_Natural_Philosophy_%281729%29/Book_2/Section_6)); the bearings' coefficient is
+[Koyo's](https://koyo.jtekt.co.jp/en/support/bearing-knowledge/8-4000.html).
+
 ### Checks of the simulator itself
 
 `app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its window, so it
@@ -811,6 +866,8 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
+| `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
+| `reference/` | The recorded motion of a real double pendulum that `reality_check.cpp` uses, by K. Kaheman et al., with its MIT licence |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
@@ -821,7 +878,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
 | `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
-| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe` | Ready-built programs |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
 | `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
 
@@ -859,11 +916,11 @@ everything else keeps working.
 ## Assumptions and limits
 
 * Rigid arms and bearings: no flexing, no play.
-* Bearing friction is viscous (proportional to speed). Real ball bearings also have a small constant friction
-  torque, which would eventually stop the swing completely.
-* The drag coefficients are constant, which is accurate for Reynolds numbers of about 10³–2·10⁵, i.e. normal
-  swinging speeds. Very slow motion has relatively more drag in reality, but at those speeds drag is negligible
-  anyway.
+* Bearing friction is viscous (proportional to speed), with one coefficient for both bearings. Real ball bearings
+  also have a small constant friction torque, which would eventually stop the swing completely.
+* The drag coefficients are constant, and those of a steady stream at Reynolds numbers of about 10³–2·10⁵, i.e.
+  normal swinging speeds. A ball swinging to and fro has about a third more (see
+  [How close to real pendulums?](#how-close-to-real-pendulums)), and slow, thin parts have more as well.
 * Air buoyancy and the air carried along by the balls are ignored. Air is about 1/6400 as dense as steel.
 
 ## Performance
