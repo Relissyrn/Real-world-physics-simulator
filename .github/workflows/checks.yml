@@ -1,0 +1,39 @@
+# Builds everything with warnings as errors and runs every check, with both compilers:
+# the physics, the PPO agent, the simulator program itself (app_tests), and a smoke test
+# that starts the simulator and closes it. GitHub's Windows machines have no GPU: the
+# map-of-chaos check then runs on WARP, Direct3D's software device.
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    name: ${{ matrix.compiler }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, gcc]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install g++ (MinGW-w64) if it is missing
+        if: matrix.compiler == 'gcc'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command g++ -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+            "C:\ProgramData\mingw64\mingw64\bin" >> $env:GITHUB_PATH
+          }
+
+      - name: Build (warnings are errors) and run the checks
+        shell: cmd
+        run: build.bat ${{ matrix.compiler }} strict test
+
+      - name: Smoke test
+        shell: pwsh
+        run: ./smoke_test.ps1

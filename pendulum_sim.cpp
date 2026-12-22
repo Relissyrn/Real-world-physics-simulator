@@ -1102,6 +1102,7 @@ constexpr double kTrackAhead = 0.3;
 
 // =============================================================================================
 class App {
+    friend struct AppChecks;  // app_tests.cpp
 public:
     App() = default;
     ~App();
@@ -1266,6 +1267,8 @@ private:
     // and the set-up last used, from its start.
     std::wstring settingsSetup_;  // the set-up as read, kept if agent mode was on at the end
     void         loadSettings(int showCmd, bool setupGiven);
+    void         applySettings(const std::wstring& text, int showCmd, bool setupGiven);
+    std::wstring settingsText(const WINDOWPLACEMENT* wp) const;  // (the window's lines only with its placement)
     void         saveSettings();
     bool         loadSetupText(const std::wstring& text, const std::wstring& name, const std::wstring& note);
     void         saveSetupDialog();
@@ -1558,6 +1561,7 @@ private:
     void       pushUndo(const std::wstring& what, bool moved);
     void       undoRedo(bool redo);
     void exportCsvDialog();
+    std::string csvText(size_t& rows) const;  // the run up to the moment shown, as CSV
     bool                      poincare_ = false;
     std::vector<SectionPoint> section_;
     dp::Simulation            secSim_;
@@ -3180,10 +3184,14 @@ void App::loadSettings(int showCmd, bool setupGiven) {
         while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && bytes.size() < (1u << 16)) bytes.append(buf, n);
         fclose(f);
     }
-    const std::wstring all = fromUtf8(bytes);
+    applySettings(fromUtf8(bytes), showCmd, setupGiven);
+}
+
+// What the settings say, applied (the window's place only if there is a window).
+void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
     WINDOWPLACEMENT    wp{};
     wp.length         = sizeof(wp);
-    const bool placed = GetWindowPlacement(hwnd_, &wp) != FALSE;
+    const bool placed = hwnd_ && GetWindowPlacement(hwnd_, &wp) != FALSE;
     bool       moved = false, maximized = false;
     int        preset = 0;
     double     timeScale = 0.0;
@@ -3247,7 +3255,7 @@ void App::loadSettings(int showCmd, bool setupGiven) {
     if (placed && moved) {
         wp.showCmd = minimized ? static_cast<UINT>(showCmd) : maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
         SetWindowPlacement(hwnd_, &wp);
-    } else {
+    } else if (hwnd_) {
         ShowWindow(hwnd_, !minimized && maximized ? SW_SHOWMAXIMIZED : showCmd);
     }
 }
@@ -3259,12 +3267,24 @@ void App::saveSettings() {
     wp.length = sizeof(wp);
     if (fullscreen_) wp = windowed_;  // (where it goes back to)
     else if (!GetWindowPlacement(hwnd_, &wp)) return;
-    const RECT& r = wp.rcNormalPosition;
+    const std::string bytes = toUtf8(settingsText(&wp));
+    const std::wstring path = settingsPath(true);
+    if (path.empty()) return;
+    if (FILE* f = openFile(path, L"wb")) {
+        fwrite(bytes.data(), 1, bytes.size(), f);
+        fclose(f);
+    }
+}
+
+std::wstring App::settingsText(const WINDOWPLACEMENT* wp) const {
     std::wstring t = L"Double Pendulum settings\r\n";
     auto item = [&](const wchar_t* key, const std::wstring& value) { t += std::wstring(key) + L" = " + value + L"\r\n"; };
     auto flag = [&](const wchar_t* key, bool on) { item(key, on ? L"1" : L"0"); };
-    item(L"window", wfmt(L"%ld %ld %ld %ld", r.left, r.top, r.right, r.bottom));
-    flag(L"maximized", wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)));
+    if (wp) {
+        const RECT& r = wp->rcNormalPosition;
+        item(L"window", wfmt(L"%ld %ld %ld %ld", r.left, r.top, r.right, r.bottom));
+        flag(L"maximized", wp->showCmd == SW_SHOWMAXIMIZED || (wp->showCmd == SW_SHOWMINIMIZED && (wp->flags & WPF_RESTORETOMAXIMIZED)));
+    }
     flag(L"trail", showTrail_);
     flag(L"motion blur", motionBlur_);
     flag(L"ghosts", showGhosts_);
@@ -3286,13 +3306,7 @@ void App::saveSettings() {
         item(L"set-up", setupText(true, setupName() + (preset_ >= 0 && isModified() ? L" (changed)" : L""), &initial_));
         item(L"time scale", exactNumber(timeScale_));
     }
-    const std::string bytes = toUtf8(t);
-    const std::wstring path = settingsPath(true);
-    if (path.empty()) return;
-    if (FILE* f = openFile(path, L"wb")) {
-        fwrite(bytes.data(), 1, bytes.size(), f);
-        fclose(f);
-    }
+    return t;
 }
 
 // Starts the run a set-up describes. Values beyond the sliders' ranges are kept within them; what is
@@ -3417,9 +3431,8 @@ void App::saveSetupDialog() {
 // simulated time, in SI units, with a full stop for the decimals.
 void App::exportCsvDialog() {
     if (typing_ >= 0 && !endTyping(true)) endTyping(false);
-    const double now = sim_.time();
-    size_t n = log_.size();
-    while (n > 0 && log_[n - 1].t > now + 1e-9) --n;
+    size_t n = 0;
+    const std::string out = csvText(n);
     if (n < 2) {
         showNotice(L"Nothing to export yet: let the pendulum run a moment", true);
         return;
@@ -3445,6 +3458,18 @@ void App::exportCsvDialog() {
     const bool ok       = GetSaveFileNameW(&ofn) != FALSE;
     lastFrame_          = 0.0;  // the dialog held the program: the run goes on from where it was
     if (!ok) return;
+    FILE*      f       = openFile(file, L"wb");
+    const bool written = f && fwrite(out.data(), 1, out.size(), f) == out.size();
+    if (f) fclose(f);
+    showNotice(written ? wfmt(L"Exported %zu rows (%.1f s of the run): ", n, log_[n - 1].t - log_[0].t) + fileNameOf(file)
+                       : L"Could not save " + fileNameOf(file),
+               !written);
+}
+
+std::string App::csvText(size_t& n) const {
+    const double now = sim_.time();
+    n = log_.size();
+    while (n > 0 && log_[n - 1].t > now + 1e-9) --n;
     std::string out;
     out.reserve(n * 220 + 400);
     out += "t_s,theta1_rad,theta2_rad,omega1_rad_s,omega2_rad_s,x1_m,y1_m,x2_m,y2_m,speed1_m_s,speed2_m_s,"
@@ -3457,12 +3482,7 @@ void App::exportCsvDialog() {
                       static_cast<double>(r.kinetic) + r.potential, r.lost, r.work, r.u1, r.u2);
         out += row;
     }
-    FILE*      f       = openFile(file, L"wb");
-    const bool written = f && fwrite(out.data(), 1, out.size(), f) == out.size();
-    if (f) fclose(f);
-    showNotice(written ? wfmt(L"Exported %zu rows (%.1f s of the run): ", n, log_[n - 1].t - log_[0].t) + fileNameOf(file)
-                       : L"Could not save " + fileNameOf(file),
-               !written);
+    return out;
 }
 
 void App::openSetupDialog() {
@@ -4165,7 +4185,7 @@ void App::mapUpdate(double dt) {
                 }
                 mapPixels_[i] = 0xFF000000u | c;
             }
-            if (!mapBitmap_)
+            if (!mapBitmap_ && dc_)
                 dc_->CreateBitmap(D2D1::SizeU(kMapSize, kMapSize), nullptr, 0,
                                   D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
                                   &mapBitmap_);
@@ -7843,6 +7863,7 @@ LPCWSTR App::cursorShape() const {
 }  // namespace
 
 // =============================================================================================
+#ifndef DP_NO_WINMAIN  // (app_tests.cpp includes this file and has its own main)
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
     std::wstring policy;  // DoublePendulum.exe [policy.ckpt]
     int          argc = 0;
@@ -7863,3 +7884,4 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
         app.idle();
     }
 }
+#endif  // DP_NO_WINMAIN

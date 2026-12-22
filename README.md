@@ -37,7 +37,8 @@ Press **`A`** to hand the pendulum to the trained agent (`policy.ckpt`). To trai
 
 ```bat
 build.bat            :: builds with g++ (MinGW-w64) if it is on PATH, otherwise with Visual Studio
-build.bat test       :: ...and runs the physics and PPO checks
+build.bat test       :: ...and runs the checks: physics, PPO agent, the simulator itself
+build.bat strict     :: treats compiler warnings as errors (combine: build.bat msvc strict test)
 build.bat msvc       :: forces Visual Studio; "gcc" forces g++
 ```
 
@@ -49,12 +50,14 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp -o Dou
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
 
 :: Visual Studio (Developer Command Prompt)
 cl /std:c++17 /O2 /EHsc pendulum_sim.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
 cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
 cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
+cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp /Fe:app_tests.exe
 ```
 
 `-msse2 -mfpmath=sse` matters for **32-bit** g++ (i686). Its default x87 maths keeps some results in 80-bit
@@ -479,6 +482,29 @@ It also reports the chaos: two runs of the prototype that start 10⁻⁹ rad apa
 That's why the long-term motion of a real double pendulum cannot be predicted, even though the simulation of a
 given start is accurate.
 
+### Checks of the simulator itself
+
+`app_tests.exe` checks the program around the physics. It compiles `pendulum_sim.cpp` without its window, so it
+runs from a console, in about 5 seconds, and exits with 0 only if every check passes:
+
+| Feature | What is checked |
+|---|---|
+| Set-ups as text | every preset saved at a moment of its run, as a file and as one line, opens to the same parameters and moment to the last bit; two such runs stay identical; values beyond a slider are kept within it; other text is refused |
+| CSV export | 101 rows for 1 s, 10 ms apart, 18 columns; ball 1's position agrees with its angle; energy stays constant without losses; after a rewind, rows up to the moment shown |
+| Rewind | running on from a rewound moment arrives at exactly the same state, meeting every snapshot on the way |
+| Undo | slider changes in a row as one step, undo and redo in order; undoing a preset brings back the run's time, moment, trail and data |
+| Poincaré section | a nearly periodic motion stays at nearly one point, a chaotic one spreads over arm 2's angles; a crossing is where a fine run has arm 1 at 0° |
+| Settings | kept and read back, also with LF line ends; a changed set-up comes back from its start; damaged lines are skipped |
+| Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
+| Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
+
+`smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing,
+closes it as a user would and checks that it ends cleanly (putting back any settings file it had).
+
+`build.bat strict test` builds everything with warnings as errors and runs the three sets of checks. On GitHub,
+the *Checks* workflow (`.github/workflows/checks.yml`) does this with both Visual Studio and g++ on every push and
+pull request, then runs the smoke test.
+
 ## The PPO agent
 
 Press **`A`** (or the *Agent* button) and the pendulum gets two motors. One sits in the pivot (the *shoulder*,
@@ -783,6 +809,8 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_sim.cpp` | The Windows application (Win32 + Direct3D 11 + Direct2D + DirectWrite): the window, the scene, navigation, the panel and charts |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
+| `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
+| `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
 | `ppo_train.cpp` | The trainer, evaluator and exporter (console) |
 | `rl_tests.cpp` | The PPO checks |
