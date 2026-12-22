@@ -9,6 +9,8 @@
 //    Poincare section     one point for a periodic motion, a spray for chaos
 //    settings             kept and read back (also with LF line ends, or damaged)
 //    themes               text and curves contrast enough with their background
+//    ball drop            its physics against other calculations, playing, picking, labels,
+//                         and that the pendulum waits exactly as it was
 //    map of chaos         the GPU's single-precision map against a CPU reference
 //                         (Direct3D 11, the WARP software device if there is no GPU)
 //
@@ -312,6 +314,8 @@ struct AppChecks {
                 {"kinetic energy's curve", theme::kKinetic, theme::kCard, 3.0},
                 {"potential energy's curve", theme::kPotential, theme::kCard, 3.0},
                 {"the configuration chart's curve", theme::kPhase, theme::kCard, 3.0},
+                {"the ball drop's heights", theme::kAccent, theme::kCard, 3.0},
+                {"the ball drop's elastic forces", theme::kPull, theme::kCard, 3.0},
             };
             for (const Pair& p : pairs) {
                 const double c = contrast(p.fg, p.bg);
@@ -319,6 +323,208 @@ struct AppChecks {
             }
         }
         theme::apply(false);
+    }
+
+    // The ball drop laid out as in a window of that size (DIPs), framed, with nothing drawn.
+    static void layOut(App& a, float w, float h) {
+        a.clientW_ = w;
+        a.clientH_ = h;
+        a.computeLayout();
+        a.autoFrame_ = true;
+        a.dropFrame(0.0);
+        a.dropCamera(0.0);
+        a.view_   = a.viewGoal_;
+        a.camera_ = a.cameraFor(a.view_);
+    }
+    static bool inside(const D2D1_RECT_F& r, D2D1_POINT_2F p) { return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom; }
+
+    static void ballDrop() {
+        std::printf("Ball drop\n");
+        App a, twin;  // the twin never sees a ball fall
+        for (App* p : {&a, &twin}) {
+            p->loadPreset(1);
+            p->undoQuiet_ = false;
+            run(*p, 3001);
+        }
+        check(a.createDeviceIndependentResources(), "fonts to measure the labels with");
+        layOut(twin, 1454.0f, 753.0f);
+        const auto view = a.viewGoal_ = a.view_;
+        a.activate(kBtnDrop);
+        layOut(a, 1454.0f, 753.0f);
+        check(a.dropOpen_ && a.drops_.size() == static_cast<size_t>(kDropBalls) && a.dropT_ == 0.0 && a.dropPlaying(), "it opens with eight balls, falling");
+
+        // The first touches from 1 m, as a separate calculation with SciPy (an adaptive integrator) gives them.
+        const double other[kDropBalls][4] = {{55, 8.55, 4.15, 12.00},   {164, 8.39, 5.03, 60.68},  {190, 4.81, 2.80, 54.62}, {850, 13.74, 9.14, 70.84},
+                                             {784, 10.70, 7.27, 76.33}, {1016, 3.45, 1.71, 23.32}, {903, 1.23, 0.77, 74.54}, {2922, 0.45, 0.21, 8.98}};
+        int    same = 0;
+        double worstFall = 0.0, worstPush = 0.0, worstBalance = 0.0;
+        for (int i = 0; i < kDropBalls; ++i) {
+            const App::DropRun&   d = a.drops_[static_cast<size_t>(i)];
+            const bounce::Bounce& b = d.flight.bounces.front();
+            const bounce::Touch&  t = b.touch;
+            same += std::lround(t.force) == std::lround(other[i][0]) && std::fabs(1e3 * t.squash - other[i][1]) < 0.0051 &&
+                    std::fabs(1e3 * t.contact - other[i][2]) < 0.0051 && std::fabs(1e2 * b.rebound - other[i][3]) < 0.0051;
+            // The fall with air drag has a closed form: v = vt sqrt(1 - exp(-2 g h / vt^2)), t = vt / g acosh(exp(g h / vt^2)).
+            const double r = d.ball.radius(), m = d.ball.mass, vt2 = 2.0 * m * 9.81 / (1.225 * 0.47 * kPi * r * r), vt = std::sqrt(vt2);
+            worstFall = std::max({worstFall, std::fabs(t.speed / (vt * std::sqrt(1.0 - std::exp(-2.0 * 9.81 / vt2))) - 1.0),
+                                  std::fabs(b.lands / (vt / 9.81 * std::acosh(std::exp(9.81 / vt2))) - 1.0)});
+            // The forces played back turn the ball round: their sum over the touch is its change of momentum.
+            double    push = 0.0;
+            const int n    = 4000;
+            for (int k = 0; k < n; ++k) push += d.flight.at(b.lands + (k + 0.5) / n * t.contact).force * t.contact / n;
+            worstPush    = std::max(worstPush, std::fabs(push / (m * (t.speed + t.after.v + 9.81 * t.contact)) - 1.0));
+            worstBalance = std::max(worstBalance, std::fabs(d.flight.drop.balance));
+        }
+        check(same == kDropBalls, fmt("force, squash, touch and rebound as calculated separately, for %d of 8 balls", same).c_str());
+        check(worstFall < 1e-9, fmt("the falls agree with their closed form (%.1g off at worst)", worstFall).c_str());
+        check(worstPush < 2e-3, fmt("the forces shown add up to each ball's change of momentum (%.1g off at worst)", worstPush).c_str());
+        check(worstBalance < 1e-6, fmt("no energy is missing after the bounce (%.1g of it at worst)", worstBalance).c_str());
+
+        // Playing it at 60 frames a second.
+        double from = 1e9, to = 0.0;
+        for (const App::DropRun& d : a.drops_) {
+            from = std::min(from, d.flight.bounces.front().lands);
+            to   = std::max(to, d.flight.bounces.front().leaves);
+        }
+        int slow = 0, frames = 0;
+        for (; a.dropPlaying() && frames < 10000; ++frames) {
+            slow += a.dropT_ >= from && a.dropT_ <= to;
+            a.dropFrame(1.0 / 60.0);
+        }
+        check(std::abs(slow - 150) <= 2 && a.dropT_ == a.dropEnd_ && !a.dropPlaying() && !a.viewMoving(),
+              fmt("the first touches take %.2f s in slow motion; then all lie still (after %.1f s)", slow / 60.0, frames / 60.0).c_str());
+        a.dropActivate(kBtnPause);
+        check(a.dropT_ == 0.0 && a.dropPlaying(), "Space then drops them again");
+        a.dropActivate(kBtnDropSlow);
+        for (int i = 0; i < 60; ++i) a.dropFrame(1.0 / 60.0);
+        check(std::fabs(a.dropT_ - 1.0) < 1e-9, "without slow motion, a second takes a second");
+        a.dropActivate(kBtnDropSlow);
+        a.dropT_ = from - 0.05;
+        const double t0 = a.dropT_;
+        for (int i = 0; i < 40; ++i) a.dropKey(VK_RIGHT, true);
+        const double t1 = a.dropT_;
+        for (int i = 0; i < 40; ++i) a.dropKey(VK_LEFT, true);
+        check(a.dropPaused_ && t1 > from && std::fabs(a.dropT_ - t0) < 1e-6,
+              fmt("40 steps on and 40 back, through the landing, arrive where they began (%.1g s off)", std::fabs(a.dropT_ - t0)).c_str());
+
+        // The view and the labels, in a usual window, the smallest one and a full screen.
+        const float  windows[3][2] = {{1454.0f, 753.0f}, {960.0f, 590.0f}, {1920.0f, 1080.0f}};
+        const double heights[4]    = {1.0, 0.1, 3.0, 1.0};
+        int          framed = 0, found = 0, close = 0, clash = 0, named = 0, lanes = 0;
+        a.dropT_ = 0.0;
+        for (const float* w : windows)
+            for (const double h : heights) {
+                a.setParamValue(kDropHeight, h);
+                layOut(a, w[0], w[1]);
+                a.makeDropCurves();
+                v3d::V3       pts[32];
+                D2D1_POINT_2F p{};
+                const int     n  = a.dropFramePoints(pts);
+                bool          in = true;
+                for (int i = 0; i < n; ++i) in = in && a.onCanvas(pts[i], p) && inside(a.canvas_, p);
+                framed += in;
+                for (int i = 0; i < kDropBalls; ++i)
+                    for (const double t : {0.0, 0.3, 0.8}) {  // 't' as a share of the drop
+                        a.dropT_ = t * a.dropEnd_;
+                        found += a.onCanvas(a.dropCentre(i, a.dropT_), p) && a.hitDrop(p.x, p.y) == i;
+                    }
+                a.dropT_ = 0.0;
+                const D2D1_RECT_F plot = a.dropHeightPlot();
+                for (int i = 0; i < kDropBalls; ++i) lanes += a.dropLaneAt(plot.top + (plot.bottom - plot.top) * (static_cast<float>(i) + 0.5f) / 8.0f) == i;
+                for (size_t i = 0; i < a.dropLabels_.size(); ++i) {
+                    const D2D1_RECT_F& l = a.dropLabels_[i].at;
+                    const float        lx = 0.5f * (l.left + l.right), ly = 0.5f * (l.top + l.bottom);
+                    clash += !inside(a.phaseRect_, {l.left, l.top}) || !inside(a.phaseRect_, {l.right, l.bottom}) || a.hitDropCurve(lx, ly) != a.dropLabels_[i].ball;
+                    for (size_t k = 0; k < i; ++k) {
+                        const D2D1_RECT_F& o = a.dropLabels_[k].at;
+                        clash += l.left < o.right && o.left < l.right && l.top < o.bottom && o.top < l.bottom;
+                    }
+                }
+                named += static_cast<int>(a.dropLabels_.size());
+                for (int i = 0; i < kDropBalls; ++i) {  // up close: the whole ball, large
+                    a.dropPick(i);
+                    layOut(a, w[0], w[1]);
+                    const v3d::V3 c = a.dropCentre(i, a.drops_[static_cast<size_t>(i)].flight.bounces.front().lands);
+                    const float   r = a.dropRadius(i);
+                    D2D1_POINT_2F lo{}, hi{};
+                    close += a.onCanvas(c - v3d::V3{0.0f, 0.0f, r}, lo) && a.onCanvas(c + v3d::V3{0.0f, 0.0f, r}, hi) && inside(a.canvas_, lo) &&
+                             inside(a.canvas_, hi) && lo.y - hi.y > 0.2f * a.canvas_.bottom;
+                    a.dropPick(i);
+                }
+            }
+        check(framed == 12, fmt("the asphalt and every ball are in the view, from 0.1, 1 and 3 m in three windows (%d of 12)", framed).c_str());
+        check(found == 12 * 24, fmt("the mouse finds each ball where it is shown (%d of 288)", found).c_str());
+        check(close == 12 * 8, fmt("up close, each ball fills a fifth of the view or more, all of it in there (%d of 96)", close).c_str());
+        check(lanes == 12 * 8, fmt("the mouse finds each ball's lane in the height chart (%d of 96)", lanes).c_str());
+        check(named == 12 * 8 && clash == 0, fmt("the force chart names all eight balls, no name over another (%d of 96, %d clashes)", named, clash).c_str());
+
+        a.orbit(500.0f, -2000.0f);
+        const bool above = a.viewGoal_.pitch == 0.0f;
+        a.snapView(6);
+        a.view_ = a.viewGoal_;
+        a.orbit(0.0f, 30.0f);
+        check(above && a.viewGoal_.pitch < -1.0f, "the view turns down to the asphalt, not under it; from the bottom view it turns back up");
+        a.cameraView();
+
+        // Moving along the height chart, and picking with the keys.
+        layOut(a, 1454.0f, 753.0f);
+        a.dropActivate(kBtnReset);
+        const D2D1_RECT_F plot = a.dropHeightPlot();
+        a.beginScrub(0.25f * (3.0f * plot.left + plot.right));
+        const bool held = std::fabs(a.dropT_ - 0.25 * a.dropEnd_) < 1e-5 && !a.dropPlaying();
+        a.scrubTo(plot.right + 500.0f);
+        const bool last = a.dropT_ == a.dropEnd_;
+        a.scrubTo(plot.left - 500.0f);
+        a.endScrub();
+        ReleaseCapture();
+        check(held && last && a.dropT_ == 0.0 && a.dropPlaying(), "dragging along the height chart goes to that moment; let go, it plays on");
+        a.dropT_ = 2.0;
+        a.dropKey('7', false);
+        check(a.dropBall_ == 6 && a.dropT_ == 0.0 && a.dropStop() == a.drops_[6].flight.end(), "7 shows the golf ball up close, from the start");
+        a.dropKey('2', false);
+        const bool other2 = a.dropBall_ == 1;
+        a.dropKey('2', false);
+        check(other2 && a.dropBall_ == -1, "2 the tennis ball; 2 again all of them");
+
+        // The sliders: what is shown is worked out for them.
+        double psi = 0.0, cm = 0.0;
+        check(parseTyped(kDropPressure, L"0.55 bar", 1.0, psi) && std::fabs(psi - 7.977) < 1e-3 && parseTyped(kDropHeight, L"205 cm", 1.0, cm) &&
+                  std::fabs(cm - 2.05) < 1e-12, "typed values: 0.55 bar is 7.98 psi, 205 cm is 2.05 m");
+        const auto runs = a.dropRuns_;
+        const std::vector<bounce::Moment> steel = a.drops_[kDropSteel].flight.path;
+        a.setParamValue(kDropPressure, 11.0);
+        a.setParamValue(kDropPressure, 12.0);
+        a.dropFrame(0.0);
+        check(a.dropRuns_ == runs + 1 && steel.size() == a.drops_[kDropSteel].flight.path.size() && a.drops_[kDropBasketball].flight.drop.rebound > 0.75,
+              "a harder basketball bounces higher; two changes in a frame are worked out once");
+        a.setParamValue(kDropHeight, 2.05);
+        a.setParamValue(kDropAir, 0.0);
+        a.setParamValue(kDropGravity, 1.62);
+        a.dropFrame(0.0);
+        bool as = true;
+        for (int i = 0; i < kDropBalls; ++i) {
+            const App::DropRun& d = a.drops_[static_cast<size_t>(i)];
+            const bounce::Drop  o = bounce::Faller(i == kDropBasketball ? bounce::basketball(12.0 * bounce::kPsi) : bounce::eightBalls()[static_cast<size_t>(i)],
+                                                  bounce::kAsphalt, 0.0, 1.62).drop(2.05);
+            as = as && o.rebound == d.flight.drop.rebound && o.first.force == d.flight.drop.first.force && o.bounces == d.flight.drop.bounces;
+        }
+        check(as, "from 2.05 m on the Moon: the same as ball_drop.hpp gives directly, to the last bit");
+
+        // The pendulum's keys do nothing to it meanwhile, and it goes on as if it had never waited.
+        for (const int key : {'A', 'C', 'G', 'I', 'K', 'P', 'T'}) a.dropKey(static_cast<WPARAM>(key), false);
+        for (int i = 0; i < 30; ++i) a.dropFrame(1.0 / 60.0);
+        a.dropPick(3);
+        a.dropKey(VK_ESCAPE, false);
+        const bool stays = a.dropOpen_ && a.dropBall_ == -1;
+        check(a.settingsText(nullptr) == twin.settingsText(nullptr), "closed there, the program would keep the same settings as at the pendulum");
+        a.dropKey(VK_ESCAPE, false);
+        check(stays && !a.dropOpen_, "Esc: back to all the balls, then to the pendulum");
+        check(a.settingsText(nullptr) == twin.settingsText(nullptr) && App::sameView(a.viewGoal_, view) && a.undo_.size() == twin.undo_.size() &&
+                  a.trail_.size() == twin.trail_.size() && a.log_.size() == twin.log_.size(),
+              "its settings, view, undo steps, trail and data are as they were left");
+        run(a, 4000);
+        run(twin, 4000);
+        check(sameState(a.sim_.state(), twin.sim_.state()) && a.sim_.time() == twin.sim_.time(), "and it swings on exactly as one that never waited");
     }
 
     static void map() {
@@ -397,6 +603,7 @@ int main() {
     AppChecks::poincare();
     AppChecks::settings();
     AppChecks::themes();
+    AppChecks::ballDrop();
     AppChecks::map();
     std::printf("==========\n");
     if (gFailed == 0) std::printf("All %d checks passed.\n", gChecks);

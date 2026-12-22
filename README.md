@@ -33,6 +33,9 @@ A set-up file (`.dpsetup`) opens when it is dropped on the window or named on th
 Press **`A`** to hand the pendulum to the trained agent (`policy.ckpt`). To train your own, run **`ppo_train.exe`**
 (see [The PPO agent](#the-ppo-agent)).
 
+Press **`D`** to watch eight balls of different elastic force fall on perfectly smooth asphalt instead (see
+[Ball drop](#ball-drop)).
+
 ## Build it
 
 ```bat
@@ -50,6 +53,8 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static reality_check.cpp -o reality_check.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static drop_test.cpp -o drop_test.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
 :: Visual Studio (Developer Command Prompt)
@@ -57,6 +62,8 @@ cl /std:c++17 /O2 /EHsc /utf-8 /MP pendulum_sim.cpp app\*.cpp /Fe:DoublePendulum
 cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
 cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
+cl /std:c++17 /O2 /EHsc reality_check.cpp /Fe:reality_check.exe
+cl /std:c++17 /O2 /EHsc drop_test.cpp /Fe:drop_test.exe
 cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 ```
 
@@ -64,7 +71,7 @@ cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 registers, so the same calculation can round differently depending on the optimiser. With SSE2 the arithmetic is
 plain IEEE double, as on 64-bit builds, which already use SSE2. The flags are harmless there.
 
-All four programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic -Wshadow`) and with MSVC 2022
+All the programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic -Wshadow`) and with MSVC 2022
 (`/W4 /permissive-`).
 
 ## Using the simulator
@@ -90,6 +97,7 @@ All four programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedanti
 | `F` | **Arrows** on the balls on / off: velocity, weight and the arms' pull |
 | `K` | **Chaos**: 8 copies with ball 2 started 0.001°–0.008° off, to watch them split (see [Chaos side by side](#chaos-side-by-side)) |
 | `M` | **Map of chaos**: how soon an arm goes over the top, from every pair of starting angles; click it to start there (see [Map of chaos](#map-of-chaos)) |
+| `D` | **Ball drop**: eight balls of different elastic force fall on perfectly smooth asphalt; again: back to the pendulum (see [Ball drop](#ball-drop)) |
 | `P` | **Poincaré section** in the configuration chart, instead of the path (or click *Poincaré* on its heading; see [Poincaré section](#poincaré-section)) |
 | `Ctrl`+`S` / `Ctrl`+`O` | **Save** the set-up and the moment shown as a `.dpsetup` file / **open** one (or drop it on the window) |
 | `Ctrl`+`E` | **Export** the run's data as CSV: a row every 10 ms, up to the last 10 minutes |
@@ -232,6 +240,46 @@ Checked against the simulation's own double-precision runs on a sample of 400 st
 over and when (within 0.05 s) for 95% of them, and for every one that goes over within 5 s. The others lie in
 the chaotic filaments, where any difference grows until the two runs part, as the copies of `K` show; there a
 started run can go over at another time than the map says. It needs a Direct3D 11 graphics card.
+
+### Ball drop
+
+`D` (or *Ball drop* on the panel) lets go of eight balls of different elastic force, from a soft squash ball to solid
+steel, over a slab of perfectly smooth asphalt. The pendulum waits meanwhile, exactly as it was left, and `D` or `Esc`
+goes back to it.
+
+![Eight balls after their first bounce on perfectly smooth asphalt, with a mark where each one got to](screenshot_drop.png)
+
+The first touch is over in 0.2 to 9 ms, so it is shown in slow motion: just before it, the time slows down 235 times, and
+it picks up again after it. Arrows on the balls are their elastic forces, all to one scale, and marks stay where each
+ball got to the first time. The balls are drawn round and at their real sizes (tiny ones a little larger, to be seen):
+the part that is squashed sinks into the asphalt. The steel ball leaves a dent there.
+
+The panel lists how hard each ball pushes back when squashed by 1 mm, its peak force, how deep it is squashed, how long
+it touches the asphalt and how high it comes back. Click a ball, in the view, the list or the force chart, to see its
+bounce up close: the slow motion is then set for its touch alone (11,700 times slower for the steel ball), and the panel
+says where its energy went: back up with the ball, into heat in the ball, into the asphalt or into the air.
+
+The left chart shows the heights over time, a lane for each ball: drag along it to go to any moment. The right one shows
+the elastic force against the squash: the steeper the curve, the stiffer the ball. The thin curves are the balls springing
+back with less force than they were pressed in with, and the area between the two is the energy lost.
+
+The sliders set the height (0.1 to 3 m), gravity, the air (at sea level here, while the pendulum starts in a vacuum) and
+the pressure in the basketball (type it in psi, bar or kPa): a change lets the balls go again. The time scale works as for
+the pendulum.
+
+| Input | Action |
+|---|---|
+| Click a ball, or `1` – `8` | Its bounce up close; again, or `Esc`: all the balls |
+| `Space` | Pause / resume; once the balls lie still, drop them again |
+| `R` | Drop them again |
+| `S` or `→` / `←` | Step one frame on / back (pauses): 1/60 s, or less in slow motion; with `Shift`, 60 frames |
+| Drag along the height chart | Go to any moment (`End`: to where they lie still) |
+| `M` | Slow motion on / off |
+| `F` | The arrows for the elastic forces on / off |
+
+The view, the window, the text size, the theme, the pictures and the time scale have the same keys as for the pendulum.
+What the bounces are worked out from, and how close they come to measured ones, is in
+[Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt).
 
 ### Saving and sharing
 
@@ -482,6 +530,118 @@ It also reports the chaos: two runs of the prototype that start 10⁻⁹ rad apa
 That's why the long-term motion of a real double pendulum cannot be predicted, even though the simulation of a
 given start is accurate.
 
+### How close to real pendulums?
+
+`reality_check.exe` compares the **default settings** (1 kg balls on weightless 1 m rods, no air, no friction) with
+real pendulums of different sizes, running the simulator's own engine. It takes 5 to 25 seconds. In short: the motion
+is right, but by default the pendulum loses no energy, and real ones do.
+
+Against measured pendulums:
+
+| Measured | Pendulum | Real | Default | Air slider at sea level |
+|---|---|---|---|---|
+| Period of a small swing | 0.99 m, the seconds pendulum | 2.0000 s | 2.0002 s | |
+| | 0.17 + 0.23 m double pendulum | 1.1006 s | 1.1028 s | |
+| Speed lost in a minute | 0.5 m, balls of 12, 24 and 36 mm | 44, 34 and 29 % | none | 5, 11 and 12 % |
+| Swings until 1/8 of the width is lost, released at 1.9°, 7.6° and 30° | 3.2 m, wooden ball of 17.5 cm | 121, 36 and 10 | never | 239, 60 and 15 |
+| | 3.2 m, lead ball of 5 cm | 193, 90 and 30 | never | 1292, 323 and 79 |
+| Energy left after 30 s | 0.17 + 0.23 m double pendulum | 31 % | 100 % | |
+| Time until an arm is 10° off its recorded motion (median of 84 starts) | the same | | 2.8 s | |
+
+The equations hold: with sizes and losses fitted to two of the double pendulum's four recordings, they follow the
+other two for 10.8 s. With the fitted sizes but no losses it is 2.5 s, so the losses are what is missing. The friction
+slider alone gets 3.9 s at best, because it puts the same friction on both bearings; friction in the pivot alone would
+get 4.9 s.
+
+At other sizes, the program compares the default with a *real build* of it: aluminium rods 4.9 mm thick (in proportion in
+the scaled copies), good ball bearings and sea-level air. This is a calculation, not a measurement: the engine's
+equations plus what the default leaves out. The default always keeps 100 % of its energy.
+
+| Arms | 1 kg balls: real build's energy after a minute | default within 10° of it for | Scaled copies: real build's energy after a minute | default within 10° of it for |
+|---|---|---|---|---|
+| 0.1 m | 87 % | 5.0 s (6.0 swings) | 19 % (1 g balls) | 1.1 s (1.3 swings) |
+| 0.2 m | 85 % | 4.2 s (3.6 swings) | 34 % (8 g balls) | 1.5 s (1.3 swings) |
+| 0.5 m | 76 % | 4.7 s (2.5 swings) | 50 % (125 g balls) | 2.6 s (1.4 swings) |
+| 1 m, the default | 61 % | 3.7 s (1.4 swings) | 61 % (1 kg balls) | 3.7 s (1.4 swings) |
+| 2 m | 37 % | 3.1 s (0.8 swings) | 70 % (8 kg balls) | 5.3 s (1.4 swings) |
+
+* **What matters most** at 1 m is the air (acting on the balls alone it leaves 75 % of the energy after a minute, on the
+  rods alone 81 %) and the rods' weight (a 0.3 % shorter period). Each takes the default 10° off within 7 s. Bearing
+  friction, the equator's weaker gravity or a release 0.1° off take 10 to 14 s, and the integration's own error 33 s.
+* **To get closer**, give the rods their weight and switch the air on. With 50 g rods and air at 1.225 kg/m³, the
+  simulator stays within 10° of the real build for 10.4 s, as long as if the pendulum were released 0.1° off, and has
+  65 % of its energy after a minute.
+* **How sure this is.** The real build's drag coefficient for the balls, 0.64, fits all 26 of Newton's counts with a
+  typical error of 6 %. The simulator's 0.47, which is for a steady stream, gives 15 % at best. The bearings are assumed
+  to be good ones (friction coefficient 0.0015); others can lose much more, as the recorded double pendulum suggests. That
+  is the only double pendulum among the measurements; the others are single pendulums.
+
+Sources: the double pendulum is [Kaheman et al. 2022](https://arxiv.org/abs/2205.06231)
+([data](https://github.com/dynamicslab/MultiArm-Pendulum)); 0.5 m is
+[Lee and Ju 2020](https://arxiv.org/abs/2002.03796); 0.99 m is
+[Kater's pendulum](https://en.wikipedia.org/wiki/Kater%27s_pendulum); 3.2 m is Newton's *Principia*, Book II,
+Section VI, General Scholium ([1729 translation](https://en.wikisource.org/wiki/The_Mathematical_Principles_of_Natural_Philosophy_%281729%29/Book_2/Section_6)); the bearings' coefficient is
+[Koyo's](https://koyo.jtekt.co.jp/en/support/bearing-knowledge/8-4000.html).
+
+### Balls on perfectly smooth asphalt
+
+`drop_test.exe` drops balls of different elastic force, the force with which a squashed ball pushes back, on perfectly
+smooth asphalt, and compares their bounces with measured ones. It takes about a second. In the simulator, `D` shows these
+drops ([Ball drop](#ball-drop)). The pendulum's balls hang on rods and never touch anything, so the bounce is a model of
+its own (`ball_drop.hpp`); the fall uses the engine's gravity, air density, drag coefficient and RK4. In short: a ball's
+losses decide how high it comes back, not its stiffness, unless it is hard enough to dent the asphalt.
+
+The same ball with a different elastic force, a basketball pumped up and dropped 2.05 m (measured on a level floor,
+whose material the paper does not give):
+
+| Pressure | 0 psi | 1 | 2 | 4 | 6 | 8 | 11 | 13 |
+|---|---|---|---|---|---|---|---|---|
+| Elastic force 1 cm deep | 199 N | 252 N | 304 N | 409 N | 514 N | 618 N | 776 N | 880 N |
+| Real rebound | 34 cm | 69 cm | 93 cm | 117 cm | 126 cm | 139 cm | 150 cm | 155 cm |
+| Calculated rebound | 35 cm | 68 cm | 89 cm | 115 cm | 130 cm | 140 cm | 150 cm | 154 cm |
+
+Eight balls dropped 1 m on the smooth asphalt (calculated):
+
+| Ball | Elastic force 1 mm deep | Peak force | Squash | Contact | Rebound | Bounces over 1 mm |
+|---|---|---|---|---|---|---|
+| Squash ball, cold | 6 N | 55 N | 8.5 mm | 4.2 ms | 12 cm | 2 |
+| Tennis ball | 7 N | 164 N | 8.4 mm | 5.0 ms | 61 cm | 16 |
+| Superball, worn | 18 N | 190 N | 4.8 mm | 2.8 ms | 55 cm | 10 |
+| Basketball, 8 psi | 62 N | 850 N | 13.7 mm | 9.1 ms | 71 cm | 19 |
+| Football, 0.80 bar | 73 N | 784 N | 10.7 mm | 7.3 ms | 76 cm | 27 |
+| Baseball | 159 N | 1016 N | 3.5 mm | 1.7 ms | 23 cm | 4 |
+| Golf ball | 662 N | 903 N | 1.2 mm | 0.8 ms | 75 cm | 24 |
+| Steel ball, 25.4 mm | 6538 N | 2922 N | 0.4 mm | 0.2 ms | 9 cm | 4 |
+
+* **Stiffness.** A ball of a golf ball's size, weight and losses comes back to 74 to 75 cm whether it is as soft as rubber
+  (0.001 GPa) or as stiff as soft plastic (1 GPa), although the stiff one hits 15 times harder and touches the asphalt
+  for a sixteenth of the time. From about 2 GPa on it dents the asphalt, which keeps the energy: 65 cm for hard plastic,
+  29 cm for brick, 11 cm for steel.
+* **The force against measurements**, on hard plates: given the measured contact time, the peak force is 13 % off
+  typically and 20 % at worst for five balls, and 7 % for a tennis ball from 1.4 to 14 m/s. For a football, with nothing
+  fitted to it, it is 7 % off. The five balls are squashed 5 to 33 % too deep.
+* **What is fitted.** The basketball's rebounds are fitted with two constants for its wall, taking the floor as rigid.
+  With the same wall, a football dropped 2 m comes back to 146 cm (FIFA's top class: 135 to 155 cm). A tennis ball with
+  its measured return speeds, dropped 2.54 m, comes back to 136 cm (the rules: 135 to 147 cm). The pressure at which
+  asphalt dents, 164 MPa, is fitted to the steel ball's rebound from real asphalt, so that rebound is no test.
+* **Real asphalt** sends a golf ball back to 61 to 65 cm from 1 m (54 to 68 cm is usual), not 75. Probably that is because
+  it is rough: the 61 cm are from porous asphalt, whose surface is coarser. No measurements on perfectly smooth asphalt
+  were found.
+* **The simulator's defaults.** The air, off by default for the pendulum, takes up to 4 cm off these rebounds (it is
+  counted here and in the ball drop). The 0.5 ms steps are fine for the fall but too long for the bounce of a hard
+  ball, so the contact takes 215 to 465 steps of its own.
+
+Sources: five balls [Cross 1999](https://web.archive.org/web/2020id_/http://www.physics.usyd.edu.au/~cross/PUBLICATIONS/BallBounce.pdf);
+the tennis ball and its rule [Cross 1999](https://web.archive.org/web/2016id_/http://www.physics.usyd.edu.au/~cross/PUBLICATIONS/7.%20BallsDynamicTests.PDF);
+the golf ball's losses [Cross 2010](https://doi.org/10.1119/1.3488187); the football
+[Mills et al. 2022](https://doi.org/10.1007/s12283-022-00389-y) and
+[FIFA](https://digitalhub.fifa.com/m/4e93a32cd03542cf/original/testing-manual-fifa-quality-programme-for-footballs-2018.pdf);
+the basketball [Allen and Allen 2022](https://arxiv.org/abs/2202.03034); the squash ball
+[WSF](https://www.klubben.no/media/multicase/documents/wsf_ball-specifications.pdf); asphalt's stiffness
+[Gudmarsson et al. 2012](https://vpp.sbuf.se/Public/Documents/ProjectDocuments/2c09d4e2-94cf-4cfe-a5cb-1d61e9dfd2a0/FinalReport/SBUF%2012803%20Slutrapport%20Doktorsavhandling%20Resonance%20Testing%20of%20Asphalt%20Concrete.pdf);
+real asphalt [Tokyo Metropolitan Government](https://www.kensetsu.metro.tokyo.lg.jp/documents/d/kensetsu/2021006) and
+[Higuchi et al. 2010](http://library.jsce.or.jp/jsce/open/00035/2010/65-05/65-05-0038.pdf).
+
 ### Checks of the simulator itself
 
 `app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its window, so it
@@ -496,10 +656,11 @@ runs from a console, in about 5 seconds, and exits with 0 only if every check pa
 | Poincaré section | a nearly periodic motion stays at nearly one point, a chaotic one spreads over arm 2's angles; a crossing is where a fine run has arm 1 at 0° |
 | Settings | kept and read back, also with LF line ends; a changed set-up comes back from its start; damaged lines are skipped |
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
+| Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
-`smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing,
-closes it as a user would and checks that it ends cleanly (putting back any settings file it had).
+`smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
+the ball drop and back, closes it as a user would and checks that it ends cleanly (putting back any settings file it had).
 
 `build.bat strict test` builds everything with warnings as errors and runs the three sets of checks. On GitHub,
 the *Checks* workflow (`.github/workflows/checks.yml`) does this with both Visual Studio and g++ on every push and
@@ -808,9 +969,13 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
 | `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
 | `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
-| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
+| `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
+| `reference/` | The recorded motion of a real double pendulum that `reality_check.cpp` uses, by K. Kaheman et al., with its MIT licence |
+| `ball_drop.hpp` | Balls of different elastic force falling on smooth asphalt: the bounce, the balls and where their numbers come from; portable and header-only too |
+| `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
@@ -821,7 +986,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
 | `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
-| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe` | Ready-built programs |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
 | `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
 
@@ -859,11 +1024,11 @@ everything else keeps working.
 ## Assumptions and limits
 
 * Rigid arms and bearings: no flexing, no play.
-* Bearing friction is viscous (proportional to speed). Real ball bearings also have a small constant friction
-  torque, which would eventually stop the swing completely.
-* The drag coefficients are constant, which is accurate for Reynolds numbers of about 10³–2·10⁵, i.e. normal
-  swinging speeds. Very slow motion has relatively more drag in reality, but at those speeds drag is negligible
-  anyway.
+* Bearing friction is viscous (proportional to speed), with one coefficient for both bearings. Real ball bearings
+  also have a small constant friction torque, which would eventually stop the swing completely.
+* The drag coefficients are constant, and those of a steady stream at Reynolds numbers of about 10³–2·10⁵, i.e.
+  normal swinging speeds. A ball swinging to and fro has about a third more (see
+  [How close to real pendulums?](#how-close-to-real-pendulums)), and slow, thin parts have more as well.
 * Air buoyancy and the air carried along by the balls are ignored. Air is about 1/6400 as dense as steel.
 
 ## Performance

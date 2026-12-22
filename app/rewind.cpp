@@ -102,7 +102,7 @@ double App::chartTimeAt(float x) const {
 // Whether the mouse at (x, y) is over the energy chart's plot, where dragging rewinds.
 bool App::overChart(float x, float y) const {
     if (focus_ || energyRect_.right - energyRect_.left < 160.0f) return false;  // (not drawn)
-    const D2D1_RECT_F p = energyPlot(energyRect_);
+    const D2D1_RECT_F p = dropOpen_ ? dropHeightPlot() : energyPlot(energyRect_);
     if (p.right - p.left < 20.0f || p.bottom - p.top < 20.0f) return false;
     return x >= p.left - 4.0f && x <= p.right + 4.0f && y >= p.top - 8.0f && y <= energyRect_.bottom;
 }
@@ -111,20 +111,29 @@ bool App::overChart(float x, float y) const {
 // on from there (if it was running), replaying what it did.
 void App::beginScrub(float x) {
     scrubbing_   = true;
-    scrubPaused_ = paused_;
-    paused_      = true;
+    bool& paused = dropOpen_ ? dropPaused_ : paused_;
+    scrubPaused_ = paused;
+    paused       = true;
     SetCapture(hwnd_);
     scrubTo(x);
 }
 
 void App::scrubTo(float x) {
+    if (dropOpen_) {
+        dropT_ = dropTimeAt(x);
+        return;
+    }
     const D2D1_RECT_F p = energyPlot(energyRect_);
     seek(chartTimeAt(std::clamp(x, p.left, p.right)));
 }
 
 void App::endScrub() {
     if (!scrubbing_) return;
-    scrubbing_   = false;
+    scrubbing_ = false;
+    if (dropOpen_) {
+        dropPaused_ = scrubPaused_;
+        return;
+    }
     paused_      = scrubPaused_;
     accumulator_ = 0.0;
 }
