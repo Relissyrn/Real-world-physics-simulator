@@ -334,7 +334,10 @@ void App::showNotice(const std::wstring& text, bool bad) {
 void App::drawNotice() {
     if (notice_.empty() || nowSeconds() >= noticeUntil_) return;
     const float w  = std::min(textWidth(notice_, kFontSmall) + 32.0f, canvas_.right - canvas_.left - 40.0f);
-    const float cx = 0.5f * (canvas_.left + canvas_.right), top = canvas_.top + 56.0f;
+    float       cx = 0.5f * (canvas_.left + canvas_.right);
+    if (const float beside = scopeRect().right; benchOpen_ && beside > 0.0f && w < canvas_.right - 134.0f - beside)
+        cx = 0.5f * (beside + canvas_.right - 134.0f);  // on the hardware bench, clear of the texts at the left
+    const float       top = canvas_.top + 56.0f;
     const D2D1_RECT_F b = D2D1::RectF(cx - 0.5f * w, top, cx + 0.5f * w, top + 32.0f);
     const uint32_t    c = noticeBad_ ? theme::kWarn : theme::kGood;
     fillRound(b, 8.0f, hex(theme::kSurface, 0.96f));

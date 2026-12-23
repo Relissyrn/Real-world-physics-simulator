@@ -6,7 +6,8 @@ namespace dpapp {
 // ---- Saving and sharing --------------------------------------------------------------------------------
 // A set-up is a few lines of text: the parameters, the integrator and its time step, and the moment
 // shown (the angles and angular velocities), all with every digit, so the run goes on from it exactly
-// as it did here. The same lines joined by "; " make one line, to paste in a message.
+// as it did here. The same lines joined by "; " make one line, to paste in a message. A bench has its
+// parts, wires and program as further lines (see hw::toText); it starts afresh, with everything cold.
 
 namespace {
 constexpr wchar_t kSetupHeader[] = L"Double Pendulum set-up";
@@ -55,6 +56,16 @@ std::wstring trimmed(const std::wstring& s) {
     return a == std::wstring::npos ? std::wstring() : s.substr(a, b - a + 1);
 }
 
+std::vector<std::string> linesOf(const std::string& s) {
+    std::vector<std::string> out;
+    for (size_t at = 0; at < s.size();) {
+        const size_t end = std::min(s.find('\n', at), s.size());
+        if (end > at) out.push_back(s.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+
 std::wstring lowered(std::wstring s) {
     for (wchar_t& c : s) c = static_cast<wchar_t>(towlower(c));
     return s;
@@ -90,6 +101,8 @@ std::wstring App::setupText(bool oneLine, const std::wstring& name, const dp::St
     item(L"angle 2", st.th2, wfmt(L"rad (%.1f deg)", st.th2 * 180.0 / kPi).c_str());
     item(L"angular velocity 1", st.w1, L"rad/s");
     item(L"angular velocity 2", st.w2, L"rad/s");
+    if (benchOpen_)
+        for (const std::string& line : linesOf(hw::toText(bench_))) t += sep + widen(line.c_str());
     if (!oneLine) t += L"\r\n";
     return t;
 }
@@ -127,6 +140,7 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
     int        preset = 0;
     double     timeScale = 0.0;
     int        themeSet  = -1;
+    bool       bench     = false;
     std::wstring setup;
     size_t at = 0;
     while (at < all.size()) {
@@ -165,6 +179,8 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
         else if (key == L"preset") preset = static_cast<int>(v);
         else if (key == L"time scale") timeScale = v;
         else if (key == L"set-up") setup = value;
+        else if (key == L"bench") benchSetup_ = value;
+        else if (key == L"bench open") bench = on;
     }
     settingsSetup_ = setup;
     if (themeSet < 0) {  // as yet unset: as Windows has its apps
@@ -181,6 +197,7 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
             loadPreset(preset);
         }
         if (timeScale > 0.0) setParamValue(kTimeScale, std::clamp(timeScale, kSliders[kTimeScale].lo, kSliders[kTimeScale].hi));
+        if (bench) openBench(true);
     }
     const bool minimized = showCmd == SW_SHOWMINIMIZED || showCmd == SW_MINIMIZE || showCmd == SW_SHOWMINNOACTIVE;
     if (placed && moved) {
@@ -227,27 +244,54 @@ std::wstring App::settingsText(const WINDOWPLACEMENT* wp) const {
     flag(L"fold motion", folded_[0]);
     flag(L"fold energy", folded_[1]);
     flag(L"fold parameters", folded_[2]);
-    // The set-up, from its start: a preset as it is by its number; else all of it, on one line.
-    if (agentOn_) {  // (the agent's pendulum is no set-up: the one before it is kept)
-        if (!settingsSetup_.empty()) item(L"set-up", settingsSetup_);
-    } else if (preset_ >= 0 && !isModified() && sim_.integrator() == dp::Integrator::RK4 &&
-               std::fabs(sim_.timeStep() - 0.0005) < 1e-12 && std::fabs(timeScale_ - 1.0) < 1e-12) {
-        item(L"preset", wfmt(L"%d", preset_));
-    } else {
-        item(L"set-up", setupText(true, setupName() + (preset_ >= 0 && isModified() ? L" (changed)" : L""), &initial_));
-        item(L"time scale", exactNumber(timeScale_));
-    }
+    // The pendulum's set-up and the hardware bench, whichever is shown.
+    t += benchOpen_ ? pendulumSetup_ : pendulumSetupLines();
+    const std::wstring bench = benchOpen_ ? setupText(true, setupName(), &initial_) : benchSetup_;
+    if (!bench.empty()) item(L"bench", bench);
+    flag(L"bench open", benchOpen_);
     return t;
 }
 
-// Starts the run a set-up describes. Values beyond the sliders' ranges are kept within them; what is
-// left out stays as it is (angles: hanging at rest). False, with a notice, if it is no set-up.
+// The pendulum's set-up, from its start: a preset as it is by its number; else all of it, on one line.
+std::wstring App::pendulumSetupLines() const {
+    const wchar_t* const end = L"\r\n";
+    if (agentOn_)  // (the agent's pendulum is no set-up: the one before it is kept)
+        return settingsSetup_.empty() ? std::wstring() : L"set-up = " + settingsSetup_ + end;
+    if (preset_ >= 0 && !isModified() && sim_.integrator() == dp::Integrator::RK4 && std::fabs(sim_.timeStep() - 0.0005) < 1e-12 &&
+        std::fabs(timeScale_ - 1.0) < 1e-12)
+        return wfmt(L"preset = %d", preset_) + end;
+    return L"set-up = " + setupText(true, setupName() + (preset_ >= 0 && isModified() ? L" (changed)" : L""), &initial_) + end + L"time scale = " +
+           exactNumber(timeScale_) + end;
+}
+
+// Starts the run a set-up describes, on the hardware bench if it has parts, else without. Values beyond the
+// sliders' ranges are kept within them; what is left out stays as it is (angles: hanging at rest). False,
+// with a notice, if it is no set-up.
 bool App::loadSetupText(const std::wstring& text, const std::wstring& name, const std::wstring& note) {
     const std::wstring all = trimmed(text);
     if (lowered(all.substr(0, wcslen(kSetupHeader))) != lowered(kSetupHeader)) {
         showNotice(L"That is not a Double Pendulum set-up", true);
         return false;
     }
+    std::string hardware;  // the lines about a bench
+    for (size_t from = 0; from < all.size();) {
+        const size_t       end  = std::min(all.find_first_of(L";\r\n", from), all.size());
+        const std::wstring part = trimmed(all.substr(from, end - from));
+        from                    = end + 1;
+        const std::wstring key  = lowered(trimmed(part.substr(0, part.find(L'='))));
+        if (key != L"part" && key != L"wire" && key != L"program") continue;
+        for (wchar_t c : part) hardware += c > 0 && c < 127 ? static_cast<char>(c) : '?';
+        hardware += '\n';
+    }
+    hw::Bench   bench;
+    std::string trouble;
+    const bool  parts = !hardware.empty() && hw::fromText(hardware, bench, trouble);
+    if (!hardware.empty() && !parts) {
+        showNotice(L"There is no part in that set-up that this program knows", true);
+        return false;
+    }
+    if (parts != benchOpen_) openBench(parts);
+    if (parts != benchOpen_) return false;  // (the mouse holds something)
     dp::Params     p     = params_;
     dp::State      st;
     double         h     = sim_.timeStep();
@@ -296,6 +340,15 @@ bool App::loadSetupText(const std::wstring& text, const std::wstring& name, cons
         else if (key == L"angle 2") st.th2 = v;
         else if (key == L"angular velocity 1") st.w1 = clamp(v, -1e3, 1e3);
         else if (key == L"angular velocity 2") st.w2 = clamp(v, -1e3, 1e3);
+    }
+    if (parts) {
+        dp::applyRealMaterials(p);
+        benchStart(bench, p, st, title.empty() ? (name.empty() ? std::wstring(L"Your bench") : name) : title, note);
+        showNotice(!trouble.empty() ? L"Opened \u201C" + setupTitle_ + L"\u201D, but " + widen(trouble.c_str())
+                                    : L"Opened \u201C" + setupTitle_ + L"\u201D" +
+                                        (kept ? L": some values were kept within the sliders' ranges" : L""),
+                   kept || !trouble.empty());
+        return true;
     }
     pushUndo(L"opening a set-up", true);
     if (agentOn_) setAgent(false);  // a set-up is the free pendulum
@@ -402,16 +455,26 @@ std::string App::csvText(size_t& n) const {
     n = log_.size();
     while (n > 0 && log_[n - 1].t > now + 1e-9) --n;
     std::string out;
-    out.reserve(n * 220 + 400);
+    out.reserve(n * (benchOpen_ ? 310 : 220) + 600);
     out += "t_s,theta1_rad,theta2_rad,omega1_rad_s,omega2_rad_s,x1_m,y1_m,x2_m,y2_m,speed1_m_s,speed2_m_s,"
-           "kinetic_J,potential_J,mechanical_J,lost_J,motor_work_J,torque1_Nm,torque2_Nm\r\n";
+           "kinetic_J,potential_J,mechanical_J,lost_J,motor_work_J,torque1_Nm,torque2_Nm";
+    if (benchOpen_)  // where the program wants the arms, and how the hardware does
+        out += ",target1_rad,target2_rad,current1_A,current2_A,winding1_C,winding2_C,supply_V,supply_A,computer_load";
+    out += "\r\n";
     char row[512];
     for (size_t i = 0; i < n; ++i) {
         const LogRow& r = log_[i];
-        std::snprintf(row, sizeof(row), "%.4f,%.9g,%.9g,%.9g,%.9g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.7g,%.7g,%.7g,%.7g,%.7g,%.6g,%.6g\r\n",
+        std::snprintf(row, sizeof(row), "%.4f,%.9g,%.9g,%.9g,%.9g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.7g,%.7g,%.7g,%.7g,%.7g,%.6g,%.6g",
                       r.t, r.th1, r.th2, r.w1, r.w2, r.x1, r.y1, r.x2, r.y2, r.v1, r.v2, r.kinetic, r.potential,
                       static_cast<double>(r.kinetic) + r.potential, r.lost, r.work, r.u1, r.u2);
         out += row;
+        if (benchOpen_) {
+            const double target2 = static_cast<double>(r.ref1) + r.ref2;  // (kept: the elbow's, against arm 1)
+            std::snprintf(row, sizeof(row), ",%.6g,%.6g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.4g", r.ref1, target2, r.amps1, r.amps2, r.heat1, r.heat2,
+                          r.volts, r.amps, r.load);
+            out += row;
+        }
+        out += "\r\n";
     }
     return out;
 }

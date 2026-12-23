@@ -12,13 +12,16 @@
 //      sliders, presets, and balls you can drag and throw with the mouse
 //    * agent mode (key A): a policy trained with PPO (ppo_train.exe, rl/)
 //      drives motors in the bearings to swing the pendulum up and balance it
+//    * the hardware bench (key W): the pendulum driven by real parts, motors,
+//      servos, drivers, computers, sensors and batteries, dragged onto its
+//      joints and wired up on a board (hw/)
 //    * the ball drop (key D): eight balls of different elastic force fall on
 //      perfectly smooth asphalt (ball_drop.hpp)
 //  Only Win32, Direct3D 11, Direct2D and DirectWrite are used. They ship with
 //  Windows, so there is nothing else to install.
 //
 //  The program's parts are in app/: common.hpp and app.hpp declare them, and each app/*.cpp
-//  holds one part (start-up, input, the 3D view, the panel, the charts, the map...).
+//  holds one part (start-up, input, the 3D view, the panel, the charts, the map, the bench...).
 //
 //  Build: run build.bat, or
 //    g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app/*.cpp

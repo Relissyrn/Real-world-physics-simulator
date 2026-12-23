@@ -97,6 +97,7 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         hoverButton_   = -1;
         hoverGizmo_    = -1;
         hoverDrop_     = -1;
+        hoverSpot_     = Spot{};
         return 0;
     case WM_CAPTURECHANGED:
         onCaptureLost();
@@ -119,10 +120,11 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::wstring file(n, L'\0');
         if (n > 0) DragQueryFileW(drop, 0, &file[0], n + 1);
         DragFinish(drop);
-        openDrop(false);  // (a set-up or a policy is for the pendulum)
+        openDrop(false);  // (a set-up or a policy is for the pendulum, or for the bench)
         if (file.size() > 8 && _wcsicmp(file.c_str() + file.size() - 8, L".dpsetup") == 0) {
             openSetupFile(file);
         } else if (!file.empty()) {
+            openBench(false);
             openPolicy(file);
             setAgent(true);
         }
@@ -187,17 +189,28 @@ void App::computeLayout() {
     // to take much from the 3D view.
     // (Larger text: the panel as at 100%, scaled up with the rest, and scrolling if it no longer fits.)
     const float fitH = clientH_ * dpi_ / winDpi_;
-    panelScale_ = std::clamp(std::min(fitH / panelContentH_, 1.1f * fitH / panelFullH_), 0.55f, 1.0f);
+    panelScale_ = benchOpen_ ? std::clamp(fitH / 940.0f, 0.8f, 1.0f)  // (it changes with the part picked: it keeps its scale and scrolls)
+                             : std::clamp(std::min(fitH / panelContentH_, 1.1f * fitH / panelFullH_), 0.55f, 1.0f);
     panelScroll_ = std::clamp(panelScroll_, 0.0f, panelMaxScroll());
     relayout_   = false;
     if (focus_) {  // the 3D view alone, across the whole window
         canvas_     = D2D1::RectF(0.0f, 0.0f, clientW_, clientH_);
         panel_      = D2D1::RectF(clientW_, 0.0f, clientW_, clientH_);
-        energyRect_ = phaseRect_ = D2D1::RectF(0.0f, clientH_, 0.0f, clientH_);
+        energyRect_ = phaseRect_ = shelf_ = board_ = D2D1::RectF(0.0f, clientH_, 0.0f, clientH_);
         return;
     }
     const float panelW = kPanelWidth * panelScale_;
     panel_  = D2D1::RectF(snap(clientW_ - panelW), 0.0f, clientW_, clientH_);
+    if (benchOpen_) {  // the shelf of parts at the left, the board under the view
+        const float shelfW = snap(std::clamp(0.2f * panel_.left, 170.0f, 224.0f));
+        const float boardH = std::clamp(clientH_ * boardShare_, 150.0f, std::max(150.0f, clientH_ - 200.0f));
+        canvas_     = D2D1::RectF(shelfW, 0.0f, panel_.left, snap(clientH_ - boardH));
+        shelf_      = D2D1::RectF(0.0f, 0.0f, shelfW, clientH_);
+        board_      = D2D1::RectF(shelfW, canvas_.bottom, panel_.left, clientH_);
+        energyRect_ = phaseRect_ = D2D1::RectF(0.0f, clientH_, 0.0f, clientH_);
+        if (boardFitted_) fitBoard();
+        return;
+    }
     const float stripH = dropOpen_ ? std::clamp(clientH_ * 0.27f, 178.0f, 270.0f)  // (it has eight lanes, each with a name)
                                    : std::clamp(clientH_ * 0.25f, 150.0f, 250.0f);
     canvas_ = D2D1::RectF(0.0f, 0.0f, panel_.left, snap(clientH_ - stripH));

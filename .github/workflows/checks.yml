@@ -1,7 +1,8 @@
 # Builds everything with warnings as errors and runs every check, with both compilers:
-# the physics, the PPO agent, the simulator program itself (app_tests), and a smoke test
-# that starts the simulator and closes it. GitHub's Windows machines have no GPU: the
-# map-of-chaos check then runs on WARP, Direct3D's software device.
+# the physics, the hardware bench's motors and electronics, the PPO agent, the simulator
+# program itself (app_tests), and a smoke test that starts the simulator and closes it.
+# GitHub's Windows machines have no GPU: the map-of-chaos check then runs on WARP,
+# Direct3D's software device.
 name: Checks
 
 on:

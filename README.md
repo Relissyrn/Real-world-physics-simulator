@@ -10,6 +10,9 @@ trained with **PPO** (proximal policy optimisation), written from scratch in C++
 swings the pendulum up from hanging and balances it upside down, and if you throw it off balance, it catches it
 again.
 
+And it has a **hardware bench**: drag real motors, servos, drivers, Arduinos, Raspberry Pis, encoders and batteries onto
+the pendulum, wire them up, change any of their values while they run, and see whether they can drive it.
+
 It grew out of the prototype `sim1.cpp`, which is left unchanged for reference.
 
 ![The simulator running the prototype's set-up](screenshot.png)
@@ -33,6 +36,9 @@ A set-up file (`.dpsetup`) opens when it is dropped on the window or named on th
 Press **`A`** to hand the pendulum to the trained agent (`policy.ckpt`). To train your own, run **`ppo_train.exe`**
 (see [The PPO agent](#the-ppo-agent)).
 
+Press **`W`** for the hardware bench, where real motors, computers and batteries drive the pendulum (see
+[Hardware bench](#hardware-bench)).
+
 Press **`D`** to watch eight balls of different elastic force fall on perfectly smooth asphalt instead (see
 [Ball drop](#ball-drop)).
 
@@ -40,7 +46,7 @@ Press **`D`** to watch eight balls of different elastic force fall on perfectly 
 
 ```bat
 build.bat            :: builds with g++ (MinGW-w64) if it is on PATH, otherwise with Visual Studio
-build.bat test       :: ...and runs the checks: physics, PPO agent, the simulator itself
+build.bat test       :: ...and runs the checks: physics, hardware, PPO agent, the simulator itself
 build.bat strict     :: treats compiler warnings as errors (combine: build.bat msvc strict test)
 build.bat msvc       :: forces Visual Studio; "gcc" forces g++
 ```
@@ -55,6 +61,7 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_test
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static reality_check.cpp -o reality_check.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static drop_test.cpp -o drop_test.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static hardware_tests.cpp -o hardware_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static learning_check.cpp -o learning_check.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
@@ -65,6 +72,7 @@ cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
 cl /std:c++17 /O2 /EHsc reality_check.cpp /Fe:reality_check.exe
 cl /std:c++17 /O2 /EHsc drop_test.cpp /Fe:drop_test.exe
+cl /std:c++17 /O2 /EHsc hardware_tests.cpp /Fe:hardware_tests.exe
 cl /std:c++17 /O2 /EHsc learning_check.cpp /Fe:learning_check.exe
 cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
 ```
@@ -100,6 +108,7 @@ All the programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic
 | `K` | **Chaos**: 8 copies with ball 2 started 0.001°–0.008° off, to watch them split (see [Chaos side by side](#chaos-side-by-side)) |
 | `M` | **Map of chaos**: how soon an arm goes over the top, from every pair of starting angles; click it to start there (see [Map of chaos](#map-of-chaos)) |
 | `D` | **Ball drop**: eight balls of different elastic force fall on perfectly smooth asphalt; again: back to the pendulum (see [Ball drop](#ball-drop)) |
+| `W` | **Hardware bench**: drive the pendulum with motors, servos, computers and batteries; again: back to the pendulum (see [Hardware bench](#hardware-bench)) |
 | `P` | **Poincaré section** in the configuration chart, instead of the path (or click *Poincaré* on its heading; see [Poincaré section](#poincaré-section)) |
 | `Ctrl`+`S` / `Ctrl`+`O` | **Save** the set-up and the moment shown as a `.dpsetup` file / **open** one (or drop it on the window) |
 | `Ctrl`+`E` | **Export** the run's data as CSV: a row every 10 ms, up to the last 10 minutes |
@@ -283,6 +292,79 @@ The view, the window, the text size, the theme, the pictures and the time scale 
 What the bounces are worked out from, and how close they come to measured ones, is in
 [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt).
 
+### Hardware bench
+
+`W` (or *Hardware bench* on the panel) opens a bench where real parts drive the pendulum: a motor or a servo on each
+joint, the drivers that feed them, a small computer that runs the program, sensors, and a battery or a mains supply. Each
+part is simulated from its data sheet while the pendulum moves. A motor that is too weak, a driver that is too small or a
+computer that is too slow fails here as it would on a table. The pendulum without hardware waits meanwhile, exactly as it
+was left, and `W` or `Esc` goes back to it.
+
+![The hardware bench: two gearmotors, H-bridges, an Arduino Uno and a LiPo battery hold a pose. A heavier motor was just dropped on the elbow, and the review warns that the one on the shoulder will get too hot](screenshot_bench.png)
+
+The shelf at the left has six rigs to start with (`1` – `6`), and 54 parts:
+
+| Shelf | Parts |
+|---|---|
+| Motors | brushed gearmotors (three Pololu 37D, a 25D, a maxon RE 30), a brushless maxon EC 45 flat, NEMA 17 and 23 steppers |
+| Servos | hobby servos (SG90, MG996R, DS3218), bus servos (Feetech STS3215, Dynamixel AX-12A, XL430, XM430 and XM540), walking robots' actuators (CubeMars AK60-6 and AK80-9) |
+| Drivers | H-bridges (TB6612FNG, L298N, VNH5019, BTS7960), servo amplifiers (maxon ESCON 50/5, moteus r4, ODrive S1), stepper drivers (A4988, DRV8825, TMC2209, TB6600) |
+| Computers | Arduino Uno and Nano, Raspberry Pi Pico, ESP32, STM32 Nucleo, Teensy 4.1, Raspberry Pi Zero 2 W and 5, Jetson Orin Nano |
+| Sensors | magnetic, capacitive and optical encoders (AS5600, AS5048A, AMT102-V, E6B2-CWZ6C), a potentiometer, a gyroscope (MPU-6050) |
+| Power | NiMH cells, LiPo batteries, mains supplies from 6 to 48 V, a laboratory supply |
+
+**Putting it together.** Drag a part from the shelf onto a joint of the pendulum, onto the board under the view, or onto
+a part of its kind to take its place. A click on the shelf adds it too. It comes wired up as far as it goes. To wire
+parts yourself, drag from one of the dots on their cards to another: those the wire fits light up, and where it does not
+fit, a note says why. Each card shows how its part is doing: a motor's torque, current and temperature, a battery's
+voltage, how often the computer gets round its loop.
+
+**Changing it.** Click a part, and the panel has its values as sliders: a motor's peak torque, speed and gear ratio, and
+behind *more values* its friction, play, winding or heating. A value can be typed in the usual units (`11 kg cm`,
+`10 rad/s`, `800 mA`, `12 bit`), and `[` and `]` go through the models. Everything can be changed while it runs, and every
+change is one step to undo.
+
+**In the view** the motors sit on their joints at their real sizes, and the cables run as they are wired. Drag a motor to
+the other joint, and the two change places; drag it onto the shelf to take it off. Where the program holds a pose, a ring
+shows where the end of the arms is to go: drag it, and they follow. Pull at a ball while it runs to feel the motors
+push back. The scope at the bottom left shows the angles, torques, currents or winding temperatures of the last 10
+seconds; drag along it to rewind.
+
+**The program** runs on the computer you chose, as often as that manages:
+
+| Mode | What it does |
+|---|---|
+| Off | Nothing: the motors let go |
+| Hold | Each arm goes to its angle and stays there |
+| Balance | Swings the arms up and balances them on end; a motor on the shoulder is enough |
+| Follow | The arms swing to a beat |
+| Manual | Each motor gets the share of its torque you choose |
+
+*Tunes itself* works its gains out from the motors and the arms, *Knows the arms* adds the torque their weight and motion
+need, and *Spares the parts* keeps the windings below the temperature they stand and the torque below what the gears do.
+Switch one off to see what it is good for.
+
+**The review** at the bottom of the panel says what keeps the hardware from doing what the program asks, the worst
+first: a wire that is missing, a supply of the wrong voltage, a servo that does not reach, a motor that is too weak, or
+too hot after eight seconds, an Arduino that cannot get round its loop in time. Most findings have a button that puts
+them right.
+
+| Input | Action |
+|---|---|
+| Drag a part from the shelf | Onto a joint or the board; onto a part of its kind: in its place |
+| Click a part | On the shelf: add it. On the board or in the view: its values on the panel |
+| Drag a card | Move it; onto the shelf: take it off the bench |
+| Drag from a dot | Connect two parts; drag a wire's end away to unplug it |
+| `[` / `]` | The model before or after it in the catalogue |
+| `Delete` / `Ctrl`+`D` | Take the part or the wire picked away / another one like it |
+| Drag the ring; a ball (with `Ctrl`, the one in the ring) | Where the arms are to go; pull at it |
+| Wheel, drag the board, double-click it | Zoom, move and show all of the board; drag its upper edge for more room |
+| `Space` / `R` | Pause or resume / start again, everything cold |
+| Drag along the scope | Rewind, as on the energy chart |
+
+The other keys are the pendulum's. What is simulated, and how close it comes to the data sheets, is in
+[Hardware against its data sheets](#hardware-against-its-data-sheets).
+
 ### Saving and sharing
 
 The links on the *Presets* heading save and open set-ups and take pictures; each has a key too.
@@ -311,6 +393,16 @@ to paste in a message; `Ctrl`+`V` opens a set-up from the clipboard, even with o
 be left out (they keep their current values; angles and speeds are 0), and values beyond a slider's range are kept
 at its end, with a note saying so. The agent is not part of a set-up: opening one shows the free pendulum.
 
+On the hardware bench the file also has the parts (with those of their values that were changed), the wires and the
+program, and opening it opens the bench:
+
+```
+part = 1 pololu-37d-70 500 0
+part = 5 vnh5019 250 0 amps=8
+wire = 5 phase-a 1 phase
+program = hold auto=1 model=1 protect=1 target1=90 target2=150 ...
+```
+
 **Data.** `Ctrl`+`E` (or the *CSV…* link) saves the run as a CSV file, for a spreadsheet, Python or MATLAB: a header
 row, then a row every 10 ms of simulated time, from the start of the run (or the last 10 minutes of it) to the
 moment shown, so a rewind exports the run up to where it was rewound to. The columns, in SI units with a full
@@ -325,7 +417,11 @@ stop for the decimals:
 | `speed1_m_s`, `speed2_m_s` | the balls' speeds |
 | `kinetic_J`, `potential_J`, `mechanical_J` | the energies (potential is 0 with both arms hanging) |
 | `lost_J`, `motor_work_J` | energy lost to friction and air drag, and put in by the motors, since the start |
-| `torque1_Nm`, `torque2_Nm` | the motors' torques (agent mode) |
+| `torque1_Nm`, `torque2_Nm` | the motors' torques (agent mode, hardware bench) |
+
+On the hardware bench there are nine more: `target1_rad` and `target2_rad` (where the program wants the arms),
+`current1_A`, `current2_A`, `winding1_C`, `winding2_C` (the motors' currents and temperatures), `supply_V`, `supply_A`, and
+`computer_load` (the share of its time the control loop takes).
 
 The rows are kept as the run is computed, so they hold what was shown, parameter changes and drags included. To
 read it in Python: `pandas.read_csv("Prototype 2026-12-22 15.48.csv")`. (A spreadsheet set to a decimal comma may
@@ -399,7 +495,9 @@ says what was undone. What counts as a change is what is changed on purpose:
   run goes on from where it is;
 - a preset, an opened or pasted set-up, a start from the map of chaos, a throw of a ball, or a restart (`R`).
   Undoing one of these brings back the run as it was: the set-up, the moment, and for the latest six of them its
-  time, trail, charts and rewind as well (a few MB each; older ones start again from the moment kept).
+  time, trail, charts and rewind as well (a few MB each; older ones start again from the moment kept);
+- on the [hardware bench](#hardware-bench), which has a list of its own: a part added, moved, swapped or taken away, a
+  wire, a value, the program, the ring dragged, or a rig opened.
 
 The view (camera, trail, arrows and the rest), pausing and agent mode are not changes to undo; undoing a preset
 chosen in agent mode brings back the free pendulum.
@@ -413,7 +511,8 @@ When the window closes (or Windows shuts down) the simulator writes a few lines 
 - trail, motion blur, ghosts and arrows, focus mode, the Path / Poincaré choice and the folded panel sections;
 - the theme and the text size;
 - the set-up last used, **from its start**: a preset by its number, or else all of it, as on the clipboard
-  (`Ctrl`+`C`), with the time scale. A run left in agent mode keeps the set-up from before it.
+  (`Ctrl`+`C`), with the time scale. A run left in agent mode keeps the set-up from before it;
+- the hardware bench as it was left, and whether it was open.
 
 A `.dpsetup` file or a policy named on the command line still starts the run instead. The file is plain text: delete it to
 start as new, and a line it cannot read is skipped.
@@ -644,10 +743,74 @@ the basketball [Allen and Allen 2022](https://arxiv.org/abs/2202.03034); the squ
 real asphalt [Tokyo Metropolitan Government](https://www.kensetsu.metro.tokyo.lg.jp/documents/d/kensetsu/2021006) and
 [Higuchi et al. 2010](http://library.jsce.or.jp/jsce/open/00035/2010/65-05/65-05-0038.pdf).
 
+### Hardware against its data sheets
+
+The [hardware bench](#hardware-bench) runs on `hw/`, which takes two steps of 0.125 ms for each 0.25 ms step of the
+pendulum:
+
+* **Motors:** the winding's resistance and inductance, a torque in step with the current, a back-EMF in step with the
+  speed, the rotor's inertia, friction, and what the gears lose. The constants follow from the data sheet's stall torque
+  and current and its no-load speed and current. The winding heats up with the current and its resistance with it; 40 °C
+  above the temperature it stands, it burns out.
+* **Gears:** play, teeth that give a little, and the rotor's inertia times the square of the ratio.
+* **Stepper motors:** a magnetic field that pulls the rotor along in microsteps, weaker the faster it turns, until the
+  load is too much and the rotor slips by four full steps.
+* **Drivers:** resistance and voltage drop, current limits, and a chip that switches off when it gets too hot.
+  **Supplies:** a battery sags and runs down, a mains supply gives no more than its largest current.
+* **Computers:** a round of the control loop takes the time to read the sensors over their bus, do the sums at what they
+  cost that processor and tell the drivers, and its results count only after that. Its PWM has steps. Under Linux a round
+  starts a little late now and then, and when its supply breaks down, the computer starts up again.
+* **Sensors:** steps, noise, a steady error round the turn, and lag. The program knows the joints only by them.
+
+`hardware_tests.exe` checks this in about 5 seconds. These are the latest results:
+
+| Check | Result |
+|---|---|
+| Stalled, the motors give the data sheet's torque at the data sheet's current (16 motors and servos) | within 0.07 % |
+| Turning, they keep to the straight line from stall to no-load speed | half the torque at half the speed; no-load speed within 3.2 % |
+| Energy: what the motors take is work, heat, friction and gear losses | 0.00 % unaccounted for |
+| Friction holds an arm up to its limit and not beyond; no torque within the gears' play | holds at 80 %, falls at 130 % |
+| A stepper motor under 80 % of its torque holds, and under 115 % it loses steps | 1.2° behind its field; four full steps at a time |
+| Hobby servos against their data sheets' time for 60° | 0.12 s (0.10), 0.21 s (0.14) and 0.19 s (0.14): slower, as they have to start and stop |
+| A stalled motor's winding settles where its heat flows off as fast as it comes | 63.6 °C, as the closed form gives |
+| The control loop asked for 1000 rounds a second | 587 on an Arduino Uno, 1000 on a Teensy 4.1 |
+| Two motors swing both arms up and balance them, at 100, 40 and 20 % strength | up after 0.9, 1.4 and 3.1 s |
+| One motor on the shoulder does the same | up after 2.5, 2.5 and 5.4 s |
+| Both, from random starts | 16 of 16 |
+| Any motor or servo, on either joint, becomes a rig that runs when the missing parts are added | 38 of 38 |
+| Faults (18 kinds) are found, and their button clears them | 18 of 18 |
+| The same bench runs the same way each time, also from a copy | to the last bit |
+
+**How sure this is.** The numbers a maker publishes are matched; the motion as a whole has not been compared with a real
+arm. What makers leave out is set to what is typical of a part of that size: the small gearmotors' and servos' rotor
+inertia, inductance and cooling, some of the play, and what a sum costs each computer. Cogging, magnetic saturation, iron
+losses, wear and the ripple of the PWM are left out. Every number can be changed on the bench.
+
+Sources: Pololu's [37D](https://www.pololu.com/category/271/37d-metal-gearmotors) and
+[25D](https://www.pololu.com/category/115/25d-metal-gearmotors) gearmotors; maxon's
+[RE 30](https://www.maxongroup.com/maxon/view/product/310007) with its
+[gears](https://www.maxongroup.com/maxon/view/product/166163),
+[EC 45 flat](https://www.maxongroup.com/maxon/view/product/397172) and
+[ESCON 50/5](https://www.maxongroup.com/maxon/view/product/409510); ROBOTIS's
+[XM430-W350](https://emanual.robotis.com/docs/en/dxl/x/xm430-w350/),
+[XM540-W270](https://emanual.robotis.com/docs/en/dxl/x/xm540-w270/),
+[XL430-W250](https://emanual.robotis.com/docs/en/dxl/x/xl430-w250/) and
+[AX-12A](https://emanual.robotis.com/docs/en/dxl/ax/ax-12a/); Waveshare's
+[ST3215](https://www.waveshare.com/st3215-servo.htm); CubeMars's
+[AK60-6](https://www.cubemars.com/goods-1142-AK60-6+V11.html) and
+[AK80-9](https://www.cubemars.com/goods-982-AK80-9.html); TowerPro's
+[MG996R](https://people.ece.cornell.edu/land/courses/ece4760/FinalProjects/f2017/kmv48_rp625/kmv48_rp625/kmv48_rp625/MG996RTowerPro.pdf);
+the [L298N](https://www.ece.nus.edu.sg/ee3032/html/Common/L298datasheet.pdf),
+[TB6612FNG](https://toshiba.semicon-storage.com/info/docget.jsp?did=10660),
+[TB6600](https://www.makerguides.com/wp-content/uploads/2019/10/TB6600HG-Datasheet.pdf) and
+[moteus](https://mjbots.github.io/moteus/reference/hardware) drivers; the
+[AS5600](https://look.ams-osram.com/m/3ac60b27c91075b5/original/AS5600_FS000133_2-00.pdf) encoder.
+
 ### Checks of the simulator itself
 
-`app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its window, so it
-runs from a console, in about 5 seconds, and exits with 0 only if every check passes:
+`app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its
+window, so it runs from a console, in about 15 seconds, and exits with 0 only if every check passes. Named parts run on
+their own: `app_tests.exe bench rewind`.
 
 | Feature | What is checked |
 |---|---|
@@ -659,12 +822,14 @@ runs from a console, in about 5 seconds, and exits with 0 only if every check pa
 | Settings | kept and read back, also with LF line ends; a changed set-up comes back from its start; damaged lines are skipped |
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
+| Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
 `smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
-the ball drop and back, closes it as a user would and checks that it ends cleanly (putting back any settings file it had).
+the ball drop, the hardware bench and back, closes it as a user would and checks that it ends cleanly (putting back any
+settings file it had).
 
-`build.bat strict test` builds everything with warnings as errors and runs the three sets of checks. On GitHub,
+`build.bat strict test` builds everything with warnings as errors and runs the four sets of checks. On GitHub,
 the *Checks* workflow (`.github/workflows/checks.yml`) does this with both Visual Studio and g++ on every push and
 pull request, then runs the smoke test.
 
@@ -1137,13 +1302,15 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
 | `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
 | `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
-| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
 | `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
 | `reference/` | The recorded motion of a real double pendulum that `reality_check.cpp` uses, by K. Kaheman et al., with its MIT licence |
 | `ball_drop.hpp` | Balls of different elastic force falling on smooth asphalt: the bounce, the balls and where their numbers come from; portable and header-only too |
 | `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
+| `hw/*.hpp` | The hardware bench's parts and what they do, header-only C++17 with the standard library only: `parts` (the catalogue), `bench` (parts, wires and the program, also as text), `rig` (the bench in numbers), `simulate` (motors, drivers, supplies, the computer's timing), `control` (the program), `review` (what is wrong, and how to fix it) |
+| `hardware_tests.cpp` | The checks of the simulated hardware (see [Hardware against its data sheets](#hardware-against-its-data-sheets)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
@@ -1155,12 +1322,12 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
 | `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), the agent for half-strength motors (`half_motors.ckpt`), the one that copes with heavier balls and delays (`robust.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
-| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `hardware_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
 | `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
 
-The physics engine and the PPO code have no Windows dependencies, so they can be reused in a console program or with
-any other graphics library.
+The physics engine, the simulated hardware and the PPO code have no Windows dependencies, so they can be reused in a
+console program or with any other graphics library.
 
 ### The 3D view
 
@@ -1192,7 +1359,8 @@ everything else keeps working.
 
 ## Assumptions and limits
 
-* Rigid arms and bearings: no flexing, no play.
+* Rigid arms and bearings: no flexing, no play. (On the hardware bench the motors' gears have both; what is left out
+  there is under [Hardware against its data sheets](#hardware-against-its-data-sheets).)
 * Bearing friction is viscous (proportional to speed), with one coefficient for both bearings. Real ball bearings
   also have a small constant friction torque, which would eventually stop the swing completely.
 * The drag coefficients are constant, and those of a steady stream at Reynolds numbers of about 10³–2·10⁵, i.e.
@@ -1225,7 +1393,8 @@ simulator uses about 46 % of one core: 7.7 ms per frame, down from 11.1 ms. Agen
 60 %), and focus mode about 23 % (from about 33 %). The graphics card is about 21 % busy (27 % in focus mode),
 mostly drawing the 3D view. When the simulation is paused and nothing on screen is changing, the program waits for
 input and uses no CPU. In agent mode, the policy's network runs 50 times per simulated second; each run takes a few
-microseconds.
+microseconds. The hardware bench costs about as much as the pendulum's view: its simulation, 4000 steps for each second,
+takes about 0.5 ms of a frame.
 
 A profiling build shows where a frame's time goes:
 

@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _MSC_VER
@@ -806,6 +807,8 @@ public:
     // Starts a frame of cam.width x cam.height pixels and draws the background.
     bool begin(const Camera& cam, const FrameInputs& in);
     void mesh(Mesh m, const Placement& at, const Material& mat);
+    // Many objects of one shape at once (kMaxInstances to a draw call), without rims.
+    void meshes(Mesh m, const std::vector<std::pair<Placement, Material>>& objects);
     // The dark rim around an object (or the orange one of a selected object), widthPx wide.
     void outline(Mesh m, const Placement& at, Rgba color, float widthPx);
     // A see-through copy of an object (ghosts, motion blur), queued until flushGhosts, which draws
@@ -1206,6 +1209,17 @@ inline void Renderer::mesh(Mesh m, const Placement& at, const Material& mat) {
     const detail::ObjectConstants o = objectConstants(at, mat, 1.0f);
     upload(objectCB_, &o, sizeof(o));
     drawMesh(m, psMesh_, rsSolid_);
+}
+
+inline void Renderer::meshes(Mesh m, const std::vector<std::pair<Placement, Material>>& objects) {
+    std::vector<detail::ObjectConstants> list;
+    list.reserve(objects.size());
+    for (const std::pair<Placement, Material>& o : objects) list.push_back(objectConstants(o.first, o.second, 1.0f));
+    for (size_t at = 0; at < list.size(); at += detail::kMaxInstances) {
+        const size_t n = std::min(list.size() - at, static_cast<size_t>(detail::kMaxInstances));
+        upload(objectCB_, &list[at], n * sizeof(detail::ObjectConstants));
+        drawMesh(m, psMesh_, rsSolid_, nullptr, static_cast<UINT>(n));
+    }
 }
 
 inline void Renderer::ghost(Mesh m, const Placement& at, const Material& mat, float opacity) {
