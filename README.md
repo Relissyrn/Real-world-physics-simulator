@@ -682,7 +682,8 @@ shoulder, arm 2's for the elbow), and listed in the panel. The motors' work ente
 * Agent mode runs on the pendulum the policy was trained on (by default the prototype's), and it takes over the
   motion as it is. `R` then starts a swing-up from hanging at rest; after a throw, it replays the throw.
 * The sliders still work, so you can see how the policy copes with a pendulum it was not trained on: heavier
-  balls, friction, air, other gravity. Loading a preset switches the agent off.
+  balls, friction, air, other gravity. An agent trained for heavier balls comes along too (see
+  [Robust to heavier balls and delays](#robust-to-heavier-balls-and-delays)). Loading a preset switches the agent off.
 * The policy is read from `policy.ckpt` next to `DoublePendulum.exe`. You can also name a file on the command line
   (`DoublePendulum.exe runs\seed2.ckpt`) or drop a `.ckpt` file on the window. The file is watched: while
   `ppo_train` runs, the window switches to every better policy as soon as it is saved, so you can watch the agent
@@ -698,7 +699,7 @@ shoulder, arm 2's for the elbow), and listed in the panel. The motors' work ente
 | Observation | cos θ₁, sin θ₁, cos θ₂, sin θ₂, ω₁, ω₂, normalised with their running mean and variance |
 | Action | One number per motor, clipped to [−1, 1] and scaled by the motor's limit. It is held for 20 ms (50 Hz control), as a digital controller would |
 | Physics | The simulator's own engine: RK4 with 2 ms steps, 10 per action |
-| Episode | 10 s. Half start hanging (within ±0.05 rad and rad/s), half in a random state (any angles, speeds up to 2 rad/s). `--upright-start` can start a share near upright instead, as a curriculum (off by default) |
+| Episode | 10 s. Half start hanging (within ±0.05 rad and rad/s), half in a random state (any angles, speeds up to 2 rad/s). `--upright-start` can start a share near upright instead, as a curriculum (off by default). `--ball-min`, `--ball-max`, `--delay-min` and `--delay-max` give every episode balls and a delay of its own (off by default; see [Robust to heavier balls and delays](#robust-to-heavier-balls-and-delays)) |
 | Reward per second | h + u − 0.02·u·(ω₁² + ω₂²) − 0.01·\|a\|². Here h is the tip height (0 hanging … 1 upright), u = exp(−(e₁² + e₂²) / (2·0.3²)) with e₁, e₂ the arms' angles from upright, and a is the action |
 | Termination | An arm turning faster than 20 rad/s (a safety cut-out). The time limit is a *truncation*: the motion would have gone on, so the learner bootstraps from the value of the last state |
 | Success | Both arms within 10° of upright for 2 s without a break. The time to success is when that stretch began |
@@ -712,6 +713,7 @@ ppo_train --actuation elbow --lqr-handover 1 --gamma 0.995 --out runs\my_acrobot
 ppo_train eval policy.ckpt         :: 100 episodes on seeds never seen in training
 ppo_train eval policy.ckpt --random-start 1 --start-speed 6    :: ...from random states, up to 6 rad/s
 ppo_train eval policy.ckpt --upright-start 1 --upright-noise 0.1   :: ...the balance alone, from near upright
+ppo_train eval policy.ckpt --balls 1.2 --delay 0.04    :: ...with balls 20 % heavier, acting 40 ms late
 ppo_train export policy.ckpt       :: policy.onnx and policy.json, for other programs
 ppo_train options                  :: every option, with its default
 ```
@@ -733,7 +735,7 @@ With the defaults it runs at about 11 500 steps per second on the 8 threads of a
 the 5 M steps take about 7 minutes. On battery power the same laptop ran three to four times slower. The agent can
 swing up after a few hundred thousand steps; the rest of the run makes it faster and steadier.
 
-`ppo_train options` lists all 56 options. The pendulum and the task can be changed as well. For example,
+`ppo_train options` lists all 60 options. The pendulum and the task can be changed as well. For example,
 `--length1 0.5 --ball2 0.2 --friction 0.001 --air-density 1.225` trains for another pendulum, `--torque1 8`
 weakens the shoulder motor, and `--actuation elbow` leaves only the elbow motor (the "acrobot": PPO alone learns its
 swing-up but not its balance; with `--lqr-handover 1` an LQR controller takes over near the top, see
@@ -822,10 +824,13 @@ What it did not learn:
 * **To swing.** It lifts the pendulum folded: the tip never sinks on the way up, and holding the poses it passes through
   takes at most 9.9 N·m at the shoulder and 9.8 N·m at the elbow. With balls 50 % heavier the motors at their limits
   cannot lift it, and it never gets up, though it still balances them. An agent that has to swing learns that too: see
-  [Swinging up with half-strength motors](#swinging-up-with-half-strength-motors).
+  [Swinging up with half-strength motors](#swinging-up-with-half-strength-motors) and
+  [Robust to heavier balls and delays](#robust-to-heavier-balls-and-delays).
 * **Anything out of a controller's reach.** An LQR controller that is given the physics does the whole two-motor task as
   well, a little slower (1.25 s from hanging instead of 0.96 s). The agent had to find out by trying.
-* **To cope with delays.** Acting 40 ms late does no harm. At 60 ms it stays up, but sways by about 9° and fails the test.
+* **To cope with delays.** Acting 40 ms late it still stands, but sways by 6°. At 60 ms it stays up, but sways by 16° and
+  fails the test. An agent trained with delays copes with them: see
+  [Robust to heavier balls and delays](#robust-to-heavier-balls-and-delays).
 
 The options of `ppo_train` change the repeated training only: `learning_check --w-height 0 --w-upright 0 --w-speed 0
 --w-control 0` is the training without a reward. `--csv FILE` saves the table of the training, `--train-steps 0` skips it.
@@ -867,6 +872,55 @@ three controllers stand with the same half-strength motors, from 1000 new starts
 * **What it did not learn:** from 3.4 % of the random states it never stands, not even in a minute. It keeps circling
   slowly over the top instead. (Another 5 % only need more than the 10 s.) It also has little strength to spare: with balls
   20 % heavier it gets up in 66 % of the swing-ups, and with motors another 20 % weaker in 47 %.
+
+### Robust to heavier balls and delays
+
+The default agent only copes with roughly the pendulum it was trained on. It never gets balls 50 % heavier up, and if it
+acts 60 ms after reading the pendulum, it sways too much to pass the test. `ppo_train` can give every episode balls and a
+delay of its own, without telling the agent which, so that one network has to learn to cope with all of them:
+
+```bat
+ppo_train --ball-min 0.8 --ball-max 1.8 --delay-max 0.08 --eval-episodes 100 --seed 6 --out runs\my_robust.ckpt
+ppo_train eval runs\robust.ckpt --balls 1.5 --delay 0.06   :: test it with balls 50 % heavier, acting 60 ms late
+learning_check runs\robust.ckpt                            :: does it really learn, does it cheat?
+DoublePendulum.exe runs\robust.ckpt                        :: watch it, and make the balls heavier with the sliders
+```
+
+`runs/robust.ckpt` is what the first command produced in the g++ build (another compiler rounds differently, which is like
+another seed). Each ball weighed 0.8 to 1.8 times as much as usual, drawn evenly and independently of the other, and the
+delay was 0, 20, 40, 60 or 80 ms. This is how often the two agents stand in 1000 new starts of each kind, and after how
+long on average:
+
+| | Default agent, from hanging | Robust agent, from hanging | Default agent, random state | Robust agent, random state |
+|---|---|---|---|---|
+| Usual balls, no delay | 100 %, 0.96 s | 100 %, 1.23 s | 100 % | 100 % |
+| Balls 50 % heavier | 0 % | 100 %, 2.41 s | 40.8 % | 95.2 % |
+| Acting 60 ms late | 0 % | 100 %, 1.28 s | 0 % | 99.9 % |
+| Both | 0 % | 100 %, 2.38 s | 25.0 % | 82.1 % |
+| Balls 80 % heavier, acting 80 ms late | 0 % | 100 %, 2.46 s | 0 % | 53.5 % |
+
+* **It lifts or swings, whichever it takes.** It lifts the usual balls straight up, folded, as the default agent does.
+  Balls 50 % heavier cannot be lifted slowly with these motors, so the same network swings them: it raises the tip about
+  half way, lets the pendulum fall back through the bottom, and takes that speed up the other side.
+* **It corrects more gently.** At the top the default agent answers a tilt of arm 1 with 299 N·m per radian at the
+  shoulder, this one with 96. A strong correction that comes late overshoots: the default agent's feedback, linearised, is
+  steady only up to about 10 ms of delay, this one's up to about 70 ms, and up to 100 ms with balls 50 % heavier. A
+  little beyond that an agent sways without falling: this one by 6° at 80 ms, which still passes the test.
+* **What it costs.** With the usual balls and no delay it takes 1.23 s instead of 0.96 s to stand, and it leans 0.9° at
+  rest instead of 0.4°. A kick of 2 rad/s makes it fall in 50 % of the directions instead of 40 %, but it always gets up
+  again. From random states with speeds up to 10 rad/s it stands in 98.6 %, instead of 99.5 %.
+* **It takes longer to learn, and the seed matters.** All 100 test swing-ups of its training succeeded for the first time
+  after 2.29 M steps. With balls and delays drawn as in training, it stands in 999 of 1000 new swing-ups. It is the best
+  of seven runs: the other six, stopped after 4.1 M steps because they had levelled off, stand in 85 % to 96 % of them,
+  and with balls 80 % heavier and 80 ms of delay only in 16 % to 79 %.
+* **Its limits.** With balls 20 % *lighter* and 80 ms of delay it never passes, although both were in its training: it
+  stays up, but sways by 11°. Acting 100 ms late, it gets up only if the balls are 80 % to 100 % heavier. Balls twice as
+  heavy, which it never saw in training, are no problem from hanging (1000 of 1000). From random states heavy balls remain
+  hard: with balls 80 % heavier and 80 ms of delay, 27 of 100 runs did not stand even within a minute. They circled over
+  the top instead.
+
+All nine checks for cheating are clean, with the usual balls and with balls 50 % heavier. The simulator itself acts
+without delay; `ppo_train eval` and `learning_check` test delays.
 
 ### The acrobot (elbow motor only)
 
@@ -916,9 +970,10 @@ first needs it, which takes about a second:
   horizontal, the LQR is simulated from the current state for up to 3 s, with the same physics. If the simulation
   catches the pendulum (V falls below c/1000 before an arm falls past horizontal), the LQR takes over. It keeps the
   motors as long as V stays at or below the highest value the simulation predicted; in training the pendulum
-  follows the prediction exactly. If V goes higher (in the simulator, when you push the pendulum), it looks ahead
-  again, and hands the pendulum back to the network if it can no longer catch it. For the acrobot at rest this
-  reaches 2.2° to 52.4° from upright, and it also catches many moving states outside the region.
+  follows the prediction exactly (unless its balls or delay vary, which the LQR is not told). If V goes higher (in the
+  simulator, when you push the pendulum), it looks ahead again, and hands the pendulum back to the network if it can no
+  longer catch it. For the acrobot at rest this reaches 2.2° to 52.4° from upright, and it also catches many moving
+  states outside the region.
 * **Region** (`--lqr-lookahead 0`). The LQR takes over inside the region V ≤ c and keeps the motors until V passes
   50c (on the way to a catch V can rise to about 40c).
 
@@ -1052,6 +1107,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | Minibatches | every sample exactly once, with all its fields |
 | Environment with the motors off vs the simulator's own steps (rods, friction, drag) | identical to the last bit; holding torques keep the arms still (drift 0) |
 | Episodes | the time limit truncates (after 50 steps of a 1 s episode); 25 rad/s trips the cut-out; rewards and success timing as specified; start states come out in the asked shares (hanging / random / near upright) |
+| Episodes with balls and a delay of their own, 4000 of them | weights spread evenly over their range (0.8 to 1.8 times, mean 1.31 and 1.30), independently for the two balls (correlation 0.02), each of four delays in a quarter; the physics is identical to the simulator's own steps to the last bit; the policy sees exactly the state of that many steps ago; the start states are the same as without; settings that make no sense are refused |
 | Rollouts | only time-limit ends get γ·V(final observation) added; cut-outs get nothing; done flags mark each episode's first step |
 | Checkpoints and options | read back bit-identical; a flipped bit or a cut-short file is refused; bad options are rejected |
 | PPO on a contextual bandit with a known best action | mean squared miss 0.893 before, 0.0022 after 60 updates |
@@ -1097,7 +1153,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `check_export.py` | Checks exported files with NumPy, onnxruntime and PyTorch; an example of using them from Python |
 | `policy.ckpt` | The trained agent that agent mode runs (`policy_log.csv`: its training log) |
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
-| `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), the agent for half-strength motors (`half_motors.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
+| `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), the agent for half-strength motors (`half_motors.ckpt`), the one that copes with heavier balls and delays (`robust.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
 | `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |

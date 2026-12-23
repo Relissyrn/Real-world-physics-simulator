@@ -478,7 +478,8 @@ void itsOwnLog(const Checkpoint& ck, const std::string& path, Findings& found) {
     std::fclose(file);
     if (tests == 0) return;
     const double standing = standingReturn(ck.cfg.env);
-    std::printf("\n    Its own log, %s: %d tests from %d hanging starts each\n", name.c_str(), tests, ck.cfg.eval_episodes);
+    std::printf("\n    Its own log, %s: %d tests from %d hanging starts each%s\n", name.c_str(), tests, ck.cfg.eval_episodes,
+                ck.cfg.env.varies() ? ", with balls and delays as in its training" : "");
     if (first < 0) std::printf("      In no test did all of them stand.\n");
     else if (worse == 0) std::printf("      All of them stood first after %lld steps, and in every test since.\n", first);
     else std::printf("      All of them stood first after %lld steps, but not in %d of the tests since.\n", first, worse);
@@ -779,16 +780,19 @@ void wayUp(const Checkpoint& ck, ThreadPool& pool, Findings& found) {
     };
     auto        same    = [](EnvConfig&) {};
     const Case  cases[] = {
-        {"as trained", same, 0.0, 0},
+        {e.varies() ? "usual balls, no delay" : "as trained", same, 0.0, 0},
         {"balls 20 % heavier", [](EnvConfig& c) { c.ball1 *= 1.2, c.ball2 *= 1.2; }, 0.0, 0},
         {"balls 50 % heavier", [](EnvConfig& c) { c.ball1 *= 1.5, c.ball2 *= 1.5; }, 0.0, 0},
+        {"balls 80 % heavier", [](EnvConfig& c) { c.ball1 *= 1.8, c.ball2 *= 1.8; }, 0.0, 0},
         {"motors 20 % weaker", [](EnvConfig& c) { c.torque1 *= 0.8, c.torque2 *= 0.8; }, 0.0, 0},
         {"friction 0.1 N m s/rad, and air", [](EnvConfig& c) { c.friction = 0.1, c.air_density = dp::kSeaLevelAirDensity; }, 0.0, 0},
         {"readings 1 deg, 0.1 rad/s wrong", same, 1.0, 0},
         {"acting 40 ms late", same, 0.0, 2},
-        {"acting 60 ms late", same, 0.0, 3}};
+        {"acting 60 ms late", same, 0.0, 3},
+        {"acting 80 ms late", same, 0.0, 4},
+        {"balls 50 % heavier, 60 ms late", [](EnvConfig& c) { c.ball1 *= 1.5, c.ball2 *= 1.5; }, 0.0, 3}};
     std::printf("                                               from hanging       from near the top\n"
-                "    Conditions it was not trained for        stands  stays up      stands  stays up\n");
+                "    %-37s    stands  stays up      stands  stays up\n", e.varies() ? "Other conditions" : "Conditions it was not trained for");
     for (const Case& c : cases) {
         EnvConfig changed = e;
         c.change(changed);
@@ -842,7 +846,8 @@ void summary(const Checkpoint& ck, const std::vector<std::string>& changes, long
                     "                    (standing all along: %.0f).\n",
                     f.unearnedInLog ? "Its own training" : "The repeated training", f.unearnedReturn, f.unearned, f.ofReturn);
     if (f.lifts)
-        std::printf("                    The motors are strong enough to lift the pendulum straight up, so it never learned to swing.\n");
+        std::printf("                    The motors are strong enough to lift the pendulum straight up, %s\n",
+                    ck.cfg.env.varies() ? "and with the usual balls it does." : "so it never learned to swing.");
     if (f.swings) std::printf("                    It learned to swing: the motors are too weak to lift the pendulum slowly.\n");
     if (f.lqr >= 0.95) std::printf("                    A linear controller (LQR) that is given the physics also does the whole task.\n");
     else if (f.lqr >= 0.0 && learned)
@@ -894,6 +899,10 @@ int main(int argc, char** argv) {
                 ck.cfg.env.actuation == Actuation::Both ? "motors in the pivot and the joint"
                 : ck.cfg.env.actuation == Actuation::Elbow ? "a motor in the joint only (an acrobot)" : "a motor in the pivot only",
                 ck.info.global_step);
+    if (ck.cfg.env.varies())
+        std::printf("Every episode of its training had its own pendulum: %s.\n"
+                    "The tests below use the usual balls and no delay, unless they say otherwise.\n",
+                    variation_text(ck.cfg.env).c_str());
     ThreadPool pool(ThreadPool::hardware_threads());
     Findings   found;
     againstNothing(ck, pool, found);

@@ -72,12 +72,15 @@ void usage() {
         "\n"
         "  ppo_train eval [checkpoint] [--episodes N] [--first-seed S] [--stochastic]\n"
         "                 [--random-start P] [--start-speed W] [--upright-start P] [--upright-noise D]\n"
+        "                 [--balls F] [--delay S]\n"
         "                 [--lqr-handover 0|1] [--lqr-lookahead S] [--episode-seconds T] [--verbose]\n"
         "      Evaluate a policy (default policy.ckpt) on seeds it was not selected on. Episodes start\n"
         "      hanging nearly at rest; --random-start P starts that share of them in a random state\n"
         "      instead (any angles, speeds up to --start-speed rad/s, default as in training), and\n"
         "      --upright-start P that share near upright, off by up to --upright-noise rad and rad/s\n"
-        "      (to test the balance on its own). --lqr-handover 1 lets an LQR controller balance near\n"
+        "      (to test the balance on its own). --balls 1.5 makes both balls 1.5 times as heavy, and\n"
+        "      --delay 0.06 lets the policy act 60 ms after it has read the pendulum; without them, balls\n"
+        "      and delay are as in training. --lqr-handover 1 lets an LQR controller balance near\n"
         "      the top, also for a policy trained without it; 0 turns it off. It takes over where a\n"
         "      simulation of it, --lqr-lookahead S seconds long (default as in training), catches the\n"
         "      pendulum; 0 limits it to the region measured when it is designed.\n"
@@ -151,6 +154,8 @@ int evalCommand(const std::vector<std::string>& args) {
     uint64_t    first = 1000000;  // far from the seeds that chose the policy during training
     bool        stochastic = false, verbose = false, lqrSet = false, lqr = false;
     double      randomStart = 0.0, uprightStart = 0.0, uprightNoise = -1.0, seconds = 0.0, startSpeed = -1.0, lookahead = -1.0;
+    double      balls = 1.0, delay = 0.0;
+    bool        ballsSet = false, delaySet = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a    = args[i];
         auto               next = [&](auto& value) {
@@ -172,6 +177,14 @@ int evalCommand(const std::vector<std::string>& args) {
         else if (a == "--lqr-lookahead") next(lookahead);
         else if (a == "--start-speed") next(startSpeed);
         else if (a == "--episode-seconds") next(seconds);
+        else if (a == "--balls") {
+            next(balls);
+            ballsSet = true;
+        }
+        else if (a == "--delay") {
+            next(delay);
+            delaySet = true;
+        }
         else if (a == "--stochastic") stochastic = true;
         else if (a == "--verbose") verbose = true;
         else if (a.compare(0, 2, "--") != 0) path = a;
@@ -192,29 +205,38 @@ int evalCommand(const std::vector<std::string>& args) {
         std::fprintf(stderr, "ppo_train eval: %s\n", error.c_str());
         return 1;
     }
-    const rl::TrainingInfo& info = ck.info;
-    std::printf("%s: trained for %lld steps (%d updates, %.1f min)", path.c_str(), info.global_step, info.update,
-                info.wall_seconds / 60.0);
-    if (info.eval_success_rate >= 0.0) std::printf(", chosen at %.0f%% success", 100.0 * info.eval_success_rate);
-    std::printf("\n");
-
     rl::EnvConfig e = ck.cfg.env;
     e.random_start  = randomStart;
     e.upright_start = uprightStart;
     if (uprightNoise >= 0.0) e.upright_noise = uprightNoise;
     if (lqrSet) e.lqr_handover = lqr;
     if (lookahead >= 0.0) e.lqr_lookahead = lookahead;
-    if (e.lqr_handover) std::printf("LQR handover: %s.\n", rl::Balancer::for_task(e)->describe().c_str());
     if (startSpeed >= 0.0) e.start_speed = startSpeed;
     if (seconds > 0.0) e.episode_seconds = seconds;
+    if (ballsSet) e.ball_min = e.ball_max = balls;
+    if (delaySet) e.delay_min = e.delay_max = delay;
+    rl::Config changed = ck.cfg;
+    changed.env        = e;
+    if (!rl::validate(changed, error)) {
+        std::fprintf(stderr, "ppo_train eval: %s\n", error.c_str());
+        return 2;
+    }
+
+    const rl::TrainingInfo& info = ck.info;
+    std::printf("%s: trained for %lld steps (%d updates, %.1f min)", path.c_str(), info.global_step, info.update,
+                info.wall_seconds / 60.0);
+    if (info.eval_success_rate >= 0.0) std::printf(", chosen at %.0f%% success", 100.0 * info.eval_success_rate);
+    std::printf("\n");
+    if (e.lqr_handover) std::printf("LQR handover: %s.\n", rl::Balancer::for_task(e)->describe().c_str());
     const rl::EnvFactory  makeEnv = [e](uint64_t s) { return rl::PendulumEnv(e, s); };
     std::vector<uint64_t> seeds;
     for (int i = 0; i < episodes; ++i) seeds.push_back(first + static_cast<uint64_t>(i));
     rl::ThreadPool       pool(rl::ThreadPool::hardware_threads());
     const rl::EvalResult r = rl::evaluate(ck.agent, ck.obs_norm, makeEnv, seeds, !stochastic, &pool);
 
-    std::printf("%d episodes of %.3g s from %s, %s actions:\n", episodes, e.episode_seconds, startDescription(e).c_str(),
-                stochastic ? "sampled" : "deterministic");
+    const std::string varied = rl::variation_text(e);
+    std::printf("%d episodes of %.3g s from %s, %s%s%s actions:\n", episodes, e.episode_seconds, startDescription(e).c_str(),
+                varied.c_str(), varied.empty() ? "" : ", ", stochastic ? "sampled" : "deterministic");
     if (verbose || episodes <= 20) {
         std::printf("      seed  result      swing-up  upright  return\n");
         for (const rl::EpisodeResult& ep : r.episodes) {
