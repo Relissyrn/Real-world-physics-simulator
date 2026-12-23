@@ -108,7 +108,8 @@ inline TrainSummary train(const Config& cfg, const std::atomic<bool>* stop = nul
     const long long batch       = static_cast<long long>(cfg.n_steps) * cfg.n_envs;
     const int       num_updates = static_cast<int>(std::max(1LL, cfg.total_steps / batch));
 
-    // Evaluation: the real task, starting from hanging nearly at rest.
+    // Evaluation: the real task, starting from hanging nearly at rest (with the episode's own balls and delay, if
+    // they vary: the same ones in every evaluation, since they come from the seeds).
     EnvConfig eval_cfg     = ec;
     eval_cfg.random_start  = 0.0;
     eval_cfg.upright_start = 0.0;
@@ -134,6 +135,7 @@ inline TrainSummary train(const Config& cfg, const std::atomic<bool>* stop = nul
         std::snprintf(upright, sizeof upright, ", %.0f%% near upright", 100.0 * ec.upright_start);
     RL_SAY("  task     motors: %s, %.0f Hz control, %.3g s episodes, %.0f%% random starts%s\n", motors,
         1.0 / ec.control_dt, ec.episode_seconds, 100.0 * ec.random_start, upright);
+    if (ec.varies()) RL_SAY("  varied   every episode has its own: %s\n", variation_text(ec).c_str());
     if (ec.lqr_handover) RL_SAY("  lqr      %s\n", Balancer::for_task(ec)->describe().c_str());
     std::string widths;
     for (int w : cfg.hidden) widths += std::to_string(w) + " -> ";

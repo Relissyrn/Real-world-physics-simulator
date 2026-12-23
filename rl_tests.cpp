@@ -536,6 +536,80 @@ void testEnvEpisodes() {
                    100.0 * share[1], 100.0 * share[2]));
 }
 
+// Balls and a delay of its own for every episode (ball-min/max, delay-min/max).
+void testEnvVaries() {
+    EnvConfig plain, cfg;
+    cfg.ball_min  = 0.8;
+    cfg.ball_max  = 1.8;
+    cfg.delay_min = 0.02;
+    cfg.delay_max = 0.08;
+    double obs[kObsDim], want[kObsDim];
+    // 1. Each ball and the delay are drawn evenly from their ranges, independently, and the starts stay the same.
+    PendulumEnv env(cfg, 5), usual(plain, 5);
+    const int   resets = 4000;
+    int         late[6] = {0, 0, 0, 0, 0, 0};
+    double      sum[2] = {0.0, 0.0}, both = 0.0;
+    bool        inside = true, sameStarts = true, usualStays = true;
+    for (int i = 0; i < resets; ++i) {
+        env.seed(100 + static_cast<uint64_t>(i));
+        usual.seed(100 + static_cast<uint64_t>(i));
+        env.reset(obs);
+        usual.reset(want);
+        sameStarts = sameStarts && std::equal(obs, obs + kObsDim, want);
+        usualStays = usualStays && usual.delay_steps() == 0 && usual.model().params().arm[0].bobMass == 1.0 &&
+                     usual.model().params().arm[1].bobMass == 1.0;
+        const double b1 = env.model().params().arm[0].bobMass, b2 = env.model().params().arm[1].bobMass;
+        inside = inside && std::min(b1, b2) >= 0.8 && std::max(b1, b2) <= 1.8;
+        sum[0] += b1 / resets;
+        sum[1] += b2 / resets;
+        both += (b1 - 1.3) * (b2 - 1.3) / resets;
+        ++late[std::clamp(env.delay_steps(), 0, 5)];
+    }
+    bool even = late[0] == 0 && late[5] == 0;
+    for (int d = 1; d <= 4; ++d) even = even && std::fabs(late[d] / double(resets) - 0.25) < 0.03;
+    const double correlation = both / (1.0 / 12.0);
+    const bool   drawn       = inside && even && std::fabs(sum[0] - 1.3) < 0.02 && std::fabs(sum[1] - 1.3) < 0.02 && std::fabs(correlation) < 0.05;
+    // 2. The episode is the simulator's physics with these balls, and the controller sees the state of `delay` steps ago.
+    const double           action[2] = {0.3, -0.2};
+    bool                   physics = true, delayed = true;
+    double                 off     = 0.0;  // the observation against observe() of that state: compilers may round a sine's last digit differently
+    std::vector<dp::State> path;
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        env.seed(seed);
+        env.reset(obs);
+        EnvConfig own = cfg;
+        own.ball1     = env.model().params().arm[0].bobMass;
+        own.ball2     = env.model().params().arm[1].bobMass;
+        dp::Model model(own.params());
+        model.setDrive(drive_for(own, action));
+        path.assign(1, env.state());
+        for (int k = 1; k <= 30; ++k) {
+            env.step(action, obs);
+            dp::State next = path.back();
+            for (int j = 0; j < 10; ++j) dp::step(model, next, cfg.control_dt / 10, dp::Integrator::RK4);
+            path.push_back(next);
+            physics = physics && next.th1 == env.state().th1 && next.w2 == env.state().w2;
+            const dp::State &then = path[static_cast<size_t>(std::max(0, k - env.delay_steps()))], &read = env.reading();
+            delayed = delayed && read.th1 == then.th1 && read.th2 == then.th2 && read.w1 == then.w1 && read.w2 == then.w2;
+            observe(then, want);
+            for (int j = 0; j < kObsDim; ++j) off = std::max(off, std::fabs(obs[j] - want[j]));
+        }
+    }
+    // 3. Settings that make no sense are refused.
+    auto refused = [](std::initializer_list<std::string> args) {
+        Config      c;
+        std::string error;
+        return !parse_args(c, args, error);
+    };
+    const bool strict = refused({"--ball-min", "1.5"}) && refused({"--ball-min", "0"}) && refused({"--delay-min", "0.04"}) &&
+                        refused({"--delay-max", "-0.02"}) && refused({"--delay-max", "0.03"}) && !refused({"--ball-max", "1.5", "--delay-max", "0.06"});
+    result(drawn && sameStarts && usualStays && physics && delayed && off < 1e-15 && strict, "Every episode can have its own balls and its own delay",
+           fmt("4000 episodes: balls 0.8 to 1.8 times as heavy (mean %.2f and %.2f, correlation %.2f), each delay in %.0f%% or so",
+               sum[0], sum[1], correlation, 100.0 * late[1] / resets) +
+               "; the physics is the simulator's to the last bit, the starts do not change, and the policy sees exactly the old state" +
+               fmt(" (its observation to %.0e)", off));
+}
+
 void testRolloutBootstrap() {
     // Episodes of 5 steps, 12 steps per rollout: truncations at steps 4 and 9 of every env.
     EnvConfig cfg;
@@ -1506,6 +1580,7 @@ int main() {
     testMinibatches();
     testEnvPhysics();
     testEnvEpisodes();
+    testEnvVaries();
     testRolloutBootstrap();
     testCheckpoint();
     testPpoLearns();

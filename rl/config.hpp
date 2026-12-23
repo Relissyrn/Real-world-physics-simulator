@@ -59,6 +59,13 @@ struct EnvConfig {
                                   // is hard to find by chance (the acrobot); the rest start hanging
     double upright_noise = 0.1;   // rad and rad/s: largest perturbation of the upright start
 
+    // A pendulum and a delay of its own for every episode. The policy is not told which, so it has to
+    // learn to cope with all of them. Each is drawn evenly from its range.
+    double ball_min  = 1.0;  // each ball weighs from this ...
+    double ball_max  = 1.0;  // ... up to this times ball1 or ball2
+    double delay_min = 0.0;  // s from reading the pendulum to acting on it, in whole control steps
+    double delay_max = 0.0;
+
     // Handover: near the top an LQR controller (lqr.hpp) drives the motors instead of the policy.
     bool   lqr_handover  = false;
     double lqr_lookahead = 3.0;  // s: it takes over where a simulation of it this long catches the
@@ -86,6 +93,9 @@ struct EnvConfig {
     double hold_seconds = 2.0;   // s
 
     int act_dim() const { return actuation == Actuation::Both ? 2 : 1; }
+
+    int  delay_steps(double seconds) const { return static_cast<int>(std::lround(seconds / control_dt)); }
+    bool varies() const { return ball_min != 1.0 || ball_max != 1.0 || delay_steps(delay_max) > 0; }
 
     dp::Params params() const {
         dp::Params p;
@@ -299,6 +309,10 @@ inline const std::vector<Option>& config_options() {
         make_option("start-speed", "largest speed of a random start [rad/s]", [](Config& c) -> double& { return c.env.start_speed; }),
         make_option("upright-start", "chance of a start near upright (curriculum)", [](Config& c) -> double& { return c.env.upright_start; }),
         make_option("upright-noise", "perturbation of the upright start [rad, rad/s]", [](Config& c) -> double& { return c.env.upright_noise; }),
+        make_option("ball-min", "lightest balls of an episode, times ball1, ball2", [](Config& c) -> double& { return c.env.ball_min; }),
+        make_option("ball-max", "heaviest balls of an episode, times ball1, ball2", [](Config& c) -> double& { return c.env.ball_max; }),
+        make_option("delay-min", "shortest delay of an episode [s]", [](Config& c) -> double& { return c.env.delay_min; }),
+        make_option("delay-max", "longest delay of an episode [s]", [](Config& c) -> double& { return c.env.delay_max; }),
         make_option("lqr-handover", "an LQR controller balances near the top", [](Config& c) -> bool& { return c.env.lqr_handover; }),
         make_option("lqr-lookahead", "LQR handover look-ahead [s], 0 = region only", [](Config& c) -> double& { return c.env.lqr_lookahead; }),
         make_option("max-speed", "safety cut-out speed [rad/s]", [](Config& c) -> double& { return c.env.max_speed; }),
@@ -373,6 +387,10 @@ inline bool validate(const Config& c, std::string& error) {
     if (!(e.upright_start >= 0.0 && e.random_start + e.upright_start <= 1.0 + 1e-12))
         return fail("upright-start must be at least 0, and random-start + upright-start at most 1");
     if (e.upright_noise < 0.0) return fail("upright-noise cannot be negative");
+    if (!(e.ball_min > 0.0 && e.ball_min <= e.ball_max)) return fail("need 0 < ball-min <= ball-max");
+    if (!(e.delay_min >= 0.0 && e.delay_min <= e.delay_max && e.delay_max <= 1.0)) return fail("need 0 <= delay-min <= delay-max <= 1 second");
+    for (double delay : {e.delay_min, e.delay_max})
+        if (std::fabs(delay - e.delay_steps(delay) * e.control_dt) > 1e-9) return fail("delays must be whole multiples of control-dt");
     if (!(e.lqr_lookahead >= 0.0 && e.lqr_lookahead <= 60.0)) return fail("lqr-lookahead must be in [0, 60] seconds");
     if (!(e.max_speed > 0.0)) return fail("max-speed must be positive");
     if (!(e.upright_sigma > 0.0)) return fail("upright-sigma must be positive");
