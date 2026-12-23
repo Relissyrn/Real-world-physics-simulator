@@ -4,6 +4,7 @@
 namespace dpapp {
 
 double App::paramValue(int id) const {
+    if (id >= kBench0) return benchValue(id);
     if (id >= kRunParams) return dropParam_[id - kRunParams];
     if (id == kTimeScale) return timeScale_;
     if (id == kTimeStep) return sim_.timeStep() * 1000.0;
@@ -11,6 +12,7 @@ double App::paramValue(int id) const {
 }
 
 double App::presetValue(int id) const {
+    if (id >= kBench0) return benchUsual(id);
     if (id >= kRunParams) return kSliders[id].reference;
     if (id == kTimeScale) return 1.0;
     if (id == kTimeStep) return 0.5;
@@ -19,9 +21,9 @@ double App::presetValue(int id) const {
 
 App::UndoRecord App::undoRecord(const std::wstring& what, bool moved) const {
     UndoRecord r{what,    moved,       params_,    presetParams_, sim_.integrator(), sim_.timeStep(), timeScale_,
-                 preset_, setupTitle_, setupNote_, initial_,      sim_.state(),      nullptr};
+                 preset_, setupTitle_, setupNote_, initial_,      sim_.state(),      nullptr, benchOpen_ ? benchShared_ : nullptr};
     if (moved && !replay_ && !sim_.diverged())
-        r.run = std::make_shared<const UndoRecord::Run>(UndoRecord::Run{sim_, steps_, trail_, energy_, phase_, snaps_, log_,
+        r.run = std::make_shared<const UndoRecord::Run>(UndoRecord::Run{sim_, steps_, trail_, energy_, phase_, snaps_, log_, pulls_, hwState_,
                                                                         lastTrailT_, lastEnergyT_, lastPhaseT_, lastSnapT_, trailFrom_});
     return r;
 }
@@ -49,7 +51,7 @@ void App::pushUndo(const std::wstring& what, bool moved) {
 void App::undoRedo(bool redo) {
     std::vector<UndoRecord>& from = redo ? redo_ : undo_;
     std::vector<UndoRecord>& to   = redo ? undo_ : redo_;
-    if (dragBall_ || activeSlider_ >= 0 || scrubbing_) return;  // (not while the mouse holds something)
+    if (dragBall_ || activeSlider_ >= 0 || scrubbing_ || grab_.spot.what != Spot::kNothing) return;  // (not while the mouse holds something)
     if (typing_ >= 0) endTyping(false);
     if (from.empty()) {
         showNotice(redo ? L"Nothing to redo" : L"Nothing to undo", false);
@@ -72,6 +74,10 @@ void App::undoRedo(bool redo) {
     setupTitle_  = r.title;
     setupNote_   = r.note;
     accumulator_ = 0.0;
+    if (benchOpen_ && r.bench) {
+        bench_ = *r.bench;
+        if (r.moved) benchRebuild();  // (else benchChanged, below: the run goes on)
+    }
     if (r.moved) {
         initial_ = r.initial;  // (R starts that set-up again from its start)
         restart(r.state);
@@ -84,6 +90,10 @@ void App::undoRedo(bool redo) {
             phase_       = h.phase;
             snaps_       = h.snaps;
             log_         = h.log;
+            pulls_       = h.pulls;
+            hwState_     = h.hardware;
+            pullNext_    = pulls_.size();
+            pull_        = Pull{steps_, 0, 0.0f, 0.0f};
             lastTrailT_  = h.lastTrailT;
             lastEnergyT_ = h.lastEnergyT;
             lastPhaseT_  = h.lastPhaseT;
@@ -96,7 +106,8 @@ void App::undoRedo(bool redo) {
     } else {
         trailFrom_      = sim_.time();
         frameEnergyNew_ = true;
-        runChanged();
+        if (benchOpen_) benchChanged();
+        else runChanged();
     }
     showNotice((redo ? L"Redone: " : L"Undone: ") + r.what, false);
 }
@@ -134,6 +145,7 @@ void App::setTextSize(float size) {
 }
 
 void App::setParamValue(int id, double v) {
+    if (id >= kBench0) return setBenchValue(id, v);
     const SliderSpec& spec = kSliders[id];
     v = std::clamp(v, spec.lo, spec.hi);
     if (spec.lo == 0.0 && v < spec.snapZero) v = 0.0;
@@ -168,10 +180,11 @@ void App::setParamValue(int id, double v) {
     sim_.setParams(params_);
     if (id == kLength1 || id == kLength2) trailFrom_ = sim_.time();  // the path so far no longer fits it
     if (id != kFriction && id != kAir) frameEnergyNew_ = true;  // its energy has changed
-    runChanged();
+    if (benchOpen_) benchChanged();
+    else runChanged();
 }
 
-std::wstring App::paramText(int id) const { return valueText(id, paramValue(id)); }
+std::wstring App::paramText(int id) const { return textOf(id, paramValue(id)); }
 
 // The pendulum's slider whose values are written and typed as a slider of the ball drop's are.
 static int sameKind(int id) {

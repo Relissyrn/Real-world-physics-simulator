@@ -84,6 +84,7 @@ struct Params {
     double airDensity     = 0.0;              // kg/m^3, 0 = vacuum
     double sphereDragCoef = kSphereDragCoef;
     double rodDragCoef    = kRodDragCoef;
+    double elbowMass      = 0.0;              // kg, carried at the elbow: a motor's body (hw/)
 };
 
 // Sizes every ball as solid steel and every rod as solid aluminium of the given mass.
@@ -136,6 +137,11 @@ public:
         p_     = p;
         in_[0] = armInertia(p.arm[0]);
         in_[1] = armInertia(p.arm[1]);
+        // What rides on the elbow is a point mass at the end of arm 1.
+        const double L1 = p.arm[0].length;
+        in_[0].m += p.elbowMass;
+        in_[0].S += p.elbowMass * L1;
+        in_[0].J += p.elbowMass * L1 * L1;
     }
     const Params&     params()       const { return p_; }
     const ArmInertia& inertia(int i) const { return in_[i]; }

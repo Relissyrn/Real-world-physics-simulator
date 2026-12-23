@@ -25,7 +25,7 @@ void App::frame() {
         sectionTrack();
         if (poincare_ && !focus_) sectionCompute();
         if (replay_)  // the energy chart keeps the moment shown in sight
-            chartEnd_ = std::clamp(chartEnd_, std::max(sim_.time(), kEnergyWindow), sim_.time() + kEnergyWindow);
+            chartEnd_ = std::clamp(chartEnd_, std::max(sim_.time(), chartWindow()), sim_.time() + chartWindow());
     }
     updateHover();
     PROFILE(gProfile.mark(Profile::kSim));
@@ -66,6 +66,7 @@ void App::render(double dt) {
         hoverSlider_ = hoverButton_ = hoverGizmo_ = hoverDrop_ = -1;
         hoverBall_                              = 0;
         hoverChart_                             = false;
+        hoverSpot_                              = Spot{};
         tipItem_                                = -1;
     }
     const bool world = dropOpen_ ? drawDropWorld() : drawWorld();  // the 3D view, straight into the back buffer
@@ -81,13 +82,17 @@ void App::render(double dt) {
     PROFILE(dc_->Flush(); gProfile.mark(Profile::kOverlay));
     if (!focus_) {
         dc_->FillRectangle(D2D1::RectF(0.0f, canvas_.bottom, panel_.left, clientH_), background_);
-        if (dropOpen_) drawDropHeights(energyRect_);
+        if (canvas_.left > 0.0f) dc_->FillRectangle(D2D1::RectF(0.0f, 0.0f, canvas_.left, canvas_.bottom), background_);
+        if (benchOpen_) drawBoard();
+        else if (dropOpen_) drawDropHeights(energyRect_);
         else drawEnergyChart(energyRect_);
         PROFILE(dc_->Flush(); gProfile.mark(Profile::kEnergy));
-        if (dropOpen_) drawDropForces(phaseRect_);
+        if (benchOpen_) drawShelf();
+        else if (dropOpen_) drawDropForces(phaseRect_);
         else drawPhasePlot(phaseRect_);
         PROFILE(dc_->Flush(); gProfile.mark(Profile::kPhase));
         drawPanel();
+        if (benchOpen_) drawCarried();
         if (!pictureWanted_ && !gifRecording_) drawTooltip();  // (a tooltip's card is over the 3D view)
         PROFILE(dc_->Flush(); gProfile.mark(Profile::kPanel));
     }
@@ -116,6 +121,7 @@ void App::render(double dt) {
 
 // ---- Simulation control --------------------------------------------------------------------------
 void App::loadPreset(int index) {
+    if (benchOpen_) openBench(false);
     pushUndo(std::wstring(kPresets[index].name) + L" preset", true);
     if (agentOn_) setAgent(false);  // presets show the free pendulum
     preset_ = index;
@@ -154,6 +160,12 @@ void App::restart(const dp::State& s) {
     agentUprightSince_ = -1.0;
     lqrOn_             = false;
     lqrHold_           = 0.0;
+    if (benchOpen_) {  // switched on afresh, everything cold
+        hwState_ = hw::State{};
+        pulls_.clear();
+        pullNext_ = 0;
+        pull_     = Pull{0, 0, 0.0f, 0.0f};
+    }
     clearHistory();
     record(true);
 }
@@ -191,14 +203,26 @@ void App::singleStep(double seconds) {
     } while (sim_.time() + 0.5 * sim_.timeStep() <= end);
 }
 
-// One time step: the agent decides if it is due, then the physics moves on. A live run is recorded.
+// Whether the bench's motors, electronics and program are in the very same state.
+static bool sameHardware(const hw::State& a, const hw::State& b) {
+    for (int j = 0; j < 2; ++j) {
+        const hw::AxisState &p = a.a[j], &q = b.a[j];
+        if (p.i != q.i || p.phi != q.phi || p.v != q.v || p.turn != q.turn || p.winding != q.winding || p.ref != q.ref || p.torque != q.torque)
+            return false;
+    }
+    return a.noise == b.noise && a.next == b.next && a.used[0] == b.used[0] && a.volts[0] == b.volts[0];
+}
+
+// One time step: the agent decides if it is due (or the bench's hardware does its part), then the
+// physics moves on. A live run is recorded.
 // A replay goes on as the run went before: at each snapshot ahead it takes that over, so that what
 // was changed there (a parameter, the integrator, the motors) is changed again, and after the last one
 // it is live.
 bool App::stepOnce() {
     if (chaos_) syncTwins();
     const double h = sim_.timeStep();
-    controlMotors();
+    if (benchOpen_) driveBench();
+    else controlMotors();
     if (!sim_.step()) return false;
     if (chaos_) stepTwins(h);
     ++steps_;
@@ -212,7 +236,8 @@ bool App::stepOnce() {
         ++gReplayChecks;
         if (ahead.step != steps_ || sim_.time() != ahead.t || a.th1 != b.th1 || a.th2 != b.th2 || a.w1 != b.w1 ||
             a.w2 != b.w2 || a.dissipated != b.dissipated || sim_.flips(0) != ahead.sim.flips(0) ||
-            sim_.flips(1) != ahead.sim.flips(1) || sim_.motorWork() != ahead.sim.motorWork())
+            sim_.flips(1) != ahead.sim.flips(1) || sim_.motorWork() != ahead.sim.motorWork() ||
+            (ahead.hardware && ahead.bench == benchShared_ && !sameHardware(hwState_, *ahead.hardware)))  // (a part changed at that very step is new)
             ++gReplayMisses;
         load(snaps_[nextSnap_]);
         if (++nextSnap_ == snaps_.size()) replay_ = false;

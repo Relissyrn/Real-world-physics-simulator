@@ -1,6 +1,7 @@
-# smoke_test.ps1 - starts DoublePendulum.exe, lets it run, goes to the ball drop and back (key D), closes it
-# as a user would, and checks that it showed its window, kept running and ended cleanly (exit code 0). The
-# program writes its settings when it closes: the ones there before are put back afterwards.
+# smoke_test.ps1 - starts DoublePendulum.exe, lets it run, goes to the ball drop (key D) and the hardware bench
+# (key W) and back, closes it as a user would, and checks that it showed its window, kept running and ended
+# cleanly (exit code 0). The program writes its settings when it closes: the ones there before are put back
+# afterwards.
 #
 #   powershell -ExecutionPolicy Bypass -File smoke_test.ps1 [-Exe DoublePendulum.exe] [-Seconds 8]
 param([string]$Exe = "$PSScriptRoot\DoublePendulum.exe", [int]$Seconds = 8)
@@ -35,8 +36,9 @@ try {
     if (-not $p.HasExited) {
         $cpu = $p.TotalProcessorTime.TotalSeconds
         Check ($cpu -gt 0.2) ("it is drawing: {0:N1} s of CPU time" -f $cpu)
-        foreach ($where in 'the ball drop', 'back at the pendulum') {  # 0x100: a key goes down
-            [void][Smoke.Window]::PostMessageW($p.MainWindowHandle, 0x100, [IntPtr][int][char]'D', [IntPtr]1)
+        foreach ($step in ('D', 'the ball drop'), ('D', 'back at the pendulum'), ('W', 'the hardware bench'), ('W', 'back again')) {
+            $key, $where = $step  # 0x100: a key goes down
+            [void][Smoke.Window]::PostMessageW($p.MainWindowHandle, 0x100, [IntPtr][int][char]$key, [IntPtr]1)
             Start-Sleep -Seconds 3
             $p.Refresh()
             if ($p.HasExited) { Check $false "${where}: it is still running"; break }

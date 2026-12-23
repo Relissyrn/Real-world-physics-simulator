@@ -21,6 +21,10 @@ void App::snapshot() {
     s.agentOn      = agentOn_;
     s.lqrOn        = lqrOn_;
     s.trailFrom    = trailFrom_;
+    if (benchOpen_) {
+        s.bench    = benchShared_;
+        s.hardware = std::make_shared<const hw::State>(hwState_);
+    }
     if (!snaps_.empty() && snaps_.back().step == steps_) snaps_.back() = s;
     else snaps_.push(s);
     lastSnapT_ = s.t;
@@ -41,6 +45,7 @@ void App::load(const Snapshot& s) {
     agentOn_           = s.agentOn;
     lqrOn_             = s.lqrOn;
     trailFrom_         = s.trailFrom;
+    if (benchOpen_ && s.bench && s.hardware) benchLoad(s);
 }
 
 // Shows the run at simulated time t, or as near as the recording goes: the snapshot before t, run on
@@ -49,7 +54,7 @@ void App::seek(double t) {
     if (snaps_.empty() || dragBall_) return;
     if (!replay_) {  // where the run has got to: the end of the recording
         snapshot();
-        chartEnd_ = std::max(sim_.time(), kEnergyWindow);
+        chartEnd_ = std::max(sim_.time(), chartWindow());
     }
     t = std::clamp(t, snaps_[0].t, snaps_.back().t);
     const size_t i = std::max<size_t>(countUpTo(snaps_, t), 1) - 1;
@@ -86,21 +91,31 @@ void App::runChanged() {
         lastTrailT_  = trail_.empty() ? none : trail_.back().t;
         lastEnergyT_ = energy_.empty() ? none : energy_.back().t;
         lastPhaseT_  = phase_.empty() ? none : phase_.back().t;
+        if (benchOpen_) {  // the pulls to come were in that future; one going on ends here
+            while (!pulls_.empty() && pulls_.back().step >= steps_) pulls_.pop_back();
+            if (!pulls_.empty() && pulls_.back().ball) pulls_.push_back({steps_, 0, 0.0f, 0.0f});
+            pullNext_ = pulls_.size();
+            pull_     = Pull{steps_, 0, 0.0f, 0.0f};
+        }
     }
     snapshot();
 }
 
 // The time at the energy chart's right edge: it moves on with the run, and keeps still while the past
 // is shown (frame() keeps the moment shown in sight).
-double App::chartEnd() const { return replay_ ? chartEnd_ : std::max(sim_.time(), kEnergyWindow); }
+double App::chartEnd() const { return replay_ ? chartEnd_ : std::max(sim_.time(), chartWindow()); }
 
 double App::chartTimeAt(float x) const {
-    const D2D1_RECT_F p = energyPlot(energyRect_);
-    return chartEnd() + (static_cast<double>(x - p.left) / (p.right - p.left) - 1.0) * kEnergyWindow;
+    const D2D1_RECT_F p = chartPlot();
+    return chartEnd() + (static_cast<double>(x - p.left) / (p.right - p.left) - 1.0) * chartWindow();
 }
 
 // Whether the mouse at (x, y) is over the energy chart's plot, where dragging rewinds.
 bool App::overChart(float x, float y) const {
+    if (benchOpen_) {
+        const D2D1_RECT_F p = scopePlot();
+        return p.right - p.left > 20.0f && x >= p.left - 4.0f && x <= p.right + 4.0f && y >= p.top - 4.0f && y <= scopeRect().bottom;
+    }
     if (focus_ || energyRect_.right - energyRect_.left < 160.0f) return false;  // (not drawn)
     const D2D1_RECT_F p = dropOpen_ ? dropHeightPlot() : energyPlot(energyRect_);
     if (p.right - p.left < 20.0f || p.bottom - p.top < 20.0f) return false;
@@ -123,7 +138,7 @@ void App::scrubTo(float x) {
         dropT_ = dropTimeAt(x);
         return;
     }
-    const D2D1_RECT_F p = energyPlot(energyRect_);
+    const D2D1_RECT_F p = chartPlot();
     seek(chartTimeAt(std::clamp(x, p.left, p.right)));
 }
 
@@ -141,12 +156,13 @@ void App::endScrub() {
 // Held beyond either end of the chart, the mouse scrolls it through the recording: faster further out.
 void App::scrollScrub(double dt) {
     if (!scrubbing_ || !replay_ || dt <= 0.0) return;
-    const D2D1_RECT_F p    = energyPlot(energyRect_);
+    const D2D1_RECT_F p    = chartPlot();
     const float       over = mouseX_ < p.left ? mouseX_ - p.left : mouseX_ > p.right ? mouseX_ - p.right : 0.0f;
     if (over == 0.0f) return;
-    const double hi    = std::max(snaps_.back().t, kEnergyWindow);  // the chart as the run had got to
-    const double lo    = std::min(hi, std::max(kEnergyWindow, snaps_[0].t + kEnergyWindow));  // the oldest snapshot
-    const double speed = kEnergyWindow * std::clamp(std::fabs(over) / 100.0, 0.1, 1.5);  // s per s
+    const double wide  = chartWindow();
+    const double hi    = std::max(snaps_.back().t, wide);  // the chart as the run had got to
+    const double lo    = std::min(hi, std::max(wide, snaps_[0].t + wide));  // the oldest snapshot
+    const double speed = wide * std::clamp(std::fabs(over) / 100.0, 0.1, 1.5);  // s per s
     chartEnd_ = std::clamp(chartEnd_ + (over < 0.0f ? -speed : speed) * dt, lo, hi);
     scrubTo(mouseX_);
 }

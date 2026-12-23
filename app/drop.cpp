@@ -116,6 +116,7 @@ std::wstring App::dropTitle(int ball) const {
 void App::openDrop(bool on) {
     if (on == dropOpen_ || dragBall_ || scrubbing_ || activeSlider_ >= 0 || nav_ != Nav::None) return;
     if (typing_ >= 0 && !endTyping(true)) endTyping(false);
+    if (on && benchOpen_) openBench(false);
     // What is not shown any more cannot be hit.
     for (int i = 0; i < kParamCount; ++i) sliderRow_[i] = sliderHit_[i] = sliderValue_[i] = D2D1_RECT_F{};
     for (D2D1_RECT_F& r : buttonRect_) r = D2D1_RECT_F{};
@@ -685,7 +686,7 @@ void App::drawDropPanel(float& y) {
     y = below;
 
     drawSection(L"THE DROP", y);
-    for (int i = kRunParams; i < kParamCount; ++i) {
+    for (int i = kRunParams; i < kFixedParams; ++i) {
         drawSlider(i, y);
         y += 26.0f;
     }

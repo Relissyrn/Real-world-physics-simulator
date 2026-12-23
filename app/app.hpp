@@ -111,6 +111,7 @@ private:
     void          drawCanvasInfo();
     void          drawViewName(float x, float& y, float right);
     void          drawBadge(std::wstring label, const std::wstring& brief, uint32_t color);
+    void          drawPill(const D2D1_RECT_F& b, const std::wstring& label, uint32_t color);
     void          drawRenderError(float below);
     void  drawEnergyChart(const D2D1_RECT_F& r);
     void  drawPhasePlot(const D2D1_RECT_F& r);
@@ -148,6 +149,8 @@ private:
     void         goLive();
     void         runChanged();
     double       chartEnd() const;
+    double       chartWindow() const { return benchOpen_ ? kScopeWindow : kEnergyWindow; }  // s, from edge to edge
+    D2D1_RECT_F  chartPlot() const { return benchOpen_ ? scopePlot() : energyPlot(energyRect_); }
     double       chartTimeAt(float x) const;
     bool         overChart(float x, float y) const;
     void         beginScrub(float x);
@@ -247,7 +250,7 @@ private:
     int                  hoverDrop_  = -1;     // the ball under the mouse, in the view, the table or a chart
     double               dropT_      = 0.0;    // s since the balls were let go
     double               dropEnd_    = 0.0;    // s: when the last of them lies still
-    double               dropParam_[kParamCount - kRunParams] = {1.0, dp::kEarthGravity, dp::kSeaLevelAirDensity, 8.0, 1.0};
+    double               dropParam_[kFixedParams - kRunParams] = {1.0, dp::kEarthGravity, dp::kSeaLevelAirDensity, 8.0, 1.0};
     std::vector<DropRun> drops_;
     unsigned             dropRuns_   = 0;      // times they have been worked out
     PendulumView         pendulumView_{};
@@ -259,6 +262,177 @@ private:
     std::vector<ForceLabel>    dropLabels_;
     double                     dropForceTop_ = 1.0, dropSquashTop_ = 1.0;  // N, mm: the ends of the force chart's axes
     float                      dropCurveKey_[10] = {};
+
+    // The hardware bench (W; app/bench.cpp, bench_board.cpp, bench_panel.cpp and bench_view.cpp): the pendulum is driven
+    // by motors, servos, drivers, mini-computers, sensors and supplies put together by hand, simulated as they are (hw/).
+    // It has a run of its own, which changes places with the pendulum's when the bench is opened and closed.
+    struct RunKept;
+    struct Pull {  // the mouse pulling at a ball from this time step on
+        uint64_t step;
+        int      ball;      // 1 or 2; 0: it has let go
+        float    x, y;      // m, from the pivot: where it pulls to
+    };
+    void          openBench(bool on);
+    void          swapRuns(RunKept& r);
+    void          benchStart(const hw::Bench& b, const dp::Params& p, const dp::State& s, const std::wstring& title,
+                             const std::wstring& note);
+    void          loadStarter(int i);
+    void          benchChanged();         // after a change of what is on it, or of the pendulum: the run goes on with it
+    void          benchPlaced();          // after cards were moved: the run does not notice
+    void          benchRebuild();         // the rig and the review, from what is on it now
+    void          benchLoad(const Snapshot& s);
+    void          benchWithin(dp::State& s) const;  // turns the arms back to where a servo's stops let them be
+    void          driveBench();
+    dp::Drive     pullDrive() const;      // the mouse pulling at a ball, as torques on the joints
+    void          pullTo(int ball, float x, float y);
+    bool          benchKey(WPARAM key, bool repeats, bool ctrl);
+    bool          benchActivate(int button);
+    hw::Part*       pickedPart() { return bench_.find(picked_); }
+    const hw::Part* pickedPart() const { return bench_.find(picked_); }
+    void          pickPart(int id);
+    void          removePicked();
+    void          swapPicked(int step);   // for the model `step` further on in the catalogue
+    void          addItem(int item);      // onto the bench, wired up as far as it goes
+    void          putOnJoint(int item, int id, int joint);
+    // The sliders of the bench (kBench0 on): a number of the program's or of the part picked.
+    const hw::Field* benchField(int id) const;
+    double        benchValue(int id) const;
+    double        benchUsual(int id) const;  // what a double-click sets: the catalogue's, or the program's usual one
+    void          setBenchValue(int id, double v);
+    bool          benchShown(int id) const;
+    SliderSpec    specOf(int id) const;
+    std::wstring  textOf(int id, double v) const;
+    std::wstring  pendulumSetupLines() const;     // of the settings: the pendulum's set-up
+    // The shelf of parts at the left, and the board with the parts' cards and wires under the view.
+    struct Spot {  // what is under the mouse
+        enum What { kNothing, kTab, kTile, kShelf, kCard, kPort, kWire, kBoard, kTool, kSplit, kScope, kScopeTab, kBody, kTarget, kBall };
+        What what = kNothing;
+        int  id   = -1;  // the tab; the catalogue's item (or the rig); the part; the wire's place in the list; the tool; the ball
+        int  port = -1;
+        bool operator==(const Spot& o) const { return what == o.what && id == o.id && port == o.port; }
+    };
+    struct Grab {  // what the mouse holds
+        Spot          spot;
+        float         x = 0.0f, y = 0.0f;    // where it was pressed (DIPs)
+        float         dx = 0.0f, dy = 0.0f;  // from there to the corner of the card (board units), or where the board was
+        bool          moved  = false;        // far enough to be a drag
+        bool          pushed = false;        // what it changes can be undone
+        bool          hasWire = false;       // a wire's end pulled out, and the wire it was
+        hw::Wire      wire{};
+    };
+    void          fitBoard();
+    D2D1_RECT_F   boardRoom() const;     // where the cards are: the board without its heading
+    D2D1_POINT_2F toBoard(float x, float y) const;
+    D2D1_POINT_2F fromBoard(D2D1_POINT_2F q) const;
+    static bool   onRight(int port);     // on which side of its card a port is
+    static D2D1_POINT_2F portPlace(const hw::Part& p, int port);
+    static void   wirePath(D2D1_POINT_2F a, bool aRight, D2D1_POINT_2F b, bool bRight, std::vector<D2D1_POINT_2F>& out);
+    void          wireRoute(size_t wire, std::vector<D2D1_POINT_2F>& out) const;  // round the cards in its way
+    bool          portAt(D2D1_POINT_2F q, float reach, int& part, int& port) const;
+    int           cardAt(D2D1_POINT_2F q) const;
+    int           wireAt(D2D1_POINT_2F q, float reach) const;
+    void          freePlace(float& x, float& y, int except) const;  // the nearest place on the grid where a card fits
+    Spot          benchSpot(float x, float y) const;
+    bool          benchDown(float x, float y, bool doubleClick);
+    void          benchMove(float x, float y);
+    void          benchUp(float x, float y);
+    void          benchCancel();
+    void          dropItem(int item, float x, float y);
+    void          dropWire(const Grab& g, float x, float y);
+    int           matingPort(const Grab& g, D2D1_POINT_2F q, int& part) const;  // where the wire held would go, or -1
+    void          benchWheel(float x, float y, double notches);
+    void          zoomBoard(float x, float y, float factor);
+    void          boardTool(int tool);
+    bool          overShelf(float x) const { return !focus_ && x < shelf_.right; }
+    bool          carrying() const { return (grab_.spot.what == Spot::kTile || grab_.spot.what == Spot::kBody) && grab_.moved; }
+    int           carriedItem() const;   // the catalogue's item the mouse carries, or -1
+    std::vector<int> shelfItems() const;
+    D2D1_RECT_F   shelfTabRect(int i) const;
+    D2D1_RECT_F   shelfRoom() const;     // where the tiles are
+    D2D1_RECT_F   shelfTile(int i) const;
+    D2D1_RECT_F   toolRect(int i) const;
+    void          drawShelf();
+    void          drawBoard();
+    void          drawPartIcon(int item, const D2D1_RECT_F& r, float alpha);
+    void          drawCard(const hw::Part& p);
+    void          drawPorts(const hw::Part& p);
+    void          drawCarried();
+    std::wstring  cardLine(const hw::Part& p) const;
+    int           partLevel(int id, int& finding) const;  // how bad the review finds a part
+    static uint32_t portColor(int port);
+    std::wstring  fitted(const std::wstring& s, float width, FontId f);  // cut short with an ellipsis where it is too long
+    // The panel: the program, the part picked, the review.
+    void          drawBenchPanel(float& y);
+    void          drawBenchPart(float& y);
+    void          drawReview(float& y);
+    struct Reading {  // of the part picked: what it is, and as a bar how much of the limit
+        std::wstring label, value;
+        float        share = -1.0f;  // (< 0: no bar)
+        int          level = 0;      // as in the review: fine, or how bad
+    };
+    std::vector<Reading> partReadings(const hw::Part& p) const;
+    double        sensorReads(int joint) const;  // the angle it gives (rad)
+    void          readBench();           // the cards' and the panel's readings, a few times a second
+    void          drawToggle(int id, float x, float y, float w, const std::wstring& label, bool on);
+    bool          benchTip(int item, std::wstring& title, std::wstring& about, std::wstring& more, std::wstring& hint) const;
+    std::wstring  itemFacts(const hw::Item& it, const double* v) const;
+    // The view: the motors on the joints, the electronics by the stand, the target, and the scope.
+    struct Body {  // a part in the view: a box, or a cylinder along ay
+        int     part  = -1;
+        bool    round = false;
+        v3d::V3 c, ax, ay, az;  // its centre, and from there to its sides (m)
+    };
+    float         benchRoom() const;     // m: what a motor on the elbow needs behind arm 1
+    bool          motorBody(int joint, Body& b) const;
+    bool          sensorBody(int joint, Body& b) const;
+    void          drawCables(uint32_t self);
+    std::vector<Body> floorBodies() const;
+    void          drawBody(const Body& b, uint32_t self);
+    void          drawBenchBodies(uint32_t self1, uint32_t self2);
+    int           hitBody(float x, float y) const;  // the part there in the view, or -1
+    bool          planePoint(float x, float y, float plane, double& wx, double& wy) const;  // from the pivot, y up
+    int           jointAt(float x, float y) const;  // the joint nearest to the mouse
+    bool          jointPlace(int joint, D2D1_POINT_2F& at) const;
+    void          drawBenchInfo();
+    void          drawKeys(float x, float& y, float right);  // what the trails' colours and the arrows are
+    void          drawScope();
+    D2D1_RECT_F   scopeRect() const;
+    D2D1_RECT_F   scopePlot() const;
+    D2D1_RECT_F   scopeTabRect(int i) const;
+    bool          targetPlace(D2D1_POINT_2F at[3], float& radius) const;  // the pivot, the elbow and the ring, where the program wants them
+    void          targetTo(float x, float y);
+    std::wstring  benchStatus(uint32_t& color) const;
+    bool          runBadge(std::wstring& label, std::wstring& brief, uint32_t& color) const;  // paused, rewound or replaying
+    bool                             benchOpen_ = false;
+    std::shared_ptr<RunKept>         otherRun_;       // the run that waits: the pendulum's while the bench is open, else the bench's
+    hw::Bench                        bench_;
+    std::shared_ptr<const hw::Bench> benchShared_;    // the same, as the snapshots and the undo records keep it
+    hw::Rig                          benchRig_;       // the bench as it is simulated
+    hw::State                        hwState_;
+    std::vector<hw::Finding>         findings_;       // the review
+    std::vector<Pull>                pulls_;          // in order of time
+    size_t                           pullNext_ = 0;   // the first of them still to come
+    Pull                             pull_{0, 0, 0.0f, 0.0f};  // the one in force
+    std::wstring                     benchSetup_;     // from the settings: the bench as it was left
+    std::wstring                     pendulumSetup_;  // for the settings: the pendulum's set-up, while the bench is open
+    int                              picked_ = 0;     // the part whose values the panel shows (its id; 0: the pendulum)
+    hw::Wire                         pickedWire_{};
+    bool                             wirePicked_ = false;
+    bool                             allValues_  = false;
+    mutable std::wstring             benchLabel_[kParamCount - kBench0];
+    D2D1_RECT_F  shelf_{}, board_{};         // the shelf, and the board (DIPs)
+    float        boardShare_ = 0.42f;        // the board's share of the height
+    float        boardZoom_ = 1.0f, boardX_ = 0.0f, boardY_ = 0.0f;  // DIPs a unit, and where the board's origin is in its room
+    bool         boardFitted_ = true;        // it shows all the cards, until the user moves it
+    int          shelfTab_    = 1;           // see kShelfTabs
+    float        shelfScroll_ = 0.0f;
+    Spot         hoverSpot_;
+    Grab         grab_;
+    int          scopeShows_ = 0;            // angles, torques, currents or temperatures
+    std::vector<std::pair<int, std::wstring>> cardText_;  // the cards' readings, by part
+    std::vector<Reading> readings_;          // the panel's, of part readingsOf_
+    int          readingsOf_ = -1;
+    double       readAt_     = -1.0;
 
     // agent mode
     void         setAgent(bool on);
@@ -282,7 +456,7 @@ private:
     void         savePicture();  // during render, after drawing, before presenting
     void         showNotice(const std::wstring& text, bool bad = false);
     void         drawNotice();
-    void         drawLink(int id, float& right, float y, const std::wstring& label);
+    void         drawLink(int id, float& right, float y, const std::wstring& label, bool accent = false);
     std::wstring setupTitle_, setupNote_;  // a set-up opened or pasted: its name and where it came from
     std::wstring notice_;                  // a short message at the bottom of the view, until noticeUntil_
     double       noticeUntil_ = 0.0;
@@ -524,10 +698,13 @@ private:
         float  x1, y1, x2, y2, v1, v2;            // the balls from the pivot (m, y up), their speeds (m/s)
         float  kinetic, potential, lost, work;    // J
         float  u1, u2;                            // N m: the motors
-    };
+        float  ref1, ref2, amps1, amps2, heat1, heat2, volts, amps, load;  // on the hardware bench: where the program wants
+    };                                            // the joints (rad), A, deg C of the windings; V, A, how busy (0 to 1)
     static constexpr double kLogDt      = 0.01;
     static constexpr size_t kLogMostRows = 60000;
     std::vector<LogRow> log_;
+    LogRow       benchMeans(double seconds) const;  // over the last of them: torques and currents as root mean squares
+    LogRow       recent_{};                         // the last quarter of a second's (see readBench)
     // Undo (Ctrl+Z) and redo (Ctrl+Y): what was changed on purpose. A record holds the settings and the
     // moment shown; a change that moved the pendulum (a preset, a set-up, a throw, a restart) puts it
     // back where it was, a change of a slider or the integrator only the setting, the run going on.
@@ -550,9 +727,12 @@ private:
             Ring<PhasePoint>   phase;
             Ring<Snapshot>     snaps;
             std::vector<LogRow> log;
+            std::vector<Pull>   pulls;
+            hw::State           hardware;
             double lastTrailT, lastEnergyT, lastPhaseT, lastSnapT, trailFrom;
         };
         std::shared_ptr<const Run> run;
+        std::shared_ptr<const hw::Bench> bench;  // what was on the hardware bench
     };
     static constexpr int kUndoRuns = 6;  // records that keep their run (a few MB each)
     void trimUndoRuns();
@@ -642,7 +822,7 @@ private:
     std::wstring typedUnitText_;      // that unit, shown in the box
     double       caretSince_ = 0.0;   // the caret blinks from then
     // tooltips: what the mouse rests on (a slider, or kTipButton + a button), and since when
-    static constexpr int kTipButton = 100;
+    static constexpr int kTipButton = 100, kTipSpot = 1000;  // (kTipSpot on: something of the hardware bench's)
     int          tipItem_  = -1;
     double       tipSince_ = 0.0;
     int          noteSlider_ = -1;    // a note under a typed value (kept within the range), until noteUntil_

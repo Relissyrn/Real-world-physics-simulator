@@ -8,6 +8,8 @@ void App::drawCanvas() {
     beginLayer(overlayLayer_, canvas_);  // kept while the view and the labels stay as they are
     if (dropOpen_) {
         drawDropInfo();
+    } else if (benchOpen_) {
+        drawBenchInfo();
     } else {
         drawCursor3D();
         drawCanvasInfo();
@@ -215,16 +217,8 @@ void App::drawViewName(float x, float& y, float right) {
     y += 20.0f;
 }
 
-void App::drawCanvasInfo() {
-    const dp::Params& p = sim_.params();
-    const float x = canvas_.left + 16.0f, r = canvas_.right - 140.0f;
-    // A long heading ends left of the middle, where the framed pendulum stands upright (in the
-    // camera view a little left of it).
-    const float column = 0.5f * (canvas_.left + canvas_.right) - 44.0f;
-    float y = canvas_.top + 10.0f;
-    drawViewName(x, y, r);
-
-    y += infoText(setupName() + (isModified() ? L"  (modified)" : L""), x, y, column, 22.0f, kFontHeading, hex(theme::kText));
+// What the trails' colours and the arrows on the balls are, if they are shown.
+void App::drawKeys(float x, float& y, float right) {
     if (showTrail_) {  // the trails' speed scale
         y += 4.0f;
         const std::wstring label = L"Trail speed";
@@ -260,9 +254,22 @@ void App::drawCanvasInfo() {
         y += 18.0f;
         y += infoText(L"Forces per kilogram of ball, to one scale: the weight is g, and weight and pull add up to the "
                       L"ball's acceleration (but for the air's drag)",
-                      x, y, column, 17.0f, kFontSmall,
+                      x, y, right, 17.0f, kFontSmall,
                       hex(theme::kViewText, 0.85f));
     }
+}
+
+void App::drawCanvasInfo() {
+    const dp::Params& p = sim_.params();
+    const float x = canvas_.left + 16.0f, r = canvas_.right - 140.0f;
+    // A long heading ends left of the middle, where the framed pendulum stands upright (in the
+    // camera view a little left of it).
+    const float column = 0.5f * (canvas_.left + canvas_.right) - 44.0f;
+    float y = canvas_.top + 10.0f;
+    drawViewName(x, y, r);
+
+    y += infoText(setupName() + (isModified() ? L"  (modified)" : L""), x, y, column, 22.0f, kFontHeading, hex(theme::kText));
+    drawKeys(x, y, column);
     if (chaos_ && twinsSeeded_) {
         y += 8.0f;
         drawChaosCard(x + 8.0f, y);
@@ -396,7 +403,10 @@ void App::drawBadge(std::wstring label, const std::wstring& brief, uint32_t colo
         label = brief;
         w     = width(brief);
     }
-    const D2D1_RECT_F b = D2D1::RectF(right - w, canvas_.top + 14.0f, right, canvas_.top + 40.0f);
+    drawPill(D2D1::RectF(right - w, canvas_.top + 14.0f, right, canvas_.top + 40.0f), label, color);
+}
+
+void App::drawPill(const D2D1_RECT_F& b, const std::wstring& label, uint32_t color) {
     fillRound(b, 13.0f, hex(theme::kChip, 0.8f));
     fillRound(b, 13.0f, hex(color, 0.16f));
     strokeRound(b, 13.0f, hex(color, 0.6f));

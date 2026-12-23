@@ -79,6 +79,9 @@ void App::frameGoal() {
     // half way down).
     float left = std::min(74.0f, 0.125f * W), right = left;
     float top = std::min(16.0f, 0.04f * Hc), bottom = std::min(30.0f, 0.06f * Hc);
+    if (const D2D1_RECT_F scope = scopeRect(); benchOpen_ && scope.right > scope.left)
+        left = scope.right - canvas_.left + 10.0f;  // beside the scope
+    if (benchOpen_) bottom = std::min(46.0f, 0.11f * Hc);  // the electronics are in front of the stand
     if (dropOpen_) {  // the ruler's figures at the left, the gizmo at the right, the balls' names at the bottom
         left   = std::min(76.0f, 0.12f * W);
         right  = std::min(104.0f, 0.12f * W);
@@ -131,7 +134,7 @@ void App::frameAll() {
 // The view the program starts with (numpad 0): the rig from the front, a little to the right and above.
 // The balls of the ball drop fall side by side, so they are seen straight from the front.
 void App::cameraView() {
-    const float yaw = dropOpen_ ? 0.0f : kCameraYaw;
+    const float yaw = dropOpen_ ? 0.0f : benchOpen_ ? kBenchYaw : kCameraYaw;
     viewGoal_.yaw   = view_.yaw + static_cast<float>(std::remainder(yaw - view_.yaw, dp::kTwoPi));
     viewGoal_.pitch = dropOpen_ ? kDropPitch : kCameraPitch;
     cameraView_ = true;
@@ -225,13 +228,13 @@ std::wstring App::viewName() const {
 void App::updateCamera(double dt) {
     if (dropOpen_) return dropCamera(dt);
     const dp::Params& p = sim_.params();
-    rig_ = rigFor(p);
+    rig_ = rigFor(p, benchOpen_ ? benchRoom() : 0.0f);
     // The energy the view is framed for. Without motors the pendulum can only lose energy, so the view
     // is framed for what it has when it is started, thrown or changed, and stays put as it slows down
     // (it widens if the integrator's error adds energy). It stays as it is while a ball is held. The
     // agent's motors can take the pendulum anywhere.
     const double e = sim_.energy().total();
-    if (agentOn_ || !std::isfinite(e)) {
+    if (agentOn_ || benchOpen_ || !std::isfinite(e)) {
         frameEnergy_ = std::numeric_limits<double>::infinity();
     } else if (dragBall_ == 0 && (frameEnergyNew_ || e > frameEnergy_ * 1.002 + 1e-6)) {
         frameEnergy_    = e;
@@ -378,12 +381,25 @@ bool App::drawWorld() {
     };
     const uint32_t cBall1  = caster(ball1, ball1, rb1), cBall2 = caster(ball2, ball2, rb2);
     const uint32_t cRod1   = caster(pivot, ball1, rr1), cRod2 = caster(hub2, ball2, rr2);
-    const uint32_t cHub1   = caster(pivot, pivot, 0.85f * g.hubR), cHub2 = caster(hub2, hub2, 0.85f * g.hub2R);
-    const uint32_t cAxle1  = caster(bearing, pivot, g.axleR), cAxle2 = caster(ball1, hub2, g.axle2R);
+    // On the hardware bench its parts cast shadows, and the hubs and axles, which hardly show any, do not.
+    const bool     bench  = benchOpen_;
+    const uint32_t cHub1  = bench ? 0u : caster(pivot, pivot, 0.85f * g.hubR), cHub2 = bench ? 0u : caster(hub2, hub2, 0.85f * g.hub2R);
+    const uint32_t cAxle1 = bench ? 0u : caster(bearing, pivot, g.axleR), cAxle2 = bench ? 0u : caster(ball1, hub2, g.axle2R);
     const uint32_t cPost   = caster({0.0f, g.post.y, g.baseT}, {0.0f, g.post.y, g.H}, 1.1f * g.postHalf.x);
     const uint32_t cBlock  = caster(g.block, g.block, 1.2f * g.blockHalf.x);
-    const uint32_t cMotor1 = shoulder ? caster(motor1a, motor1b, 0.75f * g.u) : 0u;
-    const uint32_t cMotor2 = elbow ? caster(motor2a, motor2b, motor2R) : 0u;
+    auto cBody = [&](const Body& b) {  // as a capsule along its longest side
+        V3    a = b.ax, p = b.ay, q = b.az;
+        if (v3d::length(p) > v3d::length(a)) std::swap(a, p);
+        if (v3d::length(q) > v3d::length(a)) std::swap(a, q);
+        const float r = 0.45f * (v3d::length(p) + v3d::length(q)), len = v3d::length(a);
+        const V3    half = a * (std::max(0.0f, len - r) / std::max(len, 1e-6f));
+        return caster(b.c - half, b.c + half, r);
+    };
+    Body           body;
+    const uint32_t cMotor1 = shoulder ? caster(motor1a, motor1b, 0.75f * g.u) : bench && motorBody(0, body) ? cBody(body) : 0u;
+    const uint32_t cMotor2 = elbow ? caster(motor2a, motor2b, motor2R) : bench && motorBody(1, body) ? cBody(body) : 0u;
+    if (bench)
+        for (const Body& f : floorBodies()) cBody(f);  // (as many as there is room for)
     in.aoRect[0]  = g.base.x - g.baseHalf.x;  // the base plate darkens the floor around it
     in.aoRect[1]  = g.base.y - g.baseHalf.y;
     in.aoRect[2]  = g.base.x + g.baseHalf.x;
@@ -439,12 +455,13 @@ bool App::drawWorld() {
 
     // Every object has a thin dark outline. The arm being dragged has an orange one, like Blender's
     // active object, and the arm under the mouse a light one.
-    const int marked = dragBall_ ? dragBall_ : (nav_ == Nav::None ? hoverBall_ : 0);
+    const int pulled = grab_.spot.what == Spot::kBall ? grab_.spot.id : 0;  // on the hardware bench
+    const int marked = dragBall_ ? dragBall_ : pulled ? pulled : (nav_ == Nav::None ? hoverBall_ : 0);
     auto object = [&](v3d::Mesh m, const v3d::Placement& at, v3d::Material mat, uint32_t self, int arm) {
         mat.selfMask = self;
         renderer_.mesh(m, at, mat);
         if (arm != 0 && arm == marked)
-            renderer_.outline(m, at, v3d::rgba(dragBall_ ? theme::kSelect : 0xDDDDDD, 1.0f), (dragBall_ ? 2.0f : 1.5f) * s);
+            renderer_.outline(m, at, v3d::rgba(dragBall_ || pulled ? theme::kSelect : 0xDDDDDD, 1.0f), (dragBall_ || pulled ? 2.0f : 1.5f) * s);
         else
             renderer_.outline(m, at, v3d::Rgba{0.06f, 0.06f, 0.06f, 1.0f}, s);
     };
@@ -467,7 +484,23 @@ bool App::drawWorld() {
     object(v3d::kSphere, v3d::sphereAt(ball2, rr2), g.wire2 ? wire : alu, cRod2, 2);
     object(v3d::kSphere, v3d::sphereAt(ball2, rb2), balls[1], cBall2, 2);
 
+    if (bench) {
+        drawBenchBodies(cMotor1, cMotor2);
+        drawCables(cPost | cBlock | cRod1 | cMotor1 | cMotor2);
+    }
+
     // The motors' torques, as arcs around the bearings, in front of the arms they turn.
+    if (bench) {
+        const dp::State& st = sim_.state();
+        for (int j = 0; j < 2; ++j) {
+            const hw::Axis& a = benchRig_.axis[j];
+            if (!a.mounted) continue;
+            const double most     = std::max(a.type == hw::tStepper ? a.Kt * std::sqrt(2.0) * a.own : a.Kt * std::min(a.peak, a.own), 1e-6);
+            const float  ballDips = rb1 / (s * cam.pixelSize(std::max(cam.depthOf(ball1), 1e-3f)));
+            if (j == 0) queueTorque(pivot - V3{0.0f, g.e1 + 0.15f * g.u, 0.0f}, 26.0f, st.th1 + kPi, hwState_.a[0].torque / most, theme::kArm1);
+            else queueTorque(hub2 - V3{0.0f, g.e2 + 0.15f * g.u, 0.0f}, ballDips + 14.0f, st.th2 + kPi, hwState_.a[1].torque / most, theme::kArm2);
+        }
+    }
     if (env) {
         const dp::Drive& d  = sim_.drive();
         const dp::State& st = sim_.state();
@@ -543,10 +576,10 @@ bool App::drawWorld() {
 
     // Faintly, how far the balls can reach: the circle ball 1 moves on, and the one ball 2 reaches with
     // the arms in line, each as far round as the pendulum's energy takes it. They go all the way round
-    // when it can go over the top, and in agent mode, where the motors can take it anywhere.
+    // when it can go over the top, and in agent mode and on the hardware bench, where the motors can take it anywhere.
     const dp::Params& p        = sim_.params();
     const EnergyShape es       = energyShape(p);
-    const double      energy   = agentOn_ ? std::numeric_limits<double>::infinity() : sim_.energy().total();
+    const double      energy   = agentOn_ || benchOpen_ ? std::numeric_limits<double>::infinity() : sim_.energy().total();
     const double      limit[2] = {swingLimit(energy, es.a1), swingLimit(energy, es.a1 + es.a2)};
     const float       reach[2] = {static_cast<float>(p.arm[0].length), g.S}, plane[2] = {g.y1, g.y2};
     for (int r = 0; r < 2; ++r) {

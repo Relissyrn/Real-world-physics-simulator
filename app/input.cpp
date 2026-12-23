@@ -58,7 +58,8 @@ void App::updateHover() {
     hoverDrop_   = -1;
     hoverChart_  = false;
     hoverPhaseMode_ = -1;
-    if (!mouseInside_ || showHelp_ || activeSlider_ >= 0 || dragBall_ || scrubbing_ || nav_ != Nav::None) return;
+    hoverSpot_      = Spot{};
+    if (!mouseInside_ || showHelp_ || activeSlider_ >= 0 || dragBall_ || scrubbing_ || nav_ != Nav::None || grab_.spot.what != Spot::kNothing) return;
     if (overPanel(mouseX_)) {
         const D2D1_POINT_2F q = toPanel(mouseX_, mouseY_);
         hoverSlider_ = hitSlider(q, false);
@@ -67,10 +68,16 @@ void App::updateHover() {
     } else if (inCanvas(mouseX_, mouseY_)) {
         if (mapOpen_) return;
         hoverGizmo_ = hitGizmo(mouseX_, mouseY_);
-        if (hoverGizmo_ < 0 && GetKeyState(VK_MENU) >= 0) {
+        if (benchOpen_) {
+            if (hoverGizmo_ < 0) hoverSpot_ = benchSpot(mouseX_, mouseY_);
+            if (hoverSpot_.what == Spot::kBall) hoverBall_ = hoverSpot_.id;
+            hoverChart_ = hoverSpot_.what == Spot::kScope && overChart(mouseX_, mouseY_);
+        } else if (hoverGizmo_ < 0 && GetKeyState(VK_MENU) >= 0) {
             if (dropOpen_) hoverDrop_ = hitDrop(mouseX_, mouseY_);
             else hoverBall_ = hitBall(mouseX_, mouseY_);
         }
+    } else if (benchOpen_) {
+        hoverSpot_ = benchSpot(mouseX_, mouseY_);
     } else if (dropOpen_) {
         hoverChart_ = overChart(mouseX_, mouseY_);
         hoverDrop_  = hoverChart_ ? dropLaneAt(mouseY_) : hitDropCurve(mouseX_, mouseY_);
@@ -84,7 +91,12 @@ void App::updateHover() {
     }
     // A tooltip shows when the mouse rests on a slider or a button (drawTooltip); a timer wakes the
     // program to show it when nothing else is moving.
-    const int item = hoverSlider_ >= 0 ? hoverSlider_ : hoverButton_ >= 0 ? kTipButton + hoverButton_ : -1;
+    const int  spot  = static_cast<int>(hoverSpot_.what);
+    const bool tells = spot != Spot::kNothing && spot != Spot::kBoard && spot != Spot::kShelf;
+    const int  item  = hoverSlider_ >= 0   ? hoverSlider_
+                       : hoverButton_ >= 0 ? kTipButton + hoverButton_
+                       : tells             ? kTipSpot + spot * 1000000 + hoverSpot_.id * 10 + hoverSpot_.port + 1
+                                           : -1;
     if (item != tipItem_) {
         tipItem_  = item;
         tipSince_ = nowSeconds();
@@ -144,6 +156,7 @@ void App::onMouseDown(float x, float y, bool doubleClick) {
         }
         return;
     }
+    if (benchOpen_ && benchDown(x, y, doubleClick)) return;
     if (hoverPhaseMode_ >= 0) {  // the configuration chart: the path, or the Poincare section
         poincare_ = hoverPhaseMode_ == 1;
         return;
@@ -195,7 +208,10 @@ void App::onMouseMove(float x, float y) {
         tme.hwndTrack  = hwnd_;
         trackingMouse_ = TrackMouseEvent(&tme) != FALSE;
     }
-    if (activeSlider_ >= 0) {
+    if (grab_.spot.what != Spot::kNothing) {  // something of the hardware bench's
+        benchMove(x, y);
+        SetCursor(LoadCursorW(nullptr, cursorShape()));  // the window has the capture: no WM_SETCURSOR
+    } else if (activeSlider_ >= 0) {
         setSliderFromX(activeSlider_, toPanel(x, y).x);
     } else if (dragBall_) {
         dragTo(x, y);
@@ -228,6 +244,7 @@ void App::onMouseUp(float x, float y) {
         pressedButton_ = -1;
         if (hitButton(toPanel(x, y)) == button) activate(button);
     }
+    if (grab_.spot.what != Spot::kNothing) benchUp(x, y);
     if (dragBall_) endDrag();
     endScrub();
     if (nav_ != Nav::None && navButton_ == 1) endNav(true);
@@ -238,6 +255,25 @@ void App::onMouseUp(float x, float y) {
 void App::onNavButton(int button, bool down, float x, float y) {
     mouseX_ = x;
     mouseY_ = y;
+    if (benchOpen_ && !showHelp_) {  // over the bench's board either button moves the board
+        if (!down && grab_.spot.what == Spot::kBoard && grab_.spot.id == button) {
+            benchUp(x, y);
+            if (GetCapture() == hwnd_) ReleaseCapture();
+            return;
+        }
+        if (down && !focus_ && grab_.spot.what == Spot::kNothing && nav_ == Nav::None && x >= board_.left && x < board_.right && y >= board_.top &&
+            y < board_.bottom) {
+            grab_      = Grab{};
+            grab_.spot = {Spot::kBoard, button, -1};
+            grab_.x    = x;
+            grab_.y    = y;
+            grab_.dx   = boardX_;
+            grab_.dy   = boardY_;
+            SetCapture(hwnd_);
+            return;
+        }
+        if (grab_.spot.what != Spot::kNothing) return;
+    }
     if (!down) {
         if (nav_ != Nav::None && navButton_ == button) {
             endNav(false);
@@ -281,6 +317,7 @@ void App::endNav(bool apply) {
 void App::onCaptureLost() {
     activeSlider_  = -1;
     pressedButton_ = -1;
+    if (grab_.spot.what != Spot::kNothing) benchCancel();
     if (dragBall_) endDrag();
     endScrub();
     if (nav_ != Nav::None) endNav(false);
@@ -295,7 +332,10 @@ void App::onWheel(float x, float y, double notches, WPARAM keys) {
         else zoomBy(std::pow(1.2f, static_cast<float>(-notches)), true);
         return;
     }
-    if (!overPanel(x)) return;
+    if (!overPanel(x)) {
+        if (benchOpen_) benchWheel(x, y, notches);
+        return;
+    }
     if (panelMaxScroll() > 0.0f && hitSlider(toPanel(x, y), true) < 0) {  // the panel is taller than the window: scroll it
         panelScroll_ = std::clamp(panelScroll_ - static_cast<float>(notches) * 60.0f, 0.0f, panelMaxScroll());
         updateHover();
@@ -305,18 +345,36 @@ void App::onWheel(float x, float y, double notches, WPARAM keys) {
     if (id < 0) return;
     if (typing_ >= 0 && !endTyping(true)) endTyping(false);
     const bool   fine = (keys & (MK_SHIFT | MK_CONTROL)) != 0;
-    const double u    = valueToSlider(kSliders[id], paramValue(id)) + notches * (fine ? 0.002 : 0.01);
-    setParamValue(id, sliderToValue(kSliders[id], u));
+    const double was  = paramValue(id), u = valueToSlider(specOf(id), was) + notches * (fine ? 0.002 : 0.01);
+    double       v    = sliderToValue(specOf(id), u);
+    if (id >= kBench0 && benchField(id)) {  // (rounded, and at least one step of what it is rounded to)
+        const hw::Field& f = *benchField(id);
+        v                  = fieldRound(f, v);
+        if (v == was)
+            for (double by = 0.5; v == was && by < 1e4; by *= 2.0)
+                v = fieldRound(f, was + std::copysign(by * std::max(1e-3 * std::fabs(was), 1e-6), notches));
+    }
+    setParamValue(id, v);
 }
 
 void App::setSliderFromX(int id, float panelX) {
-    const double u = (panelX - sliderX0_[id]) / (sliderX1_[id] - sliderX0_[id]);
-    setParamValue(id, sliderToValue(kSliders[id], u));
+    const double u = (panelX - sliderX0_[id]) / (sliderX1_[id] - sliderX0_[id]), v = sliderToValue(specOf(id), u);
+    setParamValue(id, id >= kBench0 && benchField(id) ? fieldRound(*benchField(id), v) : v);
 }
 
 // The slider `step` after slider id (before it, if negative) among those the panel shows, going round.
 int App::nextSlider(int id, int step) const {
-    const int first = dropOpen_ ? kRunParams : 0, n = (dropOpen_ ? kParamCount : kRunParams) - first;
+    if (benchOpen_) {  // (as they stand on the panel, from top to bottom)
+        std::vector<int> shown;
+        for (int i = 0; i < kParamCount; ++i)
+            if (sliderRow_[i].bottom > sliderRow_[i].top) shown.push_back(i);
+        std::sort(shown.begin(), shown.end(), [this](int a, int b) { return sliderRow_[a].top < sliderRow_[b].top; });
+        const int count = static_cast<int>(shown.size());
+        for (int i = 0; i < count; ++i)
+            if (shown[i] == id) return shown[(i + step + count) % count];
+        return id;
+    }
+    const int first = dropOpen_ ? kRunParams : 0, n = (dropOpen_ ? kFixedParams : kRunParams) - first;
     return first + (id - first + step + n) % n;
 }
 
@@ -326,8 +384,10 @@ int App::nextSlider(int id, int step) const {
 // beyond the slider's range is kept within it, with a note saying so.
 void App::beginTyping(int id) {
     if (id < kRunParams) folded_[2] = false;
+    if (id >= kBench0 && !benchField(id)) return;
     typing_     = id;
-    typed_      = typedStart(id, paramValue(id), typedUnit_, typedUnitText_);
+    typed_      = id >= kBench0 ? fieldTyped(*benchField(id), paramValue(id), typedUnit_, typedUnitText_)
+                                : typedStart(id, paramValue(id), typedUnit_, typedUnitText_);
     caret_      = typed_.size();
     typedAll_   = true;
     typedBad_   = false;
@@ -338,17 +398,16 @@ void App::beginTyping(int id) {
 bool App::endTyping(bool apply) {
     if (typing_ < 0) return true;
     const int id = typing_;
-    if (apply) {
+    if (apply && (id < kBench0 || benchField(id))) {
         double v = 0.0;
-        if (!parseTyped(id, typed_, typedUnit_, v)) {
+        if (!(id >= kBench0 ? parseField(*benchField(id), typed_, typedUnit_, v) : parseTyped(id, typed_, typedUnit_, v))) {
             typedBad_   = true;
             caretSince_ = nowSeconds();
             return false;
         }
-        const SliderSpec& spec = kSliders[id];
-        if (v < spec.lo - 1e-9 * spec.hi || v > spec.hi * (1.0 + 1e-9)) {
-            note_       = std::wstring(spec.label) + L" was kept within its range: " + valueText(id, spec.lo) + L" to " +
-                    valueText(id, spec.hi);
+        const SliderSpec spec = specOf(id);
+        if (v < spec.lo - 1e-9 * std::fabs(spec.hi) || v > spec.hi + 1e-9 * std::fabs(spec.hi)) {
+            note_       = std::wstring(spec.label) + L" was kept within its range: " + textOf(id, spec.lo) + L" to " + textOf(id, spec.hi);
             noteSlider_ = id;
             noteUntil_  = nowSeconds() + 4.0;
             if (hwnd_) SetTimer(hwnd_, 2, 4100, nullptr);  // to take the note away
@@ -461,6 +520,7 @@ void App::onKey(WPARAM key, LPARAM lp) {
         return;
     }
     if (dropOpen_ && dropKey(key, (lp & (1 << 30)) != 0)) return;
+    if (benchOpen_ && benchKey(key, (lp & (1 << 30)) != 0, GetKeyState(VK_CONTROL) < 0)) return;
     if (GetKeyState(VK_CONTROL) < 0 && !(lp & (1 << 30))) {  // saving and sharing (not while a key repeats)
         switch (key) {
         case 'S': saveSetupDialog(); return;
@@ -515,6 +575,9 @@ void App::onKey(WPARAM key, LPARAM lp) {
     case 'D':
         if (!(lp & (1 << 30))) activate(kBtnDrop);  // (not while it repeats)
         break;
+    case 'W':
+        if (!(lp & (1 << 30))) activate(kBtnBench);
+        break;
     case 'A':      activate(kBtnAgent); break;
     case 'I':      activate(kBtnIntegrator); break;
     case 'C':
@@ -530,7 +593,8 @@ void App::onKey(WPARAM key, LPARAM lp) {
         break;
     case VK_TAB:  // not while a key repeats, nor while the mouse holds something the layout would move
     case VK_F11:
-        if ((lp & (1 << 30)) || activeSlider_ >= 0 || pressedButton_ >= 0 || dragBall_ || nav_ != Nav::None) break;
+        if ((lp & (1 << 30)) || activeSlider_ >= 0 || pressedButton_ >= 0 || dragBall_ || nav_ != Nav::None || grab_.spot.what != Spot::kNothing)
+            break;
         if (key == VK_TAB) setFocus(!focus_);
         else setFullscreen(!fullscreen_);
         break;
@@ -618,6 +682,7 @@ void App::onNumpad(int key) {
 
 void App::activate(int button) {
     if (dropOpen_ && dropActivate(button)) return;
+    if (benchOpen_ && benchActivate(button)) return;
     switch (button) {
     case kBtnPause:
         if (sim_.diverged()) {  // after a blow-up, Space restarts the run
@@ -636,6 +701,7 @@ void App::activate(int button) {
     case kBtnTrail: showTrail_ = !showTrail_; break;
     case kBtnAgent: setAgent(!agentOn_); break;
     case kBtnDrop:  openDrop(!dropOpen_); break;
+    case kBtnBench: openBench(!benchOpen_); break;
     case kBtnSaveSetup: saveSetupDialog(); break;
     case kBtnExportCsv: exportCsvDialog(); break;
     case kBtnOpenSetup: openSetupDialog(); break;
@@ -695,6 +761,11 @@ void App::dragTo(float x, float y) {
         st.th2 = angle;
     }
     st.w1 = st.w2 = 0.0;
+    if (benchOpen_) {  // a servo turns no further than its stops
+        angle -= dragBall_ == 1 ? st.th1 : st.th2;
+        benchWithin(st);
+        angle += dragBall_ == 1 ? st.th1 : st.th2;
+    }
     sim_.setState(st);
     const double now = nowSeconds();
     dragSamples_.push_back({now, angle});
@@ -734,6 +805,12 @@ void App::endDrag() {
 }
 
 LPCWSTR App::cursorShape() const {
+    if (benchOpen_) {
+        const Spot::What what = grab_.spot.what != Spot::kNothing ? grab_.spot.what : hoverSpot_.what;
+        if (what == Spot::kSplit) return IDC_SIZENS;
+        if (what == Spot::kBoard && grab_.spot.what == Spot::kBoard && grab_.moved) return IDC_SIZEALL;
+        if (what != Spot::kNothing && what != Spot::kBoard && what != Spot::kShelf && what != Spot::kScope) return IDC_HAND;
+    }
     if (nav_ != Nav::None && (gizmoPress_ < 0 || gizmoMoved_ || gizmoPress_ == 7 || gizmoPress_ == 8)) return IDC_SIZEALL;
     if (scrubbing_ || hoverChart_) return IDC_SIZEWE;
     if (dragBall_ || hoverBall_ || hoverDrop_ >= 0 || activeSlider_ >= 0 || hoverButton_ >= 0 || hoverGizmo_ >= 0 ||

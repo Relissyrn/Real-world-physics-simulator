@@ -34,7 +34,7 @@ bool App::drawFoldable(int which, const wchar_t* title, float& y) {
 }
 
 void App::drawSlider(int id, float y) {
-    const SliderSpec& spec = kSliders[id];
+    const SliderSpec spec = specOf(id);
     const float L = kPad, R = kPanelWidth - kPad;
     const float x0 = L + 122.0f, x1 = R - 96.0f, cy = y + 13.0f;
     sliderRow_[id] = D2D1::RectF(L - 6.0f, y, R + 6.0f, y + 26.0f);
@@ -44,7 +44,8 @@ void App::drawSlider(int id, float y) {
 
     const bool active = activeSlider_ == id, hot = active || hoverSlider_ == id;
     if (hot) fillRound(sliderRow_[id], 6.0f, hex(theme::kInk, 0.035f));
-    text(spec.label, D2D1::RectF(L, y, x0 - 8.0f, y + 26.0f), kFontBody, hex(hot ? theme::kText : theme::kMuted));
+    text(id < kBench0 ? std::wstring(spec.label) : fitted(spec.label, x0 - 14.0f - L, kFontBody), D2D1::RectF(L, y, x0 - 8.0f, y + 26.0f), kFontBody,
+         hex(hot ? theme::kText : theme::kMuted));
 
     const float u  = static_cast<float>(valueToSlider(spec, paramValue(id)));
     const float kx = x0 + (x1 - x0) * u;
@@ -81,13 +82,14 @@ void App::drawTyping(int id) {
 }
 
 // A small text button, placed left of `right` (which moves left past it).
-void App::drawLink(int id, float& right, float y, const std::wstring& label) {
+void App::drawLink(int id, float& right, float y, const std::wstring& label, bool accent) {
     const float       w = textWidth(label, kFontSmall);
     const D2D1_RECT_F r = D2D1::RectF(right - w - 10.0f, y, right, y + 20.0f);
     buttonRect_[id]     = r;
     const bool hot = hoverButton_ == id, down = pressedButton_ == id && hot;
     if (hot) fillRound(r, 4.0f, hex(theme::kInk, down ? 0.12f : 0.07f));
-    text(label, D2D1::RectF(r.left + 5.0f, y + 1.0f, r.right - 5.0f, y + 19.0f), kFontSmall, hex(hot ? theme::kText : theme::kMuted));
+    text(label, D2D1::RectF(r.left + 5.0f, y + 1.0f, r.right - 5.0f, y + 19.0f), kFontSmall,
+         hex(accent ? theme::kAccent : hot ? theme::kText : theme::kMuted));
     right = r.left - 2.0f;
 }
 
@@ -116,7 +118,8 @@ void App::drawPanel() {
     float y = 14.0f;
 
     // Title
-    text(dropOpen_ ? L"Ball Drop" : L"Double Pendulum", D2D1::RectF(L, y, R, y + 28.0f), kFontTitle, hex(theme::kText));
+    text(dropOpen_ ? L"Ball Drop" : benchOpen_ ? L"Hardware Bench" : L"Double Pendulum", D2D1::RectF(L, y, R, y + 28.0f), kFontTitle,
+         hex(theme::kText));
 #ifdef DP_REPLAY_CHECK
     liveText(wfmt(L"replay %u / %u missed", static_cast<unsigned>(gReplayChecks), static_cast<unsigned>(gReplayMisses)),
              D2D1::RectF(L, y, R, y + 28.0f), kFontSmallRight, hex(gReplayMisses ? theme::kBad : theme::kGood));
@@ -135,10 +138,11 @@ void App::drawPanel() {
     y += 25.0f;
 
     if (dropOpen_) drawDropPanel(y);
+    else if (benchOpen_) drawBenchPanel(y);
     else drawRunPanel(y);
     float full = y;
     for (int i = 0; i < 3; ++i)
-        if (folded_[i] && !dropOpen_) full += foldedH_[i];
+        if (folded_[i] && !dropOpen_ && !benchOpen_) full += foldedH_[i];
     if (std::fabs(y - panelContentH_) > 0.5f || std::fabs(full - panelFullH_) > 0.5f) relayout_ = true;  // (a section folded or opened)
     panelContentH_ = y;
     panelFullH_    = full;
@@ -271,7 +275,8 @@ void App::drawRunPanel(float& y) {
     drawSection(L"CONTROLS", y);
     {
         float right = R + 4.0f;
-        drawLink(kBtnDrop, right, y - 27.0f, L"Ball drop");
+        drawLink(kBtnDrop, right, y - 27.0f, L"Ball drop", true);  // (the other two worlds)
+        drawLink(kBtnBench, right, y - 27.0f, L"Hardware bench", true);
     }
     {
         const float gap = 7.0f, bw = (R - L - 4.0f * gap) / 5.0f;
@@ -327,7 +332,8 @@ void App::drawGifLink(float& right, float y) {
 }
 
 // A card left of the panel, beside what it is about: a slider or a button the mouse rests on, the slider
-// whose value is being typed (with how to type it), or a note about a value just typed.
+// whose value is being typed (with how to type it), or a note about a value just typed. For something on
+// the hardware bench it is beside the mouse.
 void App::drawTooltip() {
     if (showHelp_) return;
     const double now = nowSeconds();
@@ -338,18 +344,25 @@ void App::drawTooltip() {
     std::wstring       title, about, more, hint;
     D2D1_RECT_F        at{};  // panel coordinates
     D2D1_COLOR_F       hintColor = hex(theme::kFaint);
-    if (item < kTipButton) {
-        const SliderSpec& spec = kSliders[item];
-        const SliderInfo& info = kSliderInfo[item];
-        at                     = sliderRow_[item];
-        title                  = spec.label;
+    if (item >= kTipSpot) {
+        if (!benchTip(item, title, about, more, hint)) return;
+    } else if (item < kTipButton) {
+        if (item >= kBench0 && !benchField(item)) return;
+        const bool         bench = item >= kBench0;
+        const SliderSpec   spec  = specOf(item);
+        const std::wstring field = bench ? widen(benchField(item)->about) : std::wstring();
+        const SliderInfo   info  = bench ? SliderInfo{field.c_str(), item >= kBenchPart0 ? L"the catalogue's" : nullptr, fieldUnits(*benchField(item))}
+                                         : kSliderInfo[item];
+        at                       = sliderRow_[item];
+        title                    = spec.label;
         if (note) {
             about     = note_;
             hintColor = hex(theme::kWarn);
         } else {
             about = info.about;
-            more  = L"From " + valueText(item, spec.lo) + L" to " + valueText(item, spec.hi);
-            if (info.mark) more += L"  " U_DOT L"  the tick: " + std::wstring(info.mark) + L", " + valueText(item, spec.reference);
+            more  = L"From " + textOf(item, spec.lo) + L" to " + textOf(item, spec.hi);
+            if (info.mark && spec.reference >= spec.lo)
+                more += L"  " U_DOT L"  the tick: " + std::wstring(info.mark) + L", " + textOf(item, spec.reference);
             if (typing_ == item && noteSlider_ != item && now < noteUntil_) {  // about the slider typed before
                 hint      = note_;
                 hintColor = hex(theme::kWarn);
@@ -360,7 +373,8 @@ void App::drawTooltip() {
                 hintColor = hex(typedBad_ ? theme::kBad : theme::kMuted);
             } else {
                 hint = std::wstring(L"Click the value to type one  " U_DOT L"  double-click: ") +
-                       (dropOpen_ ? L"back to " + valueText(item, spec.reference) : std::wstring(L"the preset's value")) +
+                       (dropOpen_ || bench ? L"back to " + textOf(item, presetValue(item))
+                                           : std::wstring(benchOpen_ ? L"the value it started with" : L"the preset's value")) +
                        L"  " U_DOT L"  wheel: nudge it (Shift: finer)";
             }
         }
@@ -369,6 +383,8 @@ void App::drawTooltip() {
         at          = buttonRect_[b];
         if (dropTip(b, title, about, more, hint)) {
             // (the ball drop's own)
+        } else if (benchTip(item, title, about, more, hint)) {
+            // (the hardware bench's)
         } else if (b >= kBtnPreset0 && b < kBtnPreset0 + kPresetCount) {
             title = std::wstring(L"Preset: ") + kPresets[b - kBtnPreset0].name;
             about = kPresets[b - kBtnPreset0].blurb;
@@ -472,8 +488,13 @@ void App::drawTooltip() {
     const float lh = 16.5f;
     const float h  = pad + 20.0f + lh * static_cast<float>(aboutLines.size() + moreLines.size()) +
                     (hintLines.empty() ? 0.0f : 6.0f + lh * static_cast<float>(hintLines.size())) + pad - 2.0f;
-    const float right = panel_.left - 10.0f, left = std::max(8.0f, right - w);
-    const float top   = std::clamp(at.top * panelScale_ - panelScroll_ - 4.0f, 8.0f, std::max(8.0f, clientH_ - 8.0f - h));
+    float left = std::max(8.0f, panel_.left - 10.0f - w), top = at.top * panelScale_ - panelScroll_ - 4.0f;
+    if (item >= kTipSpot) {  // beside the shelf, or under the mouse (over it where there is no room)
+        const bool shelf = mouseX_ < shelf_.right;
+        left = shelf ? shelf_.right + 8.0f : std::clamp(mouseX_ + 14.0f, 8.0f, std::max(8.0f, clientW_ - 8.0f - w));
+        top  = shelf ? mouseY_ - 24.0f : mouseY_ + 24.0f + h > clientH_ - 8.0f ? mouseY_ - 18.0f - h : mouseY_ + 24.0f;
+    }
+    top = std::clamp(top, 8.0f, std::max(8.0f, clientH_ - 8.0f - h));
     const D2D1_RECT_F card = D2D1::RectF(left, top, left + w, top + h);
     fillRound(D2D1::RectF(card.left + 2.0f, card.top + 4.0f, card.right + 2.0f, card.bottom + 4.0f), 8.0f, hex(0x000000, theme::kShadowAlpha));
     fillRound(card, 8.0f, hex(theme::kSurface, 0.98f));
@@ -526,6 +547,7 @@ void App::drawHelp() {
         {L"P", L"Poincar\u00E9 section instead of the path: arm 2 each time arm 1 passes 0" U_DEG},
         {L"M", L"Map of chaos: how soon an arm flips, from any start; click it to start there"},
         {L"D", L"Ball drop: eight balls of different elastic force fall on perfectly smooth asphalt"},
+        {L"W", L"Hardware bench: drive the pendulum with motors, servos, computers and batteries"},
         {L"Ctrl+S  /  Ctrl+O", L"Save the set-up and the moment shown  /  open one (or drop a .dpsetup file)"},
         {L"Ctrl+E", L"Export the run's data as CSV: a row every 10 ms, up to the last 10 minutes"},
         {L"L", L"Light or dark theme"},
@@ -561,6 +583,30 @@ void App::drawHelp() {
         {L"Esc", L"One step back: this help, the ball up close, the ball drop"},
         {L"H,  F1", L"Show / hide this help"},
     };
+    static const Row kBenchRows[] = {
+        {L"Drag a part", L"From the shelf onto a joint or the board; onto a part of its kind: in its place"},
+        {L"Click a part", L"On the shelf: add it, wired up as far as it goes  " U_DOT L"  on the board or in the view: its values"},
+        {L"Drag a card", L"Move it  " U_DOT L"  onto the shelf: take it away  (wheel: zoom, double-click the board: show all)"},
+        {L"Drag from a dot", L"Wire two parts up; drag a wire's end away to unplug it, click a wire to pick it"},
+        {L"[  ]", L"The model before or after it in the catalogue; its wires stay where they fit"},
+        {L"Delete  /  Ctrl+D", L"Take the part or the wire picked away  /  another one like it"},
+        {L"1 " U_ENDASH L" 6", L"A rig to start with"},
+        {L"Drag a ball", L"While it runs: pull at it, against the motors  " U_DOT L"  paused: put it somewhere, or throw it"},
+        {L"Drag the ring", L"Where the end of the arms is to go  (Ctrl+drag: pull at the ball in it)"},
+        {L"Drag a slider", L"Change a value  (wheel: fine steps, double-click: the catalogue's, click the value: type it)"},
+        {L"Drag along the scope", L"Rewind: the last minute is kept, and replays exactly from any moment  " U_DOT L"  End: back to now"},
+        {L"Space  /  R", L"Pause and resume  /  start again, everything cold"},
+        {U_LEFT L"  " U_RIGHT L"  or  S", L"Step 1/60 s back or forward  (pauses; Shift: a whole second)"},
+        {L"+  /  " U_MINUS, L"Faster / slower time  (the keys next to 0, not the numpad's)"},
+        {L"Ctrl+Z  /  Ctrl+Y", L"Undo  /  redo"},
+        {L"Ctrl+S  /  Ctrl+O", L"Save the bench, the pendulum and the moment  /  open one  (Ctrl+C, Ctrl+V: as text)"},
+        {L"Ctrl+E", L"Export the run's data as CSV, with the motors' currents, temperatures and targets"},
+        {L"F  /  T  /  G", L"Arrows for velocity, weight and pull  /  the balls' trails  /  ghosts of the arms"},
+        {L"Tab  /  F11", L"The view alone, or everything  /  full screen"},
+        {L"F12  /  Shift+F12", L"Save a picture of the window  /  record a 4 s GIF of the 3D view; both are copied too"},
+        {L"W", L"Back to the pendulum, which waits as it was left; the bench stays as it is too"},
+        {L"H,  F1,  Esc", L"Show / hide this help  (Esc also lets go of what is picked, then closes the bench)"},
+    };
     static const wchar_t kPhysics[] =
         L"Each arm is a solid aluminium rod with a solid steel ball at its end, so its mass, centre of mass and "
         L"moment of inertia follow from real dimensions (a 1 kg steel ball is 62 mm across). The bearings have "
@@ -593,13 +639,27 @@ void App::drawHelp() {
         L"ones, 20% at worst. Real asphalt is rough: it sends a golf ball back to 61 to 65 cm from 1 m, not 75. drop_test.exe "
         L"makes these comparisons, and the README names the sources.";
 
+    static const wchar_t kHardware[] =
+        L"Every part is simulated as it is. A motor's winding has resistance and inductance and heats up; its torque follows the "
+        L"current, and its back-EMF grows with its speed. Gears have friction and play, and their teeth give. A stepper loses steps "
+        L"when it is overloaded. Drivers drop some volts, limit the current and trip when they get too hot; batteries sag and run "
+        L"down. The program runs on the computer you chose, as often as that manages, and knows the joints only by its sensors, "
+        L"with their steps, noise and lag.";
+    static const wchar_t kProgram[] =
+        L"Off lets go. Hold and Follow move the joints with a position loop; its gains are tuned for the motors and the pendulum, or set "
+        L"them yourself. Balance pushes the arms the way they swing until they have the energy to stand, and catches them with an "
+        L"optimal controller (LQR); a motor on the shoulder is enough for that. Manual gives each motor the share of its torque you "
+        L"choose. The catalogue's numbers come from the makers' data sheets where they give them, else they are estimates from "
+        L"similar parts; every one can be changed.";
+
     // Wrapped paragraphs, measured first so the box fits its contents.
-    const Row*   rows  = dropOpen_ ? kDropRows : kPendulumRows;
-    const size_t count = dropOpen_ ? sizeof(kDropRows) / sizeof(Row) : sizeof(kPendulumRows) / sizeof(Row);
+    const Row*   rows  = dropOpen_ ? kDropRows : benchOpen_ ? kBenchRows : kPendulumRows;
+    const size_t count = dropOpen_ ? sizeof(kDropRows) / sizeof(Row) : benchOpen_ ? sizeof(kBenchRows) / sizeof(Row)
+                         : sizeof(kPendulumRows) / sizeof(Row);
     const float  W = 720.0f, L = 30.0f, R = W - 30.0f;
     IDWriteTextLayout* para[2] = {};
     float              paraH[2] = {};
-    const wchar_t*     paraText[2] = {dropOpen_ ? kBounce : kPhysics, dropOpen_ ? kNumbers : kAgent};
+    const wchar_t*     paraText[2] = {dropOpen_ ? kBounce : benchOpen_ ? kHardware : kPhysics, dropOpen_ ? kNumbers : benchOpen_ ? kProgram : kAgent};
     for (int i = 0; i < 2; ++i) {
         const UINT32 n = static_cast<UINT32>(std::wcslen(paraText[i]));
         if (SUCCEEDED(dwrite_->CreateTextLayout(paraText[i], n, font_[kFontHelp], R - L, 2000.0f, &para[i]))) {
@@ -627,7 +687,8 @@ void App::drawHelp() {
         text(rows[i].what, D2D1::RectF(L + 160.0f, y, R, y + 22.0f), kFontBody, hex(theme::kText));
         y += 25.0f;
     }
-    const wchar_t* const kHeadings[2] = {dropOpen_ ? L"The bounce" : L"The physics", dropOpen_ ? L"Where the numbers come from" : L"Agent mode"};
+    const wchar_t* const kHeadings[2] = {dropOpen_ ? L"The bounce" : benchOpen_ ? L"The hardware" : L"The physics",
+                                         dropOpen_ ? L"Where the numbers come from" : benchOpen_ ? L"The program" : L"Agent mode"};
     for (int i = 0; i < 2; ++i) {
         y += 14.0f;
         text(kHeadings[i], D2D1::RectF(L, y, R, y + 24.0f), kFontHeading, hex(theme::kText));

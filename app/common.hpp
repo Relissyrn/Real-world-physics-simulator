@@ -48,6 +48,7 @@
 #include <vector>
 
 #include "../ball_drop.hpp"
+#include "../hw/review.hpp"
 #include "../pendulum_physics.hpp"
 #include "../rl/checkpoint.hpp"
 #include "../viewport3d.hpp"
@@ -68,6 +69,8 @@
 
 // Non-ASCII text is written as escapes so the source compiles the same with any compiler or code page.
 #define U_THETA  L"\u03B8"
+#define U_OHM    L"\u03A9"
+#define U_MICRO  L"\u00B5"
 #define U_OMEGA  L"\u03C9"
 #define U_RHO    L"\u03C1"
 #define U_TAU    L"\u03C4"
@@ -138,6 +141,12 @@ inline std::wstring energyShort(double joules) {
 }
 
 inline double wrapAngle(double a) { return std::remainder(a, dp::kTwoPi); }  // [-pi, pi]
+
+// In degrees as the hardware bench writes an angle: from -175 to 185, so that an arm that sways about upright keeps its sign.
+inline double writtenAngle(double radians) {
+    const double d = std::remainder(radians * 180.0 / kPi, 360.0);
+    return d < -175.0 ? d + 360.0 : d;
+}
 
 inline std::wstring angleText(double radians) { return wfmt(L"%+.1f" U_DEG, wrapAngle(radians) * 180.0 / kPi); }
 
@@ -300,6 +309,8 @@ struct Snapshot {
     double         nextControl = 0.0, uprightSince = -1.0, lqrHold = 0.0;
     bool           agentOn = false, lqrOn = false;
     double         trailFrom = -1.0;  // where the trail starts (it restarts when an arm's length changes)
+    std::shared_ptr<const hw::Bench> bench;     // on the hardware bench: what is on it, and the state of its parts
+    std::shared_ptr<const hw::State> hardware;
 };
 
 // ---- Theme ------------------------------------------------------------------------------
@@ -423,7 +434,10 @@ enum ParamId {
     kGravity, kLength1, kLength2, kBall1, kBall2, kRod1, kRod2, kFriction, kAir, kTimeScale, kTimeStep,
     kRunParams,  // how many the pendulum has; the ball drop's follow
     kDropHeight = kRunParams, kDropGravity, kDropAir, kDropPressure, kDropSpeed,
-    kParamCount
+    kFixedParams,  // the sliders of kSliders; the hardware bench's follow: its program's, and those of the part picked
+    kBench0     = kFixedParams,
+    kBenchPart0 = kBench0 + hw::gFields,
+    kParamCount = kBenchPart0 + hw::kMaxFields
 };
 
 enum class Mapping { Linear, Power, Log };
@@ -437,7 +451,7 @@ struct SliderSpec {
     double         reference;  // real-world reference value marked on the track (< lo: none)
 };
 
-const SliderSpec kSliders[kParamCount] = {
+const SliderSpec kSliders[kFixedParams] = {
     {L"Gravity",          0.5,  25.0,  Mapping::Linear, 1.0, 0.0,   9.81},   // m/s^2 (Earth)
     {L"Arm 1 length",     0.1,  2.0,   Mapping::Linear, 1.0, 0.0,   -1.0},   // m
     {L"Arm 2 length",     0.1,  2.0,   Mapping::Linear, 1.0, 0.0,   -1.0},   // m
@@ -464,7 +478,7 @@ struct SliderInfo {
     const wchar_t* units;
 };
 
-const SliderInfo kSliderInfo[kParamCount] = {
+const SliderInfo kSliderInfo[kFixedParams] = {
     {L"How fast things fall: 9.81 m/s" U_SQ L" on Earth, 1.62 on the Moon, 3.71 on Mars. Less gravity slows the swing, "
      L"by its square root.",
      L"Earth", L"m/s" U_SQ L", or type Earth, Moon, Mars, Venus or Jupiter"},
@@ -517,6 +531,12 @@ inline double valueToSlider(const SliderSpec& s, double v) {
 std::wstring valueText(int id, double v);
 std::wstring typedStart(int id, double v, double& unit, std::wstring& unitText);  // (app/params.cpp)
 bool         parseTyped(int id, const std::wstring& typed, double unit, double& v);
+// The same for a number of a part or of the program on the hardware bench (app/bench.cpp).
+std::wstring fieldText(const hw::Field& f, double v);
+std::wstring fieldTyped(const hw::Field& f, double v, double& unit, std::wstring& unitText);
+bool         parseField(const hw::Field& f, const std::wstring& typed, double unit, double& v);
+const wchar_t* fieldUnits(const hw::Field& f);  // the units it can be typed in
+double       fieldRound(const hw::Field& f, double v);
 
 // Physical parameters as shown on the sliders (friction in mN m s).
 inline double readParam(const dp::Params& p, int id) {
@@ -536,6 +556,7 @@ inline double readParam(const dp::Params& p, int id) {
 
 constexpr int kDropBalls = 8;  // bounce::eightBalls: these of them are special
 constexpr int kDropBasketball = 3, kDropSteel = 7;
+constexpr int kBenchFindings  = 6;  // the most of the bench's review shown at once
 
 enum ButtonId {
     kBtnPause,
@@ -560,7 +581,21 @@ enum ButtonId {
     kBtnDropAll,   // its balls: all of them, or one up close
     kBtnDropBall0,
     kBtnDropSlow = kBtnDropBall0 + kDropBalls,
-    kButtonCount
+    kBtnBench,       // the hardware bench, and back to the pendulum
+    kBtnBenchMode0,  // what its program does (hw::Mode), and the program's switches
+    kBtnBenchTune = kBtnBenchMode0 + hw::kModeCount,
+    kBtnBenchModel,
+    kBtnBenchSpare,
+    kBtnBenchPrev,  // the part picked: the model before it and after it, a copy, off the bench, all its values, its joint
+    kBtnBenchNext,
+    kBtnBenchCopy,
+    kBtnBenchRemove,
+    kBtnBenchAll,
+    kBtnBenchJoint0,
+    kBtnBenchJoint1,
+    kBtnBenchFix0,  // what the review offers to do
+    kBtnBenchFinding0 = kBtnBenchFix0 + kBenchFindings,  // what it says: a click picks the part
+    kButtonCount      = kBtnBenchFinding0 + kBenchFindings
 };
 
 enum FontId {
@@ -590,6 +625,7 @@ constexpr double kTrailSeconds = 3.5;     // simulated seconds of trail shown
 constexpr double kTrailDt      = 1.0 / 200.0;
 constexpr double kEnergyWindow = 20.0;    // simulated seconds shown in the energy chart
 constexpr double kEnergyDt     = 1.0 / 30.0;
+constexpr double kScopeWindow  = 10.0;    // simulated seconds shown in the hardware bench's scope
 constexpr double kPhaseWindow  = 30.0;    // simulated seconds of configuration-space path
 constexpr double kPhaseDt      = 1.0 / 40.0;
 // Rewind: a snapshot of the run every kSnapDt of simulated time, the last minute of them (and room
@@ -819,7 +855,8 @@ struct Rig {
     v3d::V3 block, blockHalf;
 };
 
-inline Rig rigFor(const dp::Params& p) {
+// room (m): between arm 1 and the bearing block, for a motor that rides on the elbow.
+inline Rig rigFor(const dp::Params& p, float room = 0.0f) {
     Rig g;
     const dp::Arm& a1 = p.arm[0];
     const dp::Arm& a2 = p.arm[1];
@@ -846,7 +883,7 @@ inline Rig rigFor(const dp::Params& p) {
     g.baseT = 0.6f * u;
     g.H = g.baseT + 0.12f * g.S + 0.05f + g.S + g.r2;  // hanging, ball 2 clears the base plate
     g.blockHalf = {0.9f * u, 0.8f * u, 0.9f * u};
-    g.block     = {0.0f, g.e1 + gap + g.blockHalf.y, g.H};
+    g.block     = {0.0f, g.e1 + gap + room + g.blockHalf.y, g.H};
     g.postHalf  = {0.6f * u, 0.6f * u, 0.5f * (g.H - g.baseT)};
     g.post      = {0.0f, g.block.y, 0.5f * (g.H + g.baseT)};
     const float front = g.y2 - g.e2 - 0.1f * g.S - 2.0f * u, back = g.block.y + g.blockHalf.y + 0.1f * g.S + 2.0f * u;
@@ -1028,6 +1065,7 @@ constexpr float kGizmoButton = 14.0f;
 constexpr int   kGizmoButtons = 5;  // under the gizmo: zoom, pan, camera view, orthographic, focus mode
 constexpr float kCameraYaw   = 0.42f;  // the camera view (numpad 0): from the front, a little right and above
 constexpr float kCameraPitch = 0.2f;
+constexpr float kBenchYaw    = 0.62f;  // on the hardware bench further round: the motors are behind the arms
 constexpr float kDropPitch   = 0.12f;  // the ball drop's: straight from the front, a little above
 // Agent mode closes the view in on the pendulum once it has balanced upright for kCloseUpAfter of
 // simulated time, with room for the arms to lean up to kCloseUpTilt either way. It counts as upright

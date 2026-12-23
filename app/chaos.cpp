@@ -284,7 +284,22 @@ void App::record(bool force) {
                         static_cast<float>(k.tip.x), static_cast<float>(k.tip.y), static_cast<float>(std::hypot(k.jointVel.x, k.jointVel.y)),
                         static_cast<float>(std::hypot(k.tipVel.x, k.tipVel.y)), static_cast<float>(e.kinetic),
                         static_cast<float>(e.potential), static_cast<float>(s.dissipated), static_cast<float>(sim_.motorWork()),
-                        static_cast<float>(d.shoulder), static_cast<float>(d.elbow)});
+                        static_cast<float>(d.shoulder), static_cast<float>(d.elbow), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
+        if (benchOpen_) {  // the motors by themselves (the mouse may pull too), and how the parts are
+            LogRow&               r = log_.back();
+            const hw::AxisState & a = hwState_.a[0], &b = hwState_.a[1];
+            r.u1 = static_cast<float>(a.torque);
+            r.u2 = static_cast<float>(b.torque);
+            r.ref1 = static_cast<float>(a.ref);
+            r.ref2 = static_cast<float>(b.ref);
+            r.amps1 = static_cast<float>(a.amps);
+            r.amps2 = static_cast<float>(b.amps);
+            r.heat1 = static_cast<float>(a.winding);
+            r.heat2 = static_cast<float>(b.winding);
+            r.volts = static_cast<float>(benchRig_.supplies ? hwState_.volts[0] : 0.0);
+            r.amps  = static_cast<float>(benchRig_.supplies ? hwState_.amps[0] : 0.0);
+            r.load  = static_cast<float>(benchRig_.loop > 0.0 ? benchRig_.busy / benchRig_.loop : 0.0);
+        }
         if (log_.size() > kLogMostRows + 6000) log_.erase(log_.begin(), log_.begin() + 6000);
     }
     if (force || t - lastPhaseT_ >= kPhaseDt) {
