@@ -24,13 +24,14 @@ using namespace hw;
 namespace {
 
 // The checks do not depend on each other and run at the same time, each on a thread of its own: what they have to say
-// is printed in order at the end.
-std::atomic<int>         gFailures{0};
-thread_local std::string tReport;
+// is printed in order at the end. (Each thread has only a pointer of its own, not a string: g++ on Windows can free a
+// thread's variables before it destroys them, and a string would then crash as its thread ends. That is GCC bug 80816.)
+std::atomic<int>          gFailures{0};
+thread_local std::string* tReport = nullptr;
 
 void result(bool ok, const char* name, const std::string& detail) {
-    tReport += std::string("  [") + (ok ? "PASS" : "FAIL") + "] " + name + '\n';
-    if (!detail.empty()) tReport += "         " + detail + '\n';
+    *tReport += std::string("  [") + (ok ? "PASS" : "FAIL") + "] " + name + '\n';
+    if (!detail.empty()) *tReport += "         " + detail + '\n';
     if (!ok) ++gFailures;
 }
 
@@ -732,9 +733,10 @@ int main() {
     std::vector<std::future<std::string>> checks;
     auto run = [&](auto check) {
         checks.push_back(std::async(std::launch::async, [check] {
-            tReport.clear();  // (a thread can be used again, with what the check before said)
+            std::string report;
+            tReport = &report;
             check();
-            return tReport;
+            return report;
         }));
     };
     run(testCatalogue);
@@ -758,7 +760,10 @@ int main() {
     run(testText);
     run(testBuilding);
     run(testReview);
-    for (std::future<std::string>& c : checks) std::printf("%s", c.get().c_str());
+    for (std::future<std::string>& c : checks) {
+        std::printf("%s", c.get().c_str());
+        std::fflush(stdout);  // (if a later check crashes, the log still shows how far it got)
+    }
     reportSpeed();
     std::printf("==============================\n");
     if (gFailures == 0) std::printf("All checks passed.\n");
