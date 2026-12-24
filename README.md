@@ -439,7 +439,8 @@ that puts them right: it adds the missing part and wires it.
 
 **Keeping it.** `Ctrl`+`S` saves the circuit as a small text file (`.circuit`), and `Ctrl`+`C` copies what is picked as
 text, to paste into another circuit or a message. *More* exports the circuit for SPICE (ngspice, LTspice) and the
-scope's data as CSV. The last circuit is there again the next time.
+scope's data as CSV. The last circuit is there again the next time; one that cannot be read is not lost, but kept as
+`%APPDATA%\Double Pendulum\unreadable.circuit`.
 
 | Input | Action |
 |---|---|
@@ -923,7 +924,8 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
 * **The mini-computers'** programs are translated into simple instructions, and each takes its time, so a pin changes
   at the moment its line is reached. A pin has the resistance of its transistors, a pull-up, a threshold with a
   hysteresis and two protection diodes, and the USB cable, the regulator and the rails with their capacitors are
-  simulated too.
+  simulated too. Numbers are as large and as exact as on the real board: 16 bits for an Uno's `int`, 32 for its decimals
+  and for MicroPython's.
 
 `circuit_tests.exe` checks this in less than a minute; named parts run on their own (`circuit_tests.exe diodes noise`).
 These are the latest results:
@@ -946,7 +948,8 @@ These are the latest results:
 | Frequency response | an RC filter; a resonant circuit from 100 Hz to 10 MHz | 0.707106 and −45.0000° at the corner; within 0.0003 of R/(R + jωL + 1/jωC) |
 | Motors | speed, starting current, run-up, load | 9600 rpm, 1.47 A, 28 ms, 5628 rpm at 3 mN·m, as in the formulas |
 | Heat | a lamp, a fuse, a resistor | the cold filament takes 14 times its current; a 1 A fuse melts after 26.6 ms at 3 A; 2.5 W burn a ¼ W resistor in 1.9 s |
-| Programs | Python; Arduino's C++ | the test program prints what CPython 3.11 prints; 31 results by C++'s rules for the Uno's 16-bit `int`; of 17 programs with a mistake, each is told with its line |
+| Programs | Python, MicroPython, Arduino's C++ | 23 programs print 1241 lines as the real thing does: CPython 3.11, g++, and for an Uno and MicroPython the rules of the C++ standard and of the makers' sources; of 17 programs with a mistake, each is told with its line |
+| Size | 1000 transistors at one supply; programs that ask for ever more memory, depth or time | each transistor within 7·10⁻⁹ V of one alone; 53 of 53 programs end with a message, and the simulator goes on |
 | Ready circuits | 40 values in 26 circuits | as the textbook formulas give them, within the tolerance of each |
 
 The parts are also measured the way their makers do it and compared with the data sheets: 268 numbers of 57 parts. All
@@ -974,6 +977,8 @@ typical one. No circuit has been compared with a real one on a table, though, an
   Wi-Fi, a camera. The programs know the greater part of their language, not all of it: Python has no sets, no `yield`,
   no `**kwargs`, no files and no integers beyond 64 bits. What is missing is told with its line. A computer is ready at
   once, unless you give it its time to start.
+* Size has an end: a sheet holds 3,000 parts and a circuit 50,000 unknown voltages and currents (those of 1,100
+  Raspberry Pis), and the lists and texts of a program 64 MB. What asks for more is refused in words.
 * Some numbers are typical ones for a part of that kind, as no data sheet was at hand or it does not say: the LEDs, the
   small motors, what a capacitor loses by itself, some of the Pico board's details, and how strong an ESP32's pins are
   (someone's measurement). Every number can be changed.
@@ -1032,7 +1037,7 @@ their own: `app_tests.exe bench rewind`.
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
-| Circuit lab | the 26 ready circuits run and are drawn, and each of their 312 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 151 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window |
+| Circuit lab | the 26 ready circuits run and are drawn, and each of their 312 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 151 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
 `smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
@@ -1522,7 +1527,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `hw/*.hpp` | The hardware bench's parts and what they do, header-only C++17 with the standard library only: `parts` (the catalogue), `bench` (parts, wires and the program, also as text), `rig` (the bench in numbers), `simulate` (motors, drivers, supplies, the computer's timing), `control` (the program), `review` (what is wrong, and how to fix it) |
 | `hardware_tests.cpp` | The checks of the simulated hardware (see [Hardware against its data sheets](#hardware-against-its-data-sheets)) |
 | `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix` and `device` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library` and `gadgets` (their programs), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units` |
-| `circuit_tests.cpp` | The checks of the circuit lab (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
+| `circuit_tests.cpp`, `circuit_tests_programs.hpp` | The checks of the circuit lab, and programs for its computers with what the real ones print (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |

@@ -31,7 +31,7 @@ public:
     void         word(At at);
     void         row(int line);
 
-    void put(const std::wstring& text);                                // in the place of the selection
+    bool put(const std::wstring& text);                                // in the place of the selection; false: it would get too long
     void type(wchar_t c);                                              // as WM_CHAR brings it
     bool key(unsigned key, bool shift, bool ctrl, int page);           // as WM_KEYDOWN does; false: it means nothing here
     void comment(const std::wstring& mark);                            // the selected lines become comments, or text again
@@ -51,6 +51,7 @@ private:
     void cut();                      // the selection
     void indent(bool out);
     int  width(int line) const { return static_cast<int>(lines_[static_cast<size_t>(line)].size()); }
+    size_t size() const;             // characters
 
     std::vector<std::wstring> lines_ = {std::wstring()};
     At                        caret_, anchor_;

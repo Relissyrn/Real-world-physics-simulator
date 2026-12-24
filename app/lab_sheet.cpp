@@ -102,6 +102,25 @@ void Lab::show(int part) {
     fitted_ = false;
 }
 
+void Lab::reveal() {
+    const ckt::Rect b = sheet_.bounds(picked_);
+    const Point     p = toWindow(static_cast<float>(b.x0), static_cast<float>(b.y0)), q = toWindow(static_cast<float>(b.x1), static_cast<float>(b.y1));
+    const float     m = 30.0f, foot = 38.0f;  // the row of tools
+    auto            by = [m](float from, float to, float lo, float hi) { return from < lo + m ? lo + m - from : to > hi - m ? hi - m - to : 0.0f; };
+    const float     dx = by(p.x, q.x, area_.left, area_.right), dy = by(p.y, q.y, area_.top, area_.bottom - foot);
+    if (dx == 0.0f && dy == 0.0f) return;
+    const bool fits = q.x - p.x < area_.right - area_.left - 2.0f * m && q.y - p.y < area_.bottom - foot - area_.top - 2.0f * m;
+    if (fitted_ || !fits || std::hypot(dx, dy) > 300.0f) return fit();
+    goal_   = {zoom_, panX_ + dx, panY_ + dy};
+    glides_ = true;
+    fitted_ = false;
+}
+
+bool Lab::roomForOne() {
+    if (sheet_.full()) a_.showNotice(wfmt(L"A sheet takes %d parts: there is no room for another one", static_cast<int>(ckt::Sheet::kMostParts)), true);
+    return !sheet_.full();
+}
+
 void Lab::look() { nets_ = sheet_.nets(); }
 
 Lab::Under Lab::under(float x, float y) const {
@@ -237,6 +256,7 @@ void Lab::twin() {
     }
     picked_ = ids;
     changed();
+    reveal();
 }
 
 void Lab::carry(ckt::Is is, bool dragged) {
@@ -253,6 +273,7 @@ void Lab::moveCarried(float x, float y) { carried_.part.at = spotAt(x, y); }
 void Lab::place(float x, float y) {
     moveCarried(x, y);
     const bool more = GetKeyState(VK_SHIFT) < 0 && !carried_.dragged;
+    if (!roomForOne()) return void(carried_.on = false);
     before(L"a new part");
     ckt::Part p = carried_.part;
     p.id        = 0;
@@ -531,6 +552,7 @@ void Lab::partMenu(float x, float y) {
         picked_ = {u.id};
         m.push_back({L"Wire", L"", nullptr, false, true});
         m.push_back({L"Voltage here on the scope", L"", [this, at = u.at] {
+                         if (!roomForOne()) return;
                          before(L"a probe");
                          ckt::Part p = ckt::makePart(ckt::Is::Probe, at);
                          p.trace     = ckt::kTraceVolts;
@@ -692,35 +714,71 @@ std::wstring Lab::tagText(const ckt::Part& p, int live) {
     return t;
 }
 
-// How badly words at r are in the way of something else. part: whose words they are; over: a wire runs behind them.
-double Lab::clash(const ckt::Rect& r, int part, bool& over) const {
-    double bad = 0.0;
-    for (const ckt::Wire& w : sheet_.wires)
-        for (size_t i = 0; i + 1 < w.pts.size(); ++i) {
-            const ckt::Spot a = w.pts[i], b = w.pts[i + 1];
-            const ckt::Rect q{static_cast<double>(std::min(a.x, b.x)) - 0.08, static_cast<double>(std::min(a.y, b.y)) - 0.08, static_cast<double>(std::max(a.x, b.x)) + 0.08,
-                              static_cast<double>(std::max(a.y, b.y)) + 0.08};
-            if (q.meets(r)) bad += 10.0, over = true;
-        }
-    for (size_t i = 0; i < sheet_.parts.size(); ++i) {
-        const ckt::Part& p = sheet_.parts[i];
-        const ckt::Rect  b = sheet_.box(p);
-        if (static_cast<int>(i) != part && b.meets(r)) bad += 25.0;
-        for (size_t k = 0; k < p.kind().pins.size(); ++k) {  // the leads from the body to the pins
-            const ckt::Spot s = p.pin(static_cast<int>(k));
-            const double    x = std::clamp(static_cast<double>(s.x), b.x0, b.x1), y = std::clamp(static_cast<double>(s.y), b.y0, b.y1);
-            const ckt::Rect q{std::min(x, static_cast<double>(s.x)) - 0.1, std::min(y, static_cast<double>(s.y)) - 0.1, std::max(x, static_cast<double>(s.x)) + 0.1, std::max(y, static_cast<double>(s.y)) + 0.1};
-            if (q.meets(r)) bad += 9.0, over = true;
+namespace {
+// What stands where on the sheet, by squares of it: words are only compared with their neighbours, however large the circuit is.
+class Crowd {
+public:
+    explicit Crowd(const ckt::Sheet& s) {
+        auto thin = [this](double x0, double y0, double x1, double y1, double half, double bad) {  // a line
+            add({{std::min(x0, x1) - half, std::min(y0, y1) - half, std::max(x0, x1) + half, std::max(y0, y1) + half}, bad, -1, true, false, 0});
+        };
+        for (const ckt::Wire& w : s.wires)
+            for (size_t i = 0; i + 1 < w.pts.size(); ++i) thin(w.pts[i].x, w.pts[i].y, w.pts[i + 1].x, w.pts[i + 1].y, 0.08, 10.0);
+        for (size_t i = 0; i < s.parts.size(); ++i) {
+            const ckt::Part& p = s.parts[i];
+            const ckt::Rect  b = s.box(p);
+            add({b, 25.0, static_cast<int>(i), false, false, 0});
+            for (size_t k = 0; k < p.kind().pins.size(); ++k) {  // the leads from the body to the pins
+                const ckt::Spot q = p.pin(static_cast<int>(k));
+                thin(std::clamp(static_cast<double>(q.x), b.x0, b.x1), std::clamp(static_cast<double>(q.y), b.y0, b.y1), q.x, q.y, 0.1, 9.0);
+            }
         }
     }
-    const ckt::Rect wide{r.x0 - 0.4, r.y0, r.x1 + 0.4, r.y1};  // (words side by side would be read as one)
-    for (const std::vector<ckt::Rect>& tag : tagsAt_)
-        for (const ckt::Rect& q : tag)
-            if (q.meets(wide)) bad += 30.0;
-    for (const ckt::Rect& q : netTagsAt_)
-        if (q.meets(wide)) bad += 30.0;
-    return bad;
-}
+    size_t words(const ckt::Rect& r) { return add({r, 30.0, -1, false, true, 0}); }
+    void   forget(size_t n) { all_[n].bad = 0.0; }
+
+    // How badly words at r are in the way of something else. part: whose words they are; over: a line runs behind them.
+    double clash(const ckt::Rect& r, int part, bool& over) {
+        const ckt::Rect wide{r.x0 - 0.4, r.y0, r.x1 + 0.4, r.y1};  // (words side by side would be read as one)
+        double          bad = 0.0;
+        ++question_;
+        squares(wide, [&](std::vector<size_t>& here) {
+            for (size_t n : here) {
+                Thing& t = all_[n];
+                if (t.asked == question_ || !t.at.meets(t.words ? wide : r) || (t.part >= 0 && t.part == part)) continue;
+                t.asked = question_;  // (it may be in several squares)
+                bad += t.bad;
+                over = over || t.line;
+            }
+        });
+        return bad;
+    }
+
+private:
+    struct Thing {
+        ckt::Rect at;
+        double    bad;   // how much it minds; 0: it is gone
+        int       part;  // whose body it is, or -1
+        bool      line, words;
+        unsigned  asked;
+    };
+    size_t add(const Thing& t) {
+        all_.push_back(t);
+        squares(t.at, [&](std::vector<size_t>& here) { here.push_back(all_.size() - 1); });
+        return all_.size() - 1;
+    }
+    template <class F>
+    void squares(const ckt::Rect& r, F f) {  // eight steps wide; what lies outside of them all belongs to the outermost
+        auto      of = [](double x) { return static_cast<int>(std::floor(std::clamp(x, -2400.0, 2400.0) / 8.0)) + 300; };
+        const int x0 = of(r.x0), x1 = of(r.x1), y1 = of(r.y1);
+        for (int y = of(r.y0); y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) f(squares_[y * 1000 + x]);
+    }
+    std::vector<Thing>                           all_;
+    std::unordered_map<int, std::vector<size_t>> squares_;
+    unsigned                                     question_ = 0;
+};
+}  // namespace
 
 // "50 mV, 1 kHz" as two lines, if there is no room for one.
 static bool halves(const std::wstring& s, std::wstring& first, std::wstring& second) {
@@ -742,11 +800,16 @@ void Lab::placeTags() {
         bool   on = false;
         double name = 0.0, whole = 0.0, half[2] = {0.0, 0.0};  // how wide: the name, the value in one line, the value in two
     };
-    std::vector<Words> all(sheet_.parts.size());
+    std::vector<Words>               all(sheet_.parts.size());
+    std::vector<std::vector<size_t>> there(all.size());  // the places in the crowd that a part's words take
+    Crowd                            crowd(sheet_);
     for (size_t i = 0; i < all.size(); ++i) {
         const ckt::Part& p = sheet_.parts[i];
         const ckt::Rect  b = sheet_.box(p);
-        if (ckt::isBoard(p.is)) tagsAt_[i].push_back({b.x0, b.y0 - 1.3, b.x0 + 0.2 + static_cast<double>(widthOf(fromUtf8(p.name), kFontKey) / kStep), b.y0 - 0.3});
+        if (ckt::isBoard(p.is)) {
+            tagsAt_[i].push_back({b.x0, b.y0 - 1.3, b.x0 + 0.2 + static_cast<double>(widthOf(fromUtf8(p.name), kFontKey) / kStep), b.y0 - 0.3});
+            crowd.words(tagsAt_[i][0]);
+        }
         if (p.name.empty() || ckt::isBoard(p.is) || p.is == ckt::Is::Ground || p.is == ckt::Is::Label || p.is == ckt::Is::Note) continue;
         std::wstring value = fromUtf8(ckt::valueOf(p)), first, second;
         if (p.is == ckt::Is::Voltmeter || p.is == ckt::Is::Ammeter) value = L"\u221200.00 mV";
@@ -770,7 +833,8 @@ void Lab::placeTags() {
             upright = upright || s.y < b.y0 - 0.2 || s.y > b.y1 + 0.2;
         }
         const double up = upright ? 4.0 : 0.0, by = upright ? 0.0 : 4.0;
-        tagsAt_[i].clear();
+        for (size_t n : there[i]) crowd.forget(n);
+        there[i].clear();
         std::vector<ckt::Rect> best;
         double                 least = 1e9;
         for (int two = 0; two < (w.half[0] > 0.0 ? 2 : 1); ++two) {
@@ -814,7 +878,7 @@ void Lab::placeTags() {
                 if (values == 2) at(y1, w.half[0]), at(y1 + line, w.half[1]);
                 bool   over = false;
                 double bad  = t.like + (two ? 1.5 : 0.0);
-                for (const ckt::Rect& q : r) bad += clash(q, static_cast<int>(i), over) + (!t.corner && b.meets(q) ? 6.0 : 0.0);
+                for (const ckt::Rect& q : r) bad += crowd.clash(q, static_cast<int>(i), over) + (!t.corner && b.meets(q) ? 6.0 : 0.0);
                 if (bad >= least - 1e-9) continue;
                 least = bad, best = r;
                 Tag& tag  = tags_[i];
@@ -824,6 +888,7 @@ void Lab::placeTags() {
             }
         }
         tagsAt_[i] = best;
+        for (const ckt::Rect& q : best) there[i].push_back(crowd.words(q));
     };
     // Each in turn takes the best place that the others leave; when all stand somewhere, each may think again.
     for (int round = 0; round < 3; ++round)
@@ -831,19 +896,20 @@ void Lab::placeTags() {
             if (all[i].on) place(i);
     if (!showNumbers_) return;
     // The voltage of each net, over the longest level stretch of its wires.
+    std::vector<std::vector<size_t>> wiresOf(static_cast<size_t>(nets_.count) + 1);
+    for (size_t i = 0; i < sheet_.wires.size() && i < nets_.wires.size(); ++i) wiresOf[static_cast<size_t>(std::clamp(nets_.wires[i], 0, nets_.count))].push_back(i);
     for (int n = 1; n <= nets_.count; ++n) {
         double    best = 4.0;
         Tag       tag;
         ckt::Rect where;
-        for (size_t i = 0; i < sheet_.wires.size() && i < nets_.wires.size(); ++i) {
-            if (nets_.wires[i] != n) continue;
+        for (size_t i : wiresOf[static_cast<size_t>(n)]) {
             const std::vector<ckt::Spot>& q = sheet_.wires[i].pts;
             for (size_t k = 0; k + 1 < q.size(); ++k) {
                 if (q[k].y != q[k + 1].y) continue;
                 const double    l = std::abs(q[k].x - q[k + 1].x), x = 0.5 * (q[k].x + q[k + 1].x), y = q[k].y - 0.62;
                 const ckt::Rect r{x - 1.7, y - 0.42, x + 1.7, y + 0.42};
                 bool            over = false;
-                const double    good = std::min(l, 9.0) - 0.5 * clash(r, -1, over);
+                const double    good = std::min(l, 9.0) - 0.5 * crowd.clash(r, -1, over);
                 if (l < 2.0 || good <= best - 3.0 || (tag.on && good <= best)) continue;
                 best      = good;
                 tag.on    = true;
@@ -852,7 +918,7 @@ void Lab::placeTags() {
                 where     = r;
             }
         }
-        if (tag.on) netTags_.push_back(tag), netTagsAt_.push_back(where);
+        if (tag.on) netTags_.push_back(tag), netTagsAt_.push_back(where), crowd.words(where);
     }
 }
 
@@ -1161,7 +1227,7 @@ void Lab::drawMistake() {
     edge(boxOf(x, y, w, h), 8.0f, hex(theme::kBad), 1.5f);
     write(L"The simulation cannot go on", boxOf(x + 14.0f, y + 6.0f, w - 28.0f, 20.0f), kFontKey, hex(theme::kBad));
     for (size_t i = 0; i < lines.size(); ++i) write(lines[i], boxOf(x + 14.0f, y + 26.0f + 18.0f * static_cast<float>(i), w - 28.0f, 18.0f), kFontBody, hex(theme::kText));
-    button(boxOf(x + w - 104.0f, y + 0.5f * h - 14.0f, 92.0f, 28.0f), {wMistake, 0, 0}, L"Start again", false, [this] { restart(); });
+    if (!live_.engine() || !live_.engine()->tooLarge()) button(boxOf(x + w - 104.0f, y + 0.5f * h - 14.0f, 92.0f, 28.0f), {wMistake, 0, 0}, L"Start again", false, [this] { restart(); });
 }
 
 void Lab::drawSheet() {

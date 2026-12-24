@@ -9,6 +9,7 @@
 #include "circuit/examples.hpp"
 #include "circuit/field.hpp"
 #include "circuit/review.hpp"
+#include "circuit_tests_programs.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -879,12 +880,12 @@ struct Ran {
     int         line = 0;
     double      end  = 0.0;
 };
-Ran runs(const std::string& text, Language language, double seconds, NoPins& pins, const std::string& typed = "", double stop = kNever) {
+Ran runs(const std::string& text, Language language, double seconds, NoPins& pins, const std::string& typed = "", double stop = kNever, int intBits = 0) {
     Program     p;
     ScriptError e;
     Pace        pace;
     Ran         r;
-    if (language == Language::Arduino) pace.intBits = 16;
+    if (language == Language::Arduino) pace.intBits = intBits ? intBits : 16;
     if (!p.load(text, language, pins, pace, e)) return r.mistake = e.text, r.line = e.line, r;
     p.start(0.0);
     if (!typed.empty()) p.type(typed);
@@ -1009,6 +1010,111 @@ finally
     result(s.printed.find("Who? Ada\nHello Ada\nstopped\ndone\n") != std::string::npos && ons == 3 && beat, "Threads, sleep, input and Ctrl+C", say("%d flashes in one second, 0.4 s apart; ended at %.3f s", ons, s.end));
 }
 
+// Programs whose result is known: what they print must be what the real thing prints.
+void testPrograms() {
+    std::string wrong;
+    int         lines = 0, programs = 0;
+    for (const Reference& p : kReferences) {
+        NoPins            pins;
+        const bool        sketch = p.language == Language::Arduino;
+        const Ran         ran    = runs(p.text, p.language, sketch ? 5.0 : 60.0, pins, "", kNever, p.intBits);
+        const std::string want   = p.prints;
+        std::string       got    = ran.printed;
+        if (sketch) got.erase(std::remove(got.begin(), got.end(), '\r'), got.end());
+        got = got.substr(0, got.rfind("(the program has ended)"));
+        size_t at = 0, from = 0;
+        int    line = 1;
+        while (at < want.size() && at < got.size() && want[at] == got[at])
+            if (want[at++] == '\n') ++line, from = at;
+        ++programs, lines += static_cast<int>(std::count(want.begin(), want.end(), '\n'));
+        const auto here = [from](const std::string& s) { return "'" + s.substr(std::min(from, s.size()), s.find('\n', from) - from) + "'"; };
+        if (at < want.size() || at < got.size() || !ran.mistake.empty()) wrong += say(" [%s, line %d: ", p.name, line) + here(got) + ", not " + here(want) + " " + ran.mistake + "]";
+    }
+    result(wrong.empty(), "Programs print what the real thing prints", say("%d programs, %d lines", programs, lines) + wrong);
+}
+
+// Programs that ask for too much end with a message; without the limits they would end the simulator, or never.
+void testGreedy() {
+    const auto times = [](const char* what, int n) {
+        std::string s;
+        for (int i = 0; i < n; ++i) s += what;
+        return s;
+    };
+    const Language    py = Language::Python, ino = Language::Arduino;
+    const std::string setup = "void setup() { int x = 1; ", rest = " }\nvoid loop() {}\n";
+    struct Row {
+        Language    language;
+        std::string text;
+        const char* says;  // in its message, or, if there is none, in what it prints
+    };
+    const std::vector<Row> rows = {
+        // Memory
+        {py, "a = [0] * 1000000000\n", "MemoryError"},
+        {py, "s = 'x' * 2000000000\n", "MemoryError"},
+        {py, "s = 'ab'\nwhile True:\n    s = s + s\n", "MemoryError"},
+        {py, "a = [1, 2]\nwhile True:\n    a.extend(a)\n", "MemoryError"},
+        {py, "a = []\nwhile True:\n    a = [a, a]\n", "MemoryError"},
+        {py, "a = list(range(1000000000))\n", "MemoryError"},
+        {py, "a = [[0] * 1000 for i in range(1000000)]\n", "MemoryError"},
+        {py, "d = {}\ni = 0\nwhile True:\n    d[i] = str(i)\n    i += 1\n", "MemoryError"},
+        {py, "x = 'a' * 1000000\nwhile True:\n    x = x.replace('a', 'bab')\n", "MemoryError"},
+        {py, "x = ['a' * 500000] * 1000\nprint(len(''.join(x)))\n", "MemoryError"},
+        {py, "print(len('x'.ljust(2000000000)))\n", "MemoryError"},
+        {py, "s = '{0:>100000}' * 1000\nprint(len(s.format(5)))\n", "MemoryError"},
+        {py, "print('%2000000000d' % 5)\n", "ValueError"},
+        {py, "print(f'{5:2000000000d}')\n", "ValueError"},
+        {py, "class A:\n    pass\na = A()\ni = 0\nwhile True:\n    hasattr(a, 'an attribute that nobody has, number ' + str(i))\n    i += 1\n", "MemoryError"},
+        {py, "import threading, time\nwhile True:\n    threading.Thread(target=time.sleep, args=(1000,)).start()\n", "can't start new thread"},
+        {py, "a = []\ntry:\n    while True:\n        a.append('x' * 1000)\nexcept MemoryError:\n    a = []\nb = [0] * 10000\nprint('goes on', len(b))\n", "goes on 10000"},
+        {ino, "int a[1000000000];\n" + setup + rest, "cannot have this length"},
+        {ino, "int a[1000][1000][1000];\n" + setup + rest, "so many elements"},
+        {ino, "String s = \"ab\";\nvoid setup() { while (true) s = s + s; }\nvoid loop() {}\n", "too long"},
+        // Depth
+        {py, "def f(n):\n    return f(n + 1)\nf(0)\n", "RecursionError"},
+        {ino, "int f(int n) { return f(n + 1); }\nvoid setup() { f(0); }\nvoid loop() {}\n", "too deeply"},
+        {py, "class A:\n    def __str__(self):\n        return str(self)\nprint(A())\n", "RecursionError"},
+        {py, "class A:\n    def __repr__(self):\n        return f'{[self]}'\nprint([A()])\n", "RecursionError"},
+        {py, "def f(x):\n    return sorted([x], key=f)\nf(1)\n", "RecursionError"},
+        {py, "a = []\nb = []\nfor i in range(30000):\n    a = [a]\n    b = [b]\nprint(a == b)\n", "RecursionError"},
+        {py, "a = ()\nfor i in range(30000):\n    a = (a,)\nprint({a: 1})\n", "RecursionError"},
+        {py, "x = [1]\nfor i in range(30000):\n    x = [x]\nx = 0\nprint('gone')\n", "gone"},
+        {py, "class A(Exception):\n    pass\ne = A('x')\nfor i in range(10000):\n    e = A(e)\nprint(len(str(e)) < 1000, len(repr([e])) < 1000)\n", "True True"},
+        // What would take for ever
+        {py, "x = [1]\nfor i in range(60):\n    x = [x, x]\nprint(x == [x, x])\nprint(x)\n", "RuntimeError"},
+        {py, "a = [0] * 50000\nprint(sorted([a] * 50000) == 5)\n", "RuntimeError"},
+        {py, "x = 'a' * 1000000\ny = 'a' * 500000 + 'b'\nprint(y in x)\n", "RuntimeError"},
+        {py, "def f(x):\n    for i in range(100000):\n        x += 1\n    return x\nprint(sorted(range(100000), key=f)[0])\n", "takes too long"},
+        {py, "print(2 ** 100000)\n", "OverflowError"},
+        // Programs that are nested too deeply, or too long
+        {py, "x = " + times("(", 20000) + "1" + times(")", 20000) + "\n", "nested too deeply"},
+        {py, "x = " + times("[", 20000) + times("]", 20000) + "\n", "nested too deeply"},
+        {py, "f = 1\nprint(f'{" + times("(", 20000) + "f" + times(")", 20000) + "}')\n", "nested too deeply"},
+        {py, "x = 1" + times(" + 1", 20000) + "\n", "too long"},
+        {py, "x = " + times("not ", 20000) + "1\n", "nested too deeply"},
+        {py, "x = " + times("-", 20000) + "1\n", "nested too deeply"},
+        {py, "x = " + times("1 if 1 else ", 10000) + "1\n", "nested too deeply"},
+        {py, "x = " + times("lambda: ", 10000) + "1\n", "nested too deeply"},
+        {py, "x = 'a'" + times(".strip()", 10000) + "\n", "too long"},
+        {py, "x = 5\nif x == 0:\n    print(0)\n" + times("elif x == 1:\n    pass\n", 5000), "nested too deeply"},
+        {ino, setup + "x = " + times("(", 20000) + "1" + times(")", 20000) + ";" + rest, "nested too deeply"},
+        {ino, setup + times("{", 20000) + times("}", 20000) + rest, "nested too deeply"},
+        {ino, setup + times("if (x) ", 10000) + "x = 2;" + rest, "nested too deeply"},
+        {ino, setup + "x = " + times("x ? 1 : ", 10000) + "2;" + rest, "nested too deeply"},
+        {ino, setup + "x = " + times("(int)", 10000) + "x;" + rest, "nested too deeply"},
+        {ino, setup + "x = " + times("x, ", 20000) + "2;" + rest, "too long"},
+        {ino, "#define A B\n#define B A\n" + setup + "x = A;" + rest, "uses itself"},
+        {ino, "#define A B B B B B B B B\n#define B C C C C C C C C\n#define C D D D D D D D D\n#define D E E E E E E E E\n#define E F F F F F F F F\n#define F G G G G G G G G\n#define G H H H H H H H H\n#define H 1\n" + setup + "x = A;" + rest, "too long"},
+        {ino, "int a" + times("[1]", 20000) + ";\n" + setup + rest, "so many dimensions"}};
+    std::string wrong;
+    for (const Row& row : rows) {
+        NoPins    pins;
+        const Ran ran = runs(row.text, row.language, 20.0, pins);
+        if ((ran.mistake.empty() ? ran.printed : ran.mistake).find(row.says) != std::string::npos) continue;
+        wrong += " [" + row.text.substr(0, 60) + "...: " + (ran.mistake.empty() ? "no message" : ran.mistake) + "]";
+    }
+    result(wrong.empty(), "Programs that ask for too much end with a message", say("%d of them", static_cast<int>(rows.size())) + wrong);
+}
+
 void testSketch() {
     // 16-bit numbers as on an ATmega328P (int, unsigned, float for double).
     static const char* const kText = R"INO(void setup() {
@@ -1046,7 +1152,7 @@ void loop() {}
 65531
 0
 1
-0.1000000015
+0.1000000000
 1
 2.502
 -28772
@@ -2903,6 +3009,70 @@ void testReview() {
     result(bad.empty(), "Mistakes are found, and the remedies help", say("%d kinds found, %d of them mended%s", found, mended, bad.c_str()));
 }
 
+// Large circuits work like small ones, and those that are too large are refused in words.
+void testLarge() {
+    // A thousand emitter followers at one supply: each is as if it were alone.
+    const auto follower = [](Rig& r, int k) {
+        const int base = 2 + 2 * k, emitter = base + 1;
+        r.resistor(1e4 + 10.0 * k, 1, base), r.resistor(1e3, emitter, 0), r.model(Is::Npn, "2N3904", {1, base, emitter}, {{"rise", 1e-3}});
+    };
+    Rig many;
+    many.volts(9.0, 1);
+    for (int k = 0; k < 1000; ++k) follower(many, k);
+    bool   rests = many.rest();
+    double worst = 0.0;
+    for (int k = 0; k < 1000; k += 111) {
+        Rig one;
+        one.volts(many.v(1), 1), one.resistor(1e4 + 10.0 * k, 1, 2), one.resistor(1e3, 3, 0), one.model(Is::Npn, "2N3904", {1, 2, 3}, {{"rise", 1e-3}});
+        rests = rests && one.rest();
+        worst = std::max({worst, std::fabs(many.v(2 + 2 * k) - one.v(2)), std::fabs(many.v(3 + 2 * k) - one.v(3))});
+    }
+    result(rests && worst < 1e-6, "A large circuit is like many small ones", say("1000 transistors with %d unknowns: within %.1g V of one alone", many.e.unknowns(), worst));
+
+    // A capacitor is being charged when 1200 Raspberry Pis are put beside it: too many. Then they go again.
+    Draft d("", "");
+    d.put(Is::Battery, "BT1", 0, 6, 0, {{"volts", 9.0}}), d.put(Is::Resistor, "R1", 6, 0, 0, {{"ohms", 1e4}}), d.put(Is::Capacitor, "C1", 12, 6, 1, {{"farads", 1e-4}});
+    d.wire("BT1.+ 0,0 R1.1"), d.wire("R1.2 12,0 C1.1"), d.wire("C1.2 12,12 0,12 BT1.-"), d.ground(0, 12);
+    const Sheet s = d.done();
+    Live        l, twin;
+    for (Live* k : {&l, &twin}) k->window(1.0), k->update(s), k->run(0.4, 10.0);
+    Sheet crowd = s;
+    for (int i = 0; i < 1200; ++i) {
+        Part p = makePart(Is::Pi5, {60 + 40 * (i % 40), 60 * (i / 40)});
+        p.name = say("PI%d", i + 1);
+        crowd.add(p);
+    }
+    l.update(crowd);
+    const double      went = l.run(0.1, 1.0);
+    const std::string why  = l.error();
+    review(l);
+    const Chart a = bode(crowd, 0, 10.0, 1e3, 11);
+    l.update(s);
+    for (Live* k : {&l, &twin}) k->run(0.4, 10.0);  // (every change makes a first small step of its own, of less than a microsecond)
+    const int    c   = placeOf(s, "C1");
+    const double off = std::fabs(l.across(c) - twin.across(c)), closed = 9.0 * (1.0 - std::exp(-twin.time() / 1.0));
+    result(d.trouble.empty() && went == 0.0 && why.find("too large to simulate") != std::string::npos && !a.error.empty() && l.error().empty() && std::fabs(l.time() - twin.time()) < 1e-5 && off < 1e-4 && std::fabs(twin.across(c) - closed) < 0.01,
+           "Too large a circuit is refused, and goes on when it is small again", say("%s After that %.2f s and %.3f V, as if nothing had happened %s", why.c_str(), l.time(), l.across(c), d.trouble.c_str()));
+
+    // Equations in which everything touches everything: given up, not calculated for ever.
+    Lu<double>          lu;
+    std::vector<double> g;
+    const auto          fill = [&](int n) {
+        lu.clear(n), g.assign(1, 0.0);
+        for (int i = 1; i <= n; ++i)
+            for (int j = 1; j <= n; ++j) {
+                const size_t at = static_cast<size_t>(lu.slot(i, j));
+                if (g.size() <= at) g.resize(at + 1, 0.0);
+                g[at] += i == j ? 2.0 * n : 1.0 / (i + j);
+            }
+        return lu.factor(g);
+    };
+    const bool          gave = !fill(600) && lu.dense(), small = fill(3) && !lu.dense();
+    std::vector<double> x = {0.0, 6.0 + 1.0 / 3.0 + 0.25, 1.0 / 3.0 + 6.0 + 0.2, 0.25 + 0.2 + 6.0};  // (the sums of the rows: all of them are 1)
+    if (small) lu.solve(x);
+    result(gave && small && std::fabs(x[1] - 1.0) + std::fabs(x[2] - 1.0) + std::fabs(x[3] - 1.0) < 1e-12, "Equations that are too dense are given up", say("600 unknowns, each with all others; then 3 are solved"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2912,10 +3082,10 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, std::function<void()>>> all = {
         {"matrix", testMatrix}, {"resistors", testResistors}, {"charging", testCharging}, {"ringing", testRinging}, {"sine", testSineAndResponse}, {"noise", testNoise}, {"coils", testCoils}, {"lines", testLines},
         {"plates", testPlatesAndWires}, {"diodes", testDiodes}, {"rectifier", testRectifier}, {"transistors", testTransistors}, {"mosfets", testMosfets}, {"opamps", testOpAmps}, {"logic", testTimerAndLogic},
-        {"power", testPower}, {"motors", testMotors}, {"relay", testRelayLampFuse}, {"transformers", testTransformers}, {"battery", testBatteryAndHeat}, {"speaker", testSpeakerAndCrystal}, {"python", testPython}, {"sketch", testSketch}, {"boards", testBoards}, {"limits", testBoardLimits}, {"catalogue", testCatalogue}, {"catalogue", testSoldValues},
+        {"power", testPower}, {"motors", testMotors}, {"relay", testRelayLampFuse}, {"transformers", testTransformers}, {"battery", testBatteryAndHeat}, {"speaker", testSpeakerAndCrystal}, {"python", testPython}, {"sketch", testSketch}, {"programs", testPrograms}, {"greedy", testGreedy}, {"boards", testBoards}, {"limits", testBoardLimits}, {"catalogue", testCatalogue}, {"catalogue", testSoldValues},
         {"makers", testDiodeSheets}, {"makers", testTransistorSheets}, {"makers", testMosfetSheets}, {"makers", testChipSheets}, {"makers", testPowerSheets}, {"makers", testPinSheets},
         {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges},
-        {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview}};
+        {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview}, {"large", testLarge}};
     const std::string wanted = argc > 1 ? argv[1] : "";  // one of them alone: circuit_tests.exe diodes
     const bool        times  = wanted == "times";        // how long each took
     gTable = wanted == "makers";

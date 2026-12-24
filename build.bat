@@ -23,6 +23,9 @@ rem          circuit_tests.exe (the circuit lab against the laws of electricity,
 rem          textbook results and data sheets),
 rem          learning_check.exe (does the agent really learn, does it cheat?).
 rem  smoke_test.ps1 then starts the simulator, closes it and checks it ran.
+rem
+rem  Keep this file's Windows line ends (CR LF): with others cmd can miss a label,
+rem  and a build that failed looked like one that worked.
 rem ===========================================================================
 setlocal EnableExtensions
 cd /d "%~dp0"

@@ -22,7 +22,7 @@ namespace {
 constexpr double kLibrary = 2e-5;    // s that a call of gpiozero takes: it is written in Python itself
 constexpr double kSound   = 343.26;  // m/s, as gpiozero reckons
 
-std::string& text(const Value& v) { return static_cast<Str*>(v.o)->s; }
+const std::string& text(const Value& v) { return static_cast<Str*>(v.o)->s; }
 bool         isText(const Value* v) { return v && v->is(Sort::Str); }
 bool         given(const Value* v) { return v && !v->isNone() && !v->nothing(); }
 bool         isCall(const Value* v) { return v && (v->is(Sort::Func) || v->is(Sort::Native) || v->is(Sort::Bound)); }
@@ -928,9 +928,10 @@ Did hStart(Call& c) {  // flag[0]: a daemon, flag[1]: a Timer; num[0]: its delay
     if (g.flag[2]) return c.raise("RuntimeError", "threads can only be started once");
     if (given(&g.call[1])) args = static_cast<List*>(g.call[1].o)->v;
     if (args.size() > static_cast<size_t>(kMostArguments)) return c.raise("TypeError", "too many arguments");
+    Fiber* f = c.m.spawn(g.call[0], std::move(args), c.f.clock + 1e-4 + g.num[0]);
+    if (!f) return c.raise("RuntimeError", "can't start new thread");
     g.flag[2] = true;
     c.f.clock += 1e-4;
-    Fiber* f  = c.m.spawn(g.call[0], std::move(args), c.f.clock + g.num[0]);
     f->handle = c.self;
     f->daemon = g.flag[0] && !g.flag[1];
     return c.nothing();
@@ -1070,9 +1071,20 @@ Did aNow(Call& c) {
 }
 Did aRandom(Call& c) {
     const long long a = c.n > 1 ? c.whole(0, nullptr, 0) : 0, b = c.n > 1 ? c.whole(1, nullptr, 0) : c.whole(0, nullptr, 0);
+    if (c.m.pace.intBits == 16) {  // the formula of an Uno's own library: without randomSeed() the numbers are the same every time
+        if (c.n > 1 ? a >= b : b == 0) return c.give(Value::of(a));
+        long long& x = c.m.park;
+        if (x == 0) x = 123459876;
+        x = 16807 * (x % 127773) - 2836 * (x / 127773);
+        if (x < 0) x += 0x7FFFFFFF;
+        return c.give(Value::of(a + x % (b - a)));
+    }
     return c.give(Value::of(b <= a ? a : a + static_cast<long long>(c.m.random() * static_cast<double>(b - a))));
 }
-Did aRandomSeed(Call& c) { return c.m.seed = 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(c.whole(0, nullptr, 0)) * 0xD1342543DE82EF95ull + 1u), c.nothing(); }
+Did aRandomSeed(Call& c) {
+    if (c.whole(0, nullptr, 0) != 0) c.m.park = static_cast<std::int32_t>(c.whole(0, nullptr, 0));
+    return c.m.seed = 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(c.whole(0, nullptr, 0)) * 0xD1342543DE82EF95ull + 1u), c.nothing();
+}
 Did aToInterrupt(Call& c) {
     const int p = aPin(c, 0);
     return c.give(Value::of(c.m.pace.intBits != 16 ? p : p == 2 ? 0 : p == 3 ? 1 : -1));
@@ -1151,27 +1163,64 @@ Did say(Call& c, const std::string& s) {
     c.f.clock = std::max(c.f.clock + 1e-6 * static_cast<double>(s.size()), c.m.sent - 64.0 * one);
     return c.give(Value::of(static_cast<long long>(s.size())));
 }
+// A number with decimals: step by step as Arduino's own Print does it, so that even its wrong last digits are the same.
+// single: the board's double is a float.
+std::string decimals(double x, int digits, bool single) {
+    const auto as = [single](double v) { return single ? static_cast<double>(static_cast<float>(v)) : v; };
+    if (std::isnan(x)) return "nan";
+    if (std::isinf(x)) return "inf";
+    if (std::fabs(x) > 4294967040.0) return "ovf";
+    std::string s    = x < 0.0 ? "-" : "";
+    double      half = 0.5;
+    for (int i = 0; i < digits; ++i) half = as(half / 10.0);
+    x                = as(std::fabs(x) + half);
+    const auto whole = static_cast<unsigned long long>(x);
+    double     rest  = as(x - as(static_cast<double>(whole)));
+    s += std::to_string(whole);
+    if (digits > 0) s += '.';
+    for (int i = 0; i < digits; ++i) {
+        rest             = as(rest * 10.0);
+        const auto digit = static_cast<unsigned>(rest);
+        s += std::to_string(digit);
+        rest = as(rest - digit);
+    }
+    return s;
+}
+}  // namespace
+// A whole number in any base: a negative one as its bits (of which it has so many), apart from base 10.
+std::string inBase(long long v, long long base, int bits, bool capitals) {
+    if (base < 2 || base > 36) base = 10;
+    if (base == 10) return std::to_string(v);
+    auto        u = static_cast<unsigned long long>(v);
+    std::string s;
+    if (bits < 64) u &= (1ull << bits) - 1;
+    do s += (capitals ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "0123456789abcdefghijklmnopqrstuvwxyz")[u % static_cast<unsigned long long>(base)];
+    while ((u /= static_cast<unsigned long long>(base)) > 0);
+    std::reverse(s.begin(), s.end());
+    return s;
+}
+namespace {
 std::string said(Call& c) {
     if (c.n < 1) return "";
     const Value& v = c.pos[0];
-    char         b[80];
-    if (v.t == Value::tFloat) {
-        if (std::isnan(v.f)) return "nan";
-        if (std::isinf(v.f)) return "inf";
-        std::snprintf(b, sizeof b, "%.*f", static_cast<int>(std::clamp(c.whole(1, nullptr, 2), 0ll, 20ll)), v.f);
-        return b;
-    }
-    const long long base = c.whole(1, nullptr, 10);
-    if (v.whole() && c.n > 1 && (base == 2 || base == 8 || base == 16)) {
-        bool ok;
-        return c.m.format(Value::of(v.i & 0xFFFFFFFFll), base == 2 ? "b" : base == 8 ? "o" : "X", ok);
-    }
+    if (v.t == Value::tFloat) return decimals(v.f, static_cast<int>(std::clamp(c.whole(1, nullptr, 2), 0ll, 20ll)), c.m.pace.intBits == 16);
+    if (v.whole() && c.n > 1) return inBase(v.i, c.whole(1, nullptr, 10), 32, true);
     return v.t == Value::tBool ? std::string(v.i ? "1" : "0") : c.m.show(v);
 }
 Did yBegin(Call& c) { return c.m.baud = std::clamp(c.num(0, nullptr, 9600.0), 300.0, 4e6), c.nothing(); }
 Did yPrint(Call& c) { return say(c, said(c)); }
 Did yPrintln(Call& c) { return say(c, said(c) + "\r\n"); }
-Did yWrite(Call& c) { return say(c, c.n > 0 && c.pos[0].whole() ? std::string(1, static_cast<char>(c.pos[0].i)) : said(c)); }
+Did yWrite(Call& c) {
+    if (c.n > 1) {  // array, how many of its bytes
+        const auto&     from = static_cast<List*>(c.pos[0].o)->v;
+        const long long n    = c.pos[1].i;
+        std::string     s;
+        if (n < 0 || n > static_cast<long long>(from.size())) return c.raise("IndexError", "write() with " + std::to_string(n) + " bytes, and the array has " + std::to_string(from.size()) + " (a real one would send other memory)");
+        for (long long i = 0; i < n; ++i) s += static_cast<char>(from[static_cast<size_t>(i)].i);
+        return say(c, s);
+    }
+    return say(c, c.n > 0 && c.pos[0].whole() ? std::string(1, static_cast<char>(c.pos[0].i)) : said(c));
+}
 Did yAvailable(Call& c) { return c.f.clock += 1e-6, c.give(Value::of(static_cast<long long>(c.m.typed.size()))); }
 Did yRead(Call& c) {
     c.f.clock += 1e-6;
@@ -1193,6 +1242,18 @@ Did yReadString(Call& c) { return c.give(c.m.str(taken(c, ""))); }
 Did yReadUntil(Call& c) {
     const Value* v = c.get(0, nullptr);
     return c.give(c.m.str(taken(c, isText(v) ? text(*v) : std::string(1, static_cast<char>(v ? v->i : '\n')))));
+}
+template <bool Until>  // readBytesUntil(character, array, how many) and readBytes(array, how many)
+Did yReadBytes(Call& c) {
+    std::string&        s    = c.m.typed;
+    std::vector<Value>& to   = static_cast<List*>(c.pos[Until].o)->v;
+    const long long     most = c.pos[Until + 1].i;
+    if (most < 0 || most > static_cast<long long>(to.size())) return c.raise("IndexError", "up to " + std::to_string(most) + " characters for an array of " + std::to_string(to.size()) + " (a real one would overwrite other memory)");
+    const size_t at = Until ? s.find(static_cast<char>(c.pos[0].i)) : std::string::npos, n = std::min({s.size(), static_cast<size_t>(most), at});
+    for (size_t i = 0; i < n; ++i) to[i] = Value::of(static_cast<int>(c.m.pace.intBits == 16 ? static_cast<signed char>(s[i]) : static_cast<unsigned char>(s[i])));
+    if (n < static_cast<size_t>(most) && at == std::string::npos) c.f.clock += 1.0;  // (it waits for more)
+    s.erase(0, n + static_cast<size_t>(n == at && n < static_cast<size_t>(most)));  // (the character itself goes too)
+    return c.give(Value::of(static_cast<long long>(n)));
 }
 template <bool Whole>
 Did yParse(Call& c) {
@@ -1252,7 +1313,7 @@ const struct {
     {Thing::ArduinoServo, "attach", vAttach}, {Thing::ArduinoServo, "write", vWrite}, {Thing::ArduinoServo, "writeMicroseconds", vMicros}, {Thing::ArduinoServo, "read", vRead},
     {Thing::ArduinoServo, "detach", vDetach}, {Thing::ArduinoServo, "attached", [](Call& c) { return c.give(Value::of(mine(c).pins[0] >= 0 ? 1 : 0)); }},
     {Thing::Serial, "begin", yBegin}, {Thing::Serial, "print", yPrint}, {Thing::Serial, "println", yPrintln}, {Thing::Serial, "write", yWrite}, {Thing::Serial, "available", yAvailable},
-    {Thing::Serial, "read", yRead}, {Thing::Serial, "peek", yPeek}, {Thing::Serial, "readString", yReadString}, {Thing::Serial, "readStringUntil", yReadUntil}, {Thing::Serial, "parseInt", yParse<true>},
+    {Thing::Serial, "read", yRead}, {Thing::Serial, "peek", yPeek}, {Thing::Serial, "readString", yReadString}, {Thing::Serial, "readStringUntil", yReadUntil}, {Thing::Serial, "readBytes", yReadBytes<false>}, {Thing::Serial, "readBytesUntil", yReadBytes<true>}, {Thing::Serial, "parseInt", yParse<true>},
     {Thing::Serial, "parseFloat", yParse<false>}, {Thing::Serial, "flush", yFlush}, {Thing::Serial, "printf", yPrintf}, {Thing::Serial, "setTimeout", aNothing}, {Thing::Serial, "end", aNothing}};
 
 bool anyOf(const std::string& s, std::initializer_list<const char*> names) {
@@ -1260,27 +1321,6 @@ bool anyOf(const std::string& s, std::initializer_list<const char*> names) {
 }
 
 }  // namespace
-
-bool formatC(Machine& m, std::string how, std::vector<Value> values, std::string& out) {
-    bool open = false;
-    for (size_t i = 0; i < how.size(); ++i) {
-        if (how[i] == '%') open = !open;
-        else if (open && (how[i] == 'l' || how[i] == 'h' || how[i] == 'z')) how.erase(i--, 1);  // %ld is %d here
-        else if (open && !std::strchr("-+ #0123456789.", how[i])) {
-            if (m.pace.intBits == 16 && std::strchr("feg", how[i])) how[i] = 's', values.push_back(Value());  // (marked: see below)
-            open = false;
-        }
-    }
-    if (std::any_of(values.begin(), values.end(), [](const Value& v) { return v.nothing(); })) {  // an Uno's printf writes a ? for numbers with decimals
-        values.erase(std::remove_if(values.begin(), values.end(), [](const Value& v) { return v.nothing(); }), values.end());
-        for (Value& v : values)
-            if (v.t == Value::tFloat) v = m.str("?");
-    }
-    Value r;
-    if (!m.binary(kMod, m.str(how), m.list(std::move(values), Sort::Tuple), r)) return false;
-    out = text(r);
-    return true;
-}
 
 const std::vector<Entry>& gpiozeroEntries() { return kGpiozero; }
 const std::vector<Entry>& gpioEntries() { return kGpio; }

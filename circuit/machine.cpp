@@ -7,24 +7,67 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <new>
+#include <set>
+#include <stdexcept>
 
 namespace ckt {
 
 // ---- Objects --------------------------------------------------------------------------------------------------------------
-void Value::destroy(Object* o) {
-    o->home->forget(o);
-    delete o;
-}
-void Machine::forget(Object* o) {
+namespace {
+
+constexpr std::uint64_t kMemory = 256u << 20, kMemoryOfOne = 64u << 20, kLeastMemory = 4u << 20;  // bytes: of all programs together, of each
+constexpr size_t        kObject = 80, kName = 250;  // bytes: an object without what it holds; a name with all that belongs to it
+constexpr int           kDeepest = 200;             // so deep lists in lists are followed
+constexpr int           kMostWithin = 40;           // functions of the program in built-in ones, in functions of the program ...
+constexpr size_t        kLongestProgram = 200000;   // characters
+thread_local int        machines = 0;               // of this thread: the simulator has one for all, its checks have circuits in many
+
+}  // namespace
+
+void Value::destroy(Object* o) { o->home->discard(o); }
+// With an object goes what it holds, and what that holds, and so on: one after the other, not one within the other, as a program
+// can put lists in lists deeper than the stack of this one reaches.
+void Machine::discard(Object* o) {
     if (o->before) o->before->after = o->after;
     else all_ = o->after;
     if (o->after) o->after->before = o->before;
     --count_;
+    o->after = bin_;
+    bin_     = o;
+    if (emptying_) return;
+    emptying_ = true;
+    while (bin_) {
+        Object* x = bin_;
+        bin_      = x->after;
+        delete x;
+    }
+    emptying_ = false;
 }
 
-Machine::Machine(PinHost& p, const Pace& q, Language l) : pins(p), pace(q), language(l) {}
+void Machine::weigh(size_t more) {
+    std::uint64_t held = kName * names_.size();
+    for (const Object* o = all_; o; o = o->after) held += kObject + o->bytes(), worked_ += 64;
+    for (const auto& f : fibers) held += sizeof(Fiber) + f->stack.capacity() * sizeof(Value) + f->frames.capacity() * sizeof(Frame) + f->handlers.capacity() * sizeof(Handler);
+    const std::uint64_t most = std::clamp(kMemory / static_cast<std::uint64_t>(std::max(1, machines)), kLeastMemory, kMemoryOfOne);
+    const bool          fits = held + more <= most;
+    taken_   = 0;
+    allowed_ = fits ? std::max(most - held, most / 4) : 65536;  // (the exception itself needs a little)
+    if (fits) return;
+    const std::string text = "the lists and texts of this program need more than " + std::to_string(most >> 20) + " MB";
+    if (held > most + most / 2) throw Full{text};
+    throw Trouble{"MemoryError", text};
+}
+void Machine::takeTime(Fiber& f) {
+    if (worked_ >= 1024) f.clock += static_cast<double>(worked_) * std::max(5e-10, 2e-3 * pace.instruction);
+    worked_ = 0;
+    if (within_ == 0) since_ = -1.0;
+}
+
+Machine::Machine(PinHost& p, const Pace& q, Language l) : pins(p), pace(q), language(l) { ++machines; }
 
 Machine::~Machine() {
+    --machines;
     // Objects may hold each other in circles: each is emptied first, while all are held, and then they go.
     fibers.clear();
     jobs.clear();
@@ -58,6 +101,7 @@ int Machine::name(const std::string& s) {
     const auto it = nameIds_.find(s);
     if (it != nameIds_.end()) return it->second;
     const int n = static_cast<int>(names_.size());
+    hold(kName + s.size());
     names_.push_back(s);
     nameIds_[s] = n;
     globals.emplace_back();
@@ -70,14 +114,18 @@ double Machine::random() {
 }
 
 // ---- Text of values ------------------------------------------------------------------------------------------------------------
-std::string floatText(double x) {
+static bool isText(const Value& v) { return v.is(Sort::Str); }
+static const std::string& textOf(const Value& v) { return static_cast<Str*>(v.o)->s; }
+
+std::string floatText(double x, bool single) {
     if (std::isnan(x)) return "nan";
     if (std::isinf(x)) return x < 0.0 ? "-inf" : "inf";
     char b[40];
     int  digits = 1;
     for (; digits < 17; ++digits) {  // the shortest text that is this number
         std::snprintf(b, sizeof b, "%.*e", digits - 1, x);
-        if (std::strtod(b, nullptr) == x) break;
+        const double back = std::strtod(b, nullptr);
+        if (back == x || (single && static_cast<float>(back) == static_cast<float>(x))) break;
     }
     std::snprintf(b, sizeof b, "%.*e", digits - 1, x);
     const int power = std::atoi(std::strchr(b, 'e') + 1);
@@ -87,11 +135,36 @@ std::string floatText(double x) {
         std::snprintf(b, sizeof b, "e%c%02d", power < 0 ? '-' : '+', std::abs(power));
         return s + b;
     }
-    std::snprintf(b, sizeof b, "%.*f", std::max(1, digits - 1 - power), x);
+    std::snprintf(b, sizeof b, "%.*f", std::max(1, digits - 1 - power), std::strtod(b, nullptr));
     return b;
 }
 
-std::string Machine::repr(const Value& v, int depth) const {
+// What stands around the value that is being written: a list may hold itself.
+namespace {
+struct Around {
+    std::vector<const Object*>& all;
+    Around(std::vector<const Object*>& a, const Object* o) : all(a) { all.push_back(o); }
+    ~Around() { all.pop_back(); }
+    static bool holds(const std::vector<const Object*>& a, const Object* o) { return a.size() > 60 || std::find(a.begin(), a.end(), o) != a.end(); }
+};
+const char* again(const Value& v) { return v.is(Sort::Dict) ? "{...}" : v.is(Sort::Tuple) ? "(...)" : v.is(Sort::List) ? "[...]" : "..."; }
+std::string opening(const Value& v) { return v.is(Sort::Dict) ? "{" : static_cast<List*>(v.o)->queue ? "deque([" : v.is(Sort::List) ? "[" : "("; }
+std::string closing(const Value& v) {
+    if (v.is(Sort::Dict)) return "}";
+    const List& l = *static_cast<List*>(v.o);
+    if (l.queue) return l.most >= 0 ? "], maxlen=" + std::to_string(l.most) + ")" : "])";
+    return v.is(Sort::List) ? "]" : l.v.size() == 1 ? ",)" : ")";
+}
+}  // namespace
+// What an exception was given, ValueError("...").args; nothing if v is none.
+Value Machine::given(const Value& v) const {
+    if (v.is(Sort::Instance))
+        for (const auto& [n, a] : static_cast<Instance*>(v.o)->attrs)
+            if (a.is(Sort::Tuple) && names_[static_cast<size_t>(n)] == "args") return a;
+    return Value();
+}
+
+std::string Machine::repr(const Value& v, size_t most) const {
     if (v.is(Sort::Str)) {
         const std::string& s = static_cast<Str*>(v.o)->s;
         const char         q = s.find('\'') != std::string::npos && s.find('"') == std::string::npos ? '"' : '\'';
@@ -101,27 +174,38 @@ std::string Machine::repr(const Value& v, int depth) const {
             else if (c == '\t') r += "\\t";
             else if (c == '\r') r += "\\r";
             else if (c == '\\' || c == q) r += '\\', r += c;
+            else if (static_cast<unsigned char>(c) < 32 || c == 127) r += std::string("\\x") + "01234567"[c >> 4] + "0123456789abcdef"[c & 15];
             else r += c;
         }
         return r + q;
     }
     if (v.is(Sort::List) || v.is(Sort::Tuple)) {
         const List& l = *static_cast<List*>(v.o);
-        if (depth > 6) return "...";
-        std::string r = l.queue ? "deque([" : v.o->sort == Sort::List ? "[" : "(";
+        if (Around::holds(around_, v.o)) return again(v);
+        const Around in(around_, v.o);
+        std::string  r = opening(v);
         for (size_t i = 0; i < l.v.size(); ++i) {
-            if (r.size() > 4000) return r + "...";
-            r += (i ? ", " : "") + repr(l.v[i], depth + 1);
+            if (r.size() > most) return r + "...";
+            r += (i ? ", " : "") + repr(l.v[i], most);
         }
-        if (l.queue) return r + (l.most >= 0 ? "], maxlen=" + std::to_string(l.most) + ")" : "])");
-        return r + (v.o->sort == Sort::List ? "]" : l.v.size() == 1 ? ",)" : ")");
+        return r + closing(v);
     }
     if (v.is(Sort::Dict)) {
         const Dict& d = *static_cast<Dict*>(v.o);
-        if (depth > 6) return "...";
-        std::string r = "{";
-        for (size_t i = 0; i < d.v.size(); ++i) r += (i ? ", " : "") + repr(d.v[i].first, depth + 1) + ": " + repr(d.v[i].second, depth + 1);
+        if (Around::holds(around_, v.o)) return again(v);
+        const Around in(around_, v.o);
+        std::string  r = "{";
+        for (size_t i = 0; i < d.v.size(); ++i) {
+            if (r.size() > most) return r + "...";
+            r += (i ? ", " : "") + repr(d.v[i].first, most) + ": " + repr(d.v[i].second, most);
+        }
         return r + "}";
+    }
+    if (const Value a = given(v); !a.nothing()) {  // ValueError('...')
+        if (Around::holds(around_, v.o)) return again(v);
+        const Around in(around_, v.o);
+        const List&  l = *static_cast<List*>(a.o);
+        return typeName(v) + (l.v.size() == 1 ? "(" + repr(l.v[0], most) + ")" : repr(a, most));
     }
     return show(v);
 }
@@ -132,7 +216,7 @@ std::string Machine::show(const Value& v) const {
         case Value::tNone: return "None";
         case Value::tBool: return v.i ? "True" : "False";
         case Value::tInt: return std::to_string(v.i);
-        case Value::tFloat: return floatText(v.f);
+        case Value::tFloat: return floatText(v.f, single());
         default: break;
     }
     switch (v.o->sort) {
@@ -152,14 +236,12 @@ std::string Machine::show(const Value& v) const {
         }
         case Sort::Class: return "<class '" + static_cast<Class*>(v.o)->name + "'>";
         case Sort::Instance: {
-            const Instance& x = *static_cast<Instance*>(v.o);
-            for (const auto& [n, a] : x.attrs) {  // an exception shows its message
-                if (names_[n] != "args" || !a.is(Sort::Tuple)) continue;
-                const List& l = *static_cast<List*>(a.o);
-                if (l.v.size() == 1) return static_cast<Class*>(x.cls.o)->name == "KeyError" ? repr(l.v[0]) : show(l.v[0]);
-                return l.v.empty() ? "" : repr(a);
-            }
-            return "<" + static_cast<Class*>(x.cls.o)->name + " object>";
+            const Value a = given(v);
+            if (a.nothing()) return std::string("<") + typeName(v) + " object>";
+            if (Around::holds(around_, v.o)) return again(v);
+            const Around in(around_, v.o);  // an exception shows its message
+            const List&  l = *static_cast<List*>(a.o);
+            return l.v.empty() ? "" : l.v.size() > 1 ? repr(a) : std::strcmp(typeName(v), "KeyError") == 0 ? repr(l.v[0]) : show(l.v[0]);
         }
         case Sort::Gadget: return gadgetText(*static_cast<Gadget*>(v.o));
         case Sort::Module: return "<module>";
@@ -206,9 +288,12 @@ bool Machine::length(const Value& v, long long& n) const {
     if (v.t != Value::tObject) return false;
     switch (v.o->sort) {
         case Sort::Str: {  // characters, not bytes
-            n = 0;
-            for (char c : static_cast<Str*>(v.o)->s) n += (c & 0xC0) != 0x80;
-            return true;
+            const Str& t = *static_cast<Str*>(v.o);
+            if (t.letters < 0) {
+                toil(t.s.size());
+                t.letters = std::count_if(t.s.begin(), t.s.end(), [](char c) { return (c & 0xC0) != 0x80; });
+            }
+            return n = t.letters, true;
         }
         case Sort::List: case Sort::Tuple: return n = static_cast<long long>(static_cast<List*>(v.o)->v.size()), true;
         case Sort::Dict: return n = static_cast<long long>(static_cast<Dict*>(v.o)->v.size()), true;
@@ -217,105 +302,561 @@ bool Machine::length(const Value& v, long long& n) const {
     }
 }
 
-bool Machine::equal(const Value& a, const Value& b) const {
+bool Machine::equal(const Value& a, const Value& b, int depth) const {
     if (a.number() && b.number()) return a.whole() && b.whole() ? a.i == b.i : a.real() == b.real();
     if (a.t != b.t) return false;
     if (a.t != Value::tObject) return true;
     if (a.o == b.o) return true;
     if (a.o->sort != b.o->sort) return false;
+    if (depth > kDeepest) throw Trouble{"RecursionError", "maximum recursion depth exceeded in comparison"};
     switch (a.o->sort) {
-        case Sort::Str: return static_cast<Str*>(a.o)->s == static_cast<Str*>(b.o)->s;
+        case Sort::Str: {
+            const std::string &x = static_cast<Str*>(a.o)->s, &y = static_cast<Str*>(b.o)->s;
+            if (x.size() != y.size()) return false;
+            toil(x.size());
+            return x == y;
+        }
         case Sort::List: case Sort::Tuple: {
             const List &x = *static_cast<List*>(a.o), &y = *static_cast<List*>(b.o);
             if (x.v.size() != y.v.size()) return false;
-            for (size_t i = 0; i < x.v.size(); ++i)
-                if (!equal(x.v[i], y.v[i])) return false;
+            for (size_t i = 0; i < x.v.size(); ++i) {
+                toil(sizeof(Value));
+                if (!equal(x.v[i], y.v[i], depth + 1)) return false;
+            }
             return true;
         }
         case Sort::Dict: {
             const Dict &x = *static_cast<Dict*>(a.o), &y = *static_cast<Dict*>(b.o);
             if (x.v.size() != y.v.size()) return false;
             for (const auto& [k, v] : x.v) {
-                bool same = false;
-                for (const auto& [k2, v2] : y.v) same = same || (equal(k, k2) && equal(v, v2));
-                if (!same) return false;
+                toil(sizeof(Value));
+                const int at = find(y, k);
+                if (at < 0 || !equal(v, y.v[static_cast<size_t>(at)].second, depth + 1)) return false;
             }
             return true;
         }
         case Sort::Native: return static_cast<Native*>(a.o)->fn == static_cast<Native*>(b.o)->fn;
+        case Sort::Module: return static_cast<Module*>(a.o)->id == static_cast<Module*>(b.o)->id;
         default: return false;
     }
 }
 
+// ---- Dicts ------------------------------------------------------------------------------------------------------------------------
+// What is equal has the same hash: 1, 1.0 and True are one key.
+size_t Machine::hash(const Value& v, int depth) const {
+    auto mixed = [](std::uint64_t h) {
+        h ^= h >> 33, h *= 0xFF51AFD7ED558CCDull, h ^= h >> 33, h *= 0xC4CEB9FE1A85EC53ull, h ^= h >> 33;
+        return static_cast<size_t>(h);
+    };
+    if (v.number()) {
+        const double  x = v.real() + 0.0;  // (this makes 0.0 of -0.0)
+        std::uint64_t bits;
+        std::memcpy(&bits, &x, sizeof bits);
+        return mixed(bits);
+    }
+    if (v.t != Value::tObject) return 1;
+    switch (v.o->sort) {
+        case Sort::Str: {
+            const std::string& s = static_cast<Str*>(v.o)->s;
+            toil(s.size());
+            return std::hash<std::string>()(s);
+        }
+        case Sort::Tuple: {
+            if (depth > kDeepest) throw Trouble{"RecursionError", "maximum recursion depth exceeded"};
+            std::uint64_t h = 7;
+            for (const Value& x : static_cast<List*>(v.o)->v) toil(sizeof(Value)), h = 31 * h + hash(x, depth + 1);
+            return mixed(h);
+        }
+        case Sort::List: case Sort::Dict: throw Trouble{"TypeError", std::string("unhashable type: '") + typeName(v) + "'"};
+        case Sort::Native: return mixed(reinterpret_cast<std::uintptr_t>(static_cast<Native*>(v.o)->fn));
+        default: return mixed(reinterpret_cast<std::uintptr_t>(v.o));
+    }
+}
+int Machine::find(const Dict& d, const Value& key) const {
+    const size_t n = d.v.size();
+    if (n <= 8) {
+        if (key.t == Value::tObject && !key.is(Sort::Str)) hash(key);  // (throws if it cannot be a key)
+        for (size_t i = 0; i < n; ++i)
+            if (equal(d.v[i].first, key)) return static_cast<int>(i);
+        return -1;
+    }
+    std::vector<int>& p = d.places;
+    if (p.empty()) {
+        size_t size = 32;
+        while (size < 3 * n) size *= 2;
+        p.assign(size, 0);
+        toil(size * sizeof(int) + n * 32);
+        for (size_t i = 0; i < n; ++i) {
+            size_t at = hash(d.v[i].first) & (size - 1);
+            while (p[at]) at = (at + 1) & (size - 1);
+            p[at] = static_cast<int>(i) + 1;
+        }
+    }
+    for (size_t at = hash(key) & (p.size() - 1); p[at]; at = (at + 1) & (p.size() - 1))
+        if (equal(d.v[static_cast<size_t>(p[at]) - 1].first, key)) return p[at] - 1;
+    return -1;
+}
+void Machine::store(Dict& d, const Value& key, const Value& v) {
+    const int i = find(d, key);
+    if (i >= 0) {
+        d.v[static_cast<size_t>(i)].second = v;
+        return;
+    }
+    if (d.v.size() >= kLongestList) throw Trouble{"MemoryError", "the dict gets too large"};
+    hold(sizeof(d.v[0]) + 12);
+    d.v.emplace_back(key, v);
+    std::vector<int>& p = d.places;
+    if (p.empty()) return;
+    if (2 * d.v.size() > p.size()) return p.clear();  // (a larger one is made when somebody looks for something)
+    size_t at = hash(key) & (p.size() - 1);
+    while (p[at]) at = (at + 1) & (p.size() - 1);
+    p[at] = static_cast<int>(d.v.size());
+}
+void Machine::remove(Dict& d, int at) {
+    std::vector<int>& p = d.places;
+    if (!p.empty()) {
+        const size_t mask = p.size() - 1;
+        auto         home = [&](size_t i) { return hash(d.v[static_cast<size_t>(p[i]) - 1].first) & mask; };
+        size_t       gap  = hash(d.v[static_cast<size_t>(at)].first) & mask;
+        while (p[gap] != at + 1) gap = (gap + 1) & mask;
+        // Those behind it that had to go on because of it come back, until nobody is left who could.
+        for (size_t i = (gap + 1) & mask; p[i]; i = (i + 1) & mask) {
+            if (((i - home(i)) & mask) < ((i - gap) & mask)) continue;  // (its own place lies behind the gap)
+            p[gap] = p[i];
+            gap    = i;
+        }
+        p[gap] = 0;
+        if (at + 1 < static_cast<int>(d.v.size())) {
+            toil(p.size());
+            for (int& x : p) x -= x > at + 1;
+        }
+    }
+    toil(4 * (d.v.size() - static_cast<size_t>(at)));
+    d.v.erase(d.v.begin() + at);
+}
+
+size_t Machine::search(const std::string& in, const std::string& what, size_t from) const {
+    if (what.empty()) return in.find(what, from);
+    for (size_t at = from; what.size() <= in.size() && at <= in.size() - what.size(); ++at) {
+        const size_t next = in.find(what[0], at);
+        toil((next == std::string::npos ? in.size() : next) - at);
+        if (next == std::string::npos || next > in.size() - what.size()) break;
+        at = next;
+        size_t same = 1;
+        while (same < what.size() && in[at + same] == what[same]) ++same;
+        if (same == what.size()) return at;
+        toil(same);
+    }
+    return std::string::npos;
+}
+
 // Python's format specifications: [[fill]align][sign][#][0][width][,][.precision][type].
-std::string Machine::format(const Value& v, const std::string& spec, bool& ok) const {
-    ok = true;
-    if (spec.empty()) return show(v);
-    size_t i     = 0;
-    char   fill = ' ', align = 0, sign = '-', type = 0;
-    bool   zero = false, commas = false, hash = false;
-    int    width = 0, precision = -1;
-    auto   isAlign = [](char c) { return c == '<' || c == '>' || c == '^' || c == '='; };
-    if (spec.size() >= 2 && isAlign(spec[1])) fill = spec[0], align = spec[1], i = 2;
-    else if (isAlign(spec[0])) align = spec[0], i = 1;
-    if (i < spec.size() && (spec[i] == '+' || spec[i] == '-' || spec[i] == ' ')) sign = spec[i++];
-    if (i < spec.size() && spec[i] == '#') hash = true, ++i;
-    if (i < spec.size() && spec[i] == '0') zero = true, ++i;
-    while (i < spec.size() && spec[i] >= '0' && spec[i] <= '9') width = std::min(500, width * 10 + (spec[i++] - '0'));
-    if (i < spec.size() && (spec[i] == ',' || spec[i] == '_')) commas = true, ++i;
-    if (i < spec.size() && spec[i] == '.') {
-        precision = 0;
-        for (++i; i < spec.size() && spec[i] >= '0' && spec[i] <= '9'; ++i) precision = std::min(60, precision * 10 + (spec[i] - '0'));
+std::string utf8(unsigned long u) {
+    auto        byte = [](unsigned long b) { return static_cast<char>(b); };
+    std::string s;
+    if (u < 0x80) s += byte(u);
+    else if (u < 0x800) s += byte(0xC0 | (u >> 6)), s += byte(0x80 | (u & 63));
+    else if (u < 0x10000) s += byte(0xE0 | (u >> 12)), s += byte(0x80 | ((u >> 6) & 63)), s += byte(0x80 | (u & 63));
+    else s += byte(0xF0 | (u >> 18)), s += byte(0x80 | ((u >> 12) & 63)), s += byte(0x80 | ((u >> 6) & 63)), s += byte(0x80 | (u & 63));
+    return s;
+}
+
+// ---- Values in a chosen form -------------------------------------------------------------------------------------------------------
+namespace {
+struct Form {  // [[fill]align][sign][#][0][width][, or _][.precision][type]
+    std::string fill = " ";
+    char        align = 0, sign = 0, group = 0, type = 0;
+    bool        hash = false, zeros = false;  // zeros: a negative zero loses its sign
+    int         width = 0, precision = -1;
+};
+constexpr int kWidest = 1000000;
+
+int letters(const std::string& s) {
+    return static_cast<int>(std::count_if(s.begin(), s.end(), [](char c) { return (c & 0xC0) != 0x80; }));
+}
+void shorten(std::string& s, int most) {  // (characters, not bytes)
+    for (size_t k = 0; most >= 0 && k < s.size(); ++k)
+        if ((s[k] & 0xC0) != 0x80 && most-- == 0) s.resize(k);
+}
+// Puts what is to be written into its width; with '=' the filling stands behind the head (the sign).
+std::string placed(const std::string& head, const std::string& body, const Form& k, char usual) {
+    const char  align = k.align ? k.align : usual;
+    const int   pad = std::max(0, k.width - letters(head) - letters(body)), left = align == '>' ? pad : align == '^' ? pad / 2 : 0;
+    std::string s;
+    auto        fill = [&](int n) { for (int i = 0; i < n; ++i) s += k.fill; };
+    fill(left);
+    s += head;
+    if (align == '=') fill(pad);
+    s += body;
+    if (align != '=') fill(pad - left);
+    return s;
+}
+std::string digitsOf(unsigned long long n, unsigned base, bool capitals, int least = 1) {
+    std::string s;
+    while (n > 0 || static_cast<int>(s.size()) < least) s += (capitals ? "0123456789ABCDEF" : "0123456789abcdef")[n % base], n /= base;
+    std::reverse(s.begin(), s.end());
+    return s;
+}
+// 1234567 as 1,234,567; zeros in front make it so wide.
+std::string grouped(const std::string& digits, char with, int each, int least) {
+    std::string r;
+    int         left = static_cast<int>(digits.size());
+    for (bool first = true;; first = false) {
+        if (!first) r += with, --least;
+        const int take = std::min(each, std::max({left, least, 1}));
+        for (int i = 0; i < take; ++i) r += left > 0 ? digits[static_cast<size_t>(--left)] : '0';
+        least -= take;
+        if (left <= 0 && least <= 0) break;
     }
-    if (i < spec.size()) type = spec[i++];
-    if (i < spec.size()) return ok = false, "";
-    std::string s, head;
-    if (v.number() && type != 's') {
-        const bool minus = v.whole() ? v.i < 0 : std::signbit(v.f);
-        char       b[400];
-        if (type == 0) type = v.whole() ? 'd' : precision >= 0 ? 'g' : 'r';
-        if (std::strchr("dbxXoc", type)) {
-            if (!v.whole()) return ok = false, "";
-            unsigned long long n = v.i < 0 ? 0ull - static_cast<unsigned long long>(v.i) : static_cast<unsigned long long>(v.i);
-            if (type == 'c') s = std::string(1, static_cast<char>(n));
-            else {
-                const unsigned base = type == 'd' ? 10u : type == 'b' ? 2u : type == 'o' ? 8u : 16u;
-                do s.insert(s.begin(), (type == 'X' ? "0123456789ABCDEF" : "0123456789abcdef")[n % base]), n /= base;
-                while (n > 0);
-                if (hash && type != 'd') head = std::string("0") + type;
-            }
-        } else if (std::strchr("feEgG%", type)) {
-            const double x = std::fabs(v.real()) * (type == '%' ? 100.0 : 1.0);
-            const char   f[] = {'%', '.', '*', type == '%' ? 'f' : type, 0};
-            std::snprintf(b, sizeof b, f, precision < 0 ? 6 : precision, x);
-            s = b;
-            if (type == '%') s += '%';
-        } else if (type == 'r') {
-            s = floatText(std::fabs(v.f));
-        } else {
-            return ok = false, "";
+    std::reverse(r.begin(), r.end());
+    return r;
+}
+// A number that is not negative, by the rules of C's printf.
+std::string decimal(double x, char type, int precision, bool hash) {
+    const auto write = [&](char* to, size_t size) {
+        switch (type) {
+            case 'e': return std::snprintf(to, size, hash ? "%#.*e" : "%.*e", precision, x);
+            case 'E': return std::snprintf(to, size, hash ? "%#.*E" : "%.*E", precision, x);
+            case 'g': return std::snprintf(to, size, hash ? "%#.*g" : "%.*g", precision, x);
+            case 'G': return std::snprintf(to, size, hash ? "%#.*G" : "%.*G", precision, x);
+            case 'F': return std::snprintf(to, size, hash ? "%#.*F" : "%.*F", precision, x);
+            default: return std::snprintf(to, size, hash ? "%#.*f" : "%.*f", precision, x);
         }
-        if (commas) {
-            size_t end = s.find_first_of(".e%");
-            if (end == std::string::npos) end = s.size();
-            for (int at = static_cast<int>(end) - 3; at > 0; at -= 3) s.insert(static_cast<size_t>(at), 1, ',');
+    };
+    char      b[400];
+    const int n = write(b, sizeof b);
+    if (n < static_cast<int>(sizeof b)) return std::string(b, static_cast<size_t>(std::max(0, n)));
+    std::string s(static_cast<size_t>(n) + 1, '\0');
+    write(&s[0], s.size());
+    s.pop_back();
+    return s;
+}
+// With a precision but no type Python writes a number as with 'g', but always with a '.' or an 'e' in it.
+std::string general(double x, int precision) {
+    const int   p = std::max(1, precision);
+    std::string s = decimal(x, 'e', p - 1, false);
+    if (!std::isfinite(x)) return s;
+    const size_t e     = s.find('e');
+    const int    power = std::atoi(s.c_str() + e + 1);
+    const bool   broad = power < -4 || power >= p - 1;
+    std::string  tail  = broad ? s.substr(e) : "";
+    s                  = broad ? s.substr(0, e) : decimal(x, 'f', p - 1 - power, false);
+    if (s.find('.') != std::string::npos) {
+        while (s.back() == '0') s.pop_back();
+        if (s.back() == '.') s.pop_back();
+    }
+    return s + (broad ? tail : s.find('.') == std::string::npos ? ".0" : "");
+}
+}  // namespace
+
+bool Machine::format(const Value& v, const std::string& spec, std::string& text) {
+    if (spec.empty()) return text = show(v), true;
+    toil(spec.size());
+    if (!isText(v) && !v.number()) return blame("TypeError", std::string("unsupported format string passed to ") + typeName(v) + ".__format__");
+    const auto bad = [this](const std::string& why) { return blame("ValueError", why); };
+    const auto at  = [&spec](size_t n) { return n < spec.size() ? spec[n] : '\0'; };
+    const auto aligns = [](char c) { return c == '<' || c == '>' || c == '^' || c == '='; };
+    Form       k;
+    size_t     i = 0, second = 1;
+    while (second < spec.size() && (spec[second] & 0xC0) == 0x80) ++second;  // (one character may be several bytes)
+    const bool filled = aligns(at(second));
+    if (filled) k.fill = spec.substr(0, second), k.align = at(second), i = second + 1;
+    else if (aligns(at(0))) k.align = at(i++);
+    if (at(i) == '+' || at(i) == '-' || at(i) == ' ') k.sign = at(i++);
+    if (at(i) == 'z') k.zeros = true, ++i;
+    if (at(i) == '#') k.hash = true, ++i;
+    if (!filled && at(i) == '0') {
+        ++i, k.fill = "0";
+        if (!k.align && !isText(v)) k.align = '=';
+    }
+    const auto count = [&](int& n) {
+        const size_t from = i;
+        for (n = 0; at(i) >= '0' && at(i) <= '9'; ++i) n = std::min(kWidest + 1, n * 10 + (at(i) - '0'));
+        return i > from;
+    };
+    count(k.width);
+    if (at(i) == ',' || at(i) == '_') {
+        k.group = at(i++);
+        if ((at(i) == ',' || at(i) == '_') && at(i) != k.group) return bad("Cannot specify both ',' and '_'.");
+    }
+    if (at(i) == '.') {
+        ++i;
+        if (!count(k.precision)) return bad("Format specifier missing precision");
+    }
+    if (k.width > kWidest || k.precision > kWidest) return bad("Too many decimal digits in format string");
+    if (spec.size() > i + 1) return bad("Invalid format specifier '" + spec + "' for object of type '" + typeName(v) + "'");
+    k.type = at(i);
+    const auto among   = [&k](const char* all) { return k.type && std::strchr(all, k.type); };
+    const auto unknown = [&] { return bad(std::string("Unknown format code '") + k.type + "' for object of type '" + typeName(v) + "'"); };
+    if (k.group && k.type && !among("defgEG%F") && !(k.group == '_' && among("boxX"))) return bad(std::string("Cannot specify '") + k.group + "' with '" + k.type + "'.");
+    if (isText(v)) {
+        if (k.type && k.type != 's') return unknown();
+        if (k.sign) return bad(k.sign == ' ' ? "Space not allowed in string format specifier" : "Sign not allowed in string format specifier");
+        if (k.zeros) return bad("Negative zero coercion (z) not allowed in string format specifier");
+        if (k.hash) return bad("Alternate form (#) not allowed in string format specifier");
+        if (k.align == '=') return bad("'=' alignment not allowed in string format specifier");
+        std::string s = textOf(v);
+        shorten(s, k.precision);
+        toil(static_cast<size_t>(k.width) + s.size());
+        return text = placed("", s, k, '<'), true;
+    }
+    const bool  minus = v.whole() ? v.i < 0 : std::signbit(v.f);
+    std::string head = minus ? "-" : k.sign == '+' || k.sign == ' ' ? std::string(1, k.sign) : "", digits, rest;
+    int         each = 3;
+    if (v.whole() && (!k.type || among("bcdoxXn"))) {
+        if (k.precision >= 0) return bad("Precision not allowed in integer format specifier");
+        if (k.zeros) return bad("Negative zero coercion (z) not allowed in integer format specifier");
+        if (k.type == 'c') {
+            if (k.sign) return bad("Sign not allowed with integer format specifier 'c'");
+            if (k.hash) return bad("Alternate form (#) not allowed with integer format specifier 'c'");
+            if (minus || v.i > 0x10FFFF) return blame("OverflowError", "%c arg not in range(0x110000)");
+            return text = placed("", utf8(static_cast<unsigned long>(v.i)), k, '>'), true;
         }
-        if (minus && v.real() != 0.0) head = "-" + head;
-        else if (sign != '-') head = sign + head;
-        if (zero && align == 0) fill = '0', align = '=';
-        if (align == 0) align = '>';
+        const unsigned base = k.type == 'b' ? 2u : k.type == 'o' ? 8u : k.type == 'x' || k.type == 'X' ? 16u : 10u;
+        if (k.hash && base != 10) head += '0', head += k.type;
+        digits = digitsOf(minus ? 0ull - static_cast<unsigned long long>(v.i) : static_cast<unsigned long long>(v.i), base, k.type == 'X');
+        each   = base == 10 ? 3 : 4;
     } else {
-        if (type != 0 && type != 's') return ok = false, "";
-        s = show(v);
-        if (precision >= 0 && static_cast<int>(s.size()) > precision) s.resize(static_cast<size_t>(precision));
-        if (align == 0) align = '<';
+        if (k.type && !among("eEfFgGn%")) return unknown();
+        const double x = std::fabs(kept(v.real()));
+        if (k.type == '%') digits = decimal(kept(x * 100.0), 'f', k.precision < 0 ? 6 : k.precision, k.hash) + "%";
+        else if (k.type) digits = decimal(x, k.type == 'n' ? 'g' : k.type, k.precision < 0 ? 6 : k.precision, k.hash);
+        else digits = k.precision < 0 ? floatText(x, single()) : general(x, k.precision);
+        if (k.zeros && minus && std::isfinite(x) && digits.substr(0, digits.find_first_of("eE")).find_first_of("123456789") == std::string::npos) head = k.sign == '+' || k.sign == ' ' ? std::string(1, k.sign) : "";
+        const size_t n = std::min(digits.size(), digits.find_first_not_of("0123456789"));
+        rest = digits.substr(n), digits.resize(n);
     }
-    int length = 0;
-    for (char c : head + s) length += (c & 0xC0) != 0x80;
-    const int pad = std::max(0, width - length);
-    if (align == '=') return head + std::string(static_cast<size_t>(pad), fill) + s;
-    const int left = align == '>' ? pad : align == '^' ? pad / 2 : 0;
-    return std::string(static_cast<size_t>(left), fill) + head + s + std::string(static_cast<size_t>(pad - left), fill);
+    if (k.group && !digits.empty()) digits = grouped(digits, k.group, each, k.fill == "0" && k.align == '=' ? k.width - static_cast<int>(head.size() + rest.size()) : 0);
+    toil(static_cast<size_t>(k.width) + digits.size());
+    return text = placed(head, digits + rest, k, '>'), true;
+}
+
+bool Machine::whole(double x, long long& n) {
+    if (std::isnan(x)) return blame("ValueError", "cannot convert float NaN to integer");
+    if (std::isinf(x)) return blame("OverflowError", "cannot convert float infinity to integer");
+    if (std::fabs(x) >= 9.2e18) return blame("OverflowError", "whole numbers end at 9.2e18 here");
+    return n = static_cast<long long>(x), true;
+}
+
+// "%d V" % x: the older way, with rules of its own.
+bool Machine::percent(Fiber* f, const std::string& how, const Value& with, Value& result) {
+    std::vector<Value> args;
+    if (with.is(Sort::Tuple)) args = static_cast<List*>(with.o)->v;
+    else args.push_back(with);
+    const auto  at = [&how](size_t n) { return n < how.size() ? how[n] : '\0'; };
+    std::string r;
+    size_t      used = 0;
+    for (size_t i = 0; i < how.size(); ++i) {
+        if (how[i] != '%') {
+            r += how[i];
+            continue;
+        }
+        if (at(++i) == '%') {
+            r += '%';
+            continue;
+        }
+        if (at(i) == '(') {  // %(name)d
+            if (!with.is(Sort::Dict)) return blame("TypeError", "format requires a mapping");
+            const size_t end = how.find(')', i);
+            if (end == std::string::npos) return blame("ValueError", "incomplete format key");
+            Value x;
+            if (!item(with, str(how.substr(i + 1, end - i - 1)), x)) return false;
+            args.assign(1, x), used = 0, i = end + 1;
+        }
+        Form k;
+        bool left = false, zero = false, more = true;
+        for (; more; i += more ? 1 : 0) {
+            switch (at(i)) {
+                case '-': left = true; break;
+                case '+': k.sign = '+'; break;
+                case ' ': k.sign = k.sign ? k.sign : ' '; break;
+                case '#': k.hash = true; break;
+                case '0': zero = true; break;
+                default: more = false;
+            }
+        }
+        const auto count = [&](int& n) {  // digits, or a * for the next value
+            n = 0;
+            if (at(i) != '*') {
+                for (; at(i) >= '0' && at(i) <= '9'; ++i) n = std::min(kWidest + 1, n * 10 + (at(i) - '0'));
+                return n <= kWidest || blame("ValueError", "width too big");
+            }
+            ++i;
+            if (used >= args.size()) return blame("TypeError", "not enough arguments for format string");
+            if (!args[used].whole()) return blame("TypeError", "* wants int");
+            n = static_cast<int>(std::clamp<long long>(args[used++].i, -kWidest, kWidest));
+            return true;
+        };
+        if (!count(k.width)) return false;
+        if (k.width < 0) left = true, k.width = -k.width;
+        if (at(i) == '.' && (++i, !count(k.precision))) return false;
+        if (k.precision < -1) k.precision = 0;
+        if (at(i) == 'h' || at(i) == 'l' || at(i) == 'L') ++i;
+        if (i >= how.size()) return blame("ValueError", "incomplete format");
+        const char        type = how[i];
+        const std::string named(1, type);
+        if (used >= args.size()) return blame("TypeError", "not enough arguments for format string");
+        const Value x = args[used++];
+        std::string head, body;
+        bool        number = false, minus = false;
+        switch (type) {
+            case 's': case 'r': case 'a':
+                if (!f) body = type == 's' ? show(x) : repr(x);
+                else if (!words(*f, x, body, type != 's')) return false;
+                shorten(body, k.precision);
+                break;
+            case 'c': {
+                long long n = 0;
+                if (isText(x) && length(x, n) && n == 1) body = textOf(x);
+                else if (!x.whole()) return blame("TypeError", "%c requires int or char");
+                else if (x.i < 0 || x.i > 0x10FFFF) return blame("OverflowError", "%c arg not in range(0x110000)");
+                else body = utf8(static_cast<unsigned long>(x.i));
+                break;
+            }
+            case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': {
+                const bool ten = type == 'd' || type == 'i' || type == 'u';
+                if (!x.number() || (!ten && !x.whole())) return blame("TypeError", "%" + named + (ten ? " format: a real number is required, not " : " format: an integer is required, not ") + typeName(x));
+                long long n = x.i;
+                if (!x.whole() && !whole(x.f, n)) return false;
+                minus = n < 0, number = true;
+                if (k.hash && !ten) head = "0" + named;
+                body = digitsOf(minus ? 0ull - static_cast<unsigned long long>(n) : static_cast<unsigned long long>(n), ten ? 10u : type == 'o' ? 8u : 16u, type == 'X', std::max(1, k.precision));
+                break;
+            }
+            case 'e': case 'E': case 'f': case 'F': case 'g': case 'G':
+                if (!x.number()) return blame("TypeError", std::string("must be real number, not ") + typeName(x));
+                number = true;
+                body   = decimal(std::fabs(kept(x.real())), type, k.precision < 0 ? 6 : k.precision, k.hash);
+                minus  = x.whole() ? x.i < 0 : std::signbit(x.f);
+                break;
+            default: {
+                char code[24];
+                std::snprintf(code, sizeof code, "0x%x", static_cast<unsigned>(static_cast<unsigned char>(type)));
+                return blame("ValueError", "unsupported format character '" + named + "' (" + code + ") at index " + std::to_string(i));
+            }
+        }
+        if (number) head = (minus ? "-" : k.sign ? std::string(1, k.sign) : "") + head;
+        if (zero && number && !left) k.fill = "0", k.align = '=';
+        r += placed(head, body, k, left ? '<' : '>');
+        toil(static_cast<size_t>(k.width) + body.size());
+        if (r.size() > kLongestText) return blame("MemoryError", "the text gets too long");
+    }
+    if (used < args.size() && !with.is(Sort::Dict) && !with.is(Sort::List)) return blame("TypeError", "not all arguments converted during string formatting");
+    return result = str(std::move(r)), true;
+}
+
+// sprintf() on a board: C's rules, which are not Python's (a negative number with %x, for one).
+bool Slot::broken() const { return type && std::strchr("fFeEgG", type); }
+bool Slot::next(const std::string& how, size_t& i, std::string& plain) {
+    const auto at = [&how](size_t n) { return n < how.size() ? how[n] : '\0'; };
+    plain.clear();
+    while (i < how.size() && how[i] != '%') plain += how[i++];
+    if (i >= how.size()) return false;
+    const size_t from = i++;
+    *this = Slot();
+    for (bool more = true; more; i += more ? 1 : 0) {
+        switch (at(i)) {
+            case '-': left = true; break;
+            case '+': plus = true; break;
+            case ' ': space = true; break;
+            case '#': hash = true; break;
+            case '0': zero = true; break;
+            default: more = false;
+        }
+    }
+    const auto count = [&](int& n) {
+        if (at(i) == '*') n = -2, ++i;
+        else
+            for (n = 0; at(i) >= '0' && at(i) <= '9'; ++i) n = std::min(10000, n * 10 + (at(i) - '0'));
+    };
+    count(width);
+    if (at(i) == '.') ++i, count(precision);
+    for (;; ++i) {
+        if (at(i) == 'h') --size;
+        else if (at(i) == 'l') ++size;
+        else if (at(i) == 'j') size = 2;
+        else if (at(i) != 'z' && at(i) != 't') break;
+    }
+    type = at(i);
+    if (type) ++i;
+    while ((at(i) & 0xC0) == 0x80) ++i;  // (a character may be several bytes)
+    written = how.substr(from, i - from);
+    return true;
+}
+std::string Slot::against(char of, int bits, int intBits) const {
+    const std::string me = "sprintf(): " + written;
+    if (!std::strchr("diuxXocsfFeEgG", type)) return "sprintf() has no " + written;
+    if (intBits == 16 && (size > 1 || width == -2 || precision == -2)) return std::string("an Uno's sprintf() has no ") + (size > 1 ? "ll" : "*") + ", it would stop at " + written;
+    if (type == 's') return of == 's' ? "" : me + " needs a text, and this is a number: " + (of == 'f' ? "%f" : "%d");
+    if (of == 's') return me + " needs a number, and this is a text: %s";
+    if (broken() && of == 'i') return me + " needs a number with decimals, and this one is whole: %d, or (float)value";
+    if (!broken() && of == 'f') return me + " needs a whole number, and this one has decimals: (int)value, or " + (intBits == 16 ? "dtostrf()" : "%f");
+    const int given = std::max(bits, intBits), taken = type == 'c' || size < 1 ? intBits : size > 1 ? 64 : 32;
+    if (broken() || bits == 0 || given == taken) return "";
+    return me + " does not suit " + (given == 64 ? "a long long: " : given == intBits ? "an int: " : "a long: ") + (type == 'c' ? "(char)value" : std::string(given == 64 ? "%ll" : given == intBits ? "%" : "%l") + type);
+}
+bool formatC(Machine& m, const std::string& how, const std::vector<Value>& values, std::string& out) {
+    const bool  uno  = m.pace.intBits == 16;
+    size_t      used = 0, i = 0;
+    std::string plain;
+    Slot        s;
+    out.clear();
+    for (;;) {
+        const bool any = s.next(how, i, plain);
+        out += plain;
+        if (!any || !s.type) return true;
+        if (s.type == '%') {
+            out += '%';
+            continue;
+        }
+        const Value* v    = nullptr;
+        const auto   take = [&] {
+            if (used >= values.size()) return m.blame("TypeError", "sprintf(): there is no value for " + s.written + " (a real one writes whatever stands in the memory)");
+            return v = &values[used++], true;
+        };
+        for (int* n : {&s.width, &s.precision}) {
+            if (*n != -2 || uno) continue;
+            if (!take()) return false;
+            if (!v->whole()) return m.blame("TypeError", "sprintf(): the * of " + s.written + " needs a whole number");
+            *n = static_cast<int>(std::clamp<long long>(v->i, n == &s.width ? -10000 : -1, 10000));
+        }
+        if (!take()) return false;
+        const Value&      x  = *v;
+        const std::string no = s.against(isText(x) ? 's' : x.t == Value::tFloat ? 'f' : 'i', 0, m.pace.intBits);
+        if (!no.empty()) return m.blame("TypeError", no);
+        Form        k;
+        std::string head, body;
+        bool        zero = s.zero && !s.left && s.width >= 0;
+        k.width = std::abs(s.width);
+        const std::string sign = s.plus ? "+" : s.space ? " " : "";
+        if (s.type == 's') {
+            body = textOf(x);
+            if (s.precision >= 0) body.resize(std::min(body.size(), static_cast<size_t>(s.precision)));
+            zero = false;
+        } else if (s.type == 'c') {
+            body = std::string(1, static_cast<char>(x.i));
+            zero = false;
+        } else if (s.broken()) {
+            body = uno ? "?" : decimal(std::fabs(x.f), s.type, s.precision < 0 ? 6 : s.precision, s.hash);  // (an Uno's cannot do it, and writes a ?)
+            head = uno ? "" : std::signbit(x.f) ? "-" : sign;
+            zero = zero && !uno && std::isfinite(x.f);
+        } else {
+            const int  bits = s.size > 1 ? 64 : s.size == 1 ? 32 : uno ? 16 : s.size == -1 ? 16 : s.size < -1 ? 8 : 32;
+            const bool ten  = s.type == 'd' || s.type == 'i', hex = s.type == 'x' || s.type == 'X';
+            const auto all  = bits < 64 ? (1ull << bits) - 1 : ~0ull;
+            auto       n    = static_cast<unsigned long long>(x.i) & all;
+            const bool minus = ten && (n >> (bits - 1) & 1);
+            if (minus) n = (0ull - n) & all;
+            head = minus ? "-" : ten ? sign : s.hash && hex && n ? std::string("0") + s.type : "";
+            body = digitsOf(n, ten || s.type == 'u' ? 10u : hex ? 16u : 8u, s.type == 'X', s.precision < 0 ? 1 : s.precision);
+            if (s.hash && s.type == 'o' && (body.empty() || body[0] != '0')) body = "0" + body;
+            zero = zero && s.precision < 0;
+        }
+        if (zero) k.fill = "0", k.align = '=';
+        out += placed(head, body, k, s.left || s.width < 0 ? '<' : '>');
+        m.toil(static_cast<size_t>(k.width) + body.size());
+        if (out.size() > kLongestText) return m.blame("MemoryError", "the text gets too long");
+    }
 }
 
 // ---- Going through things -----------------------------------------------------------------------------------------------------
@@ -381,8 +922,9 @@ bool Machine::iterate(const Value& v, std::vector<Value>& items) {
     Value x;
     while (next(*static_cast<Iter*>(it.o), x)) {
         items.push_back(x);
-        if (items.size() > 2000000) return blame("MemoryError", "too many elements");
+        if (items.size() > kLongestList) return blame("MemoryError", "too many elements");
     }
+    toil(items.size() * sizeof(Value));
     return true;
 }
 
@@ -437,8 +979,17 @@ void Machine::die(int line, const std::string& text) {
 }
 
 // ---- Arithmetic --------------------------------------------------------------------------------------------------------------------
-static bool isText(const Value& v) { return v.is(Sort::Str); }
-static const std::string& textOf(const Value& v) { return static_cast<Str*>(v.o)->s; }
+
+// x // y and x % y. (Both come from the exact remainder: 1 // 0.1 is 9.0, as 0.1 is a little more than a tenth.)
+static double divided(double x, double y, double& rest) {
+    rest     = std::fmod(x, y);
+    double n = (x - rest) / y;
+    if (rest == 0.0) rest = std::copysign(0.0, y);
+    else if ((rest < 0.0) != (y < 0.0)) rest += y, n -= 1.0;  // Python rounds down
+    if (n == 0.0) return std::copysign(0.0, x / y);
+    const double down = std::floor(n);
+    return n - down > 0.5 ? down + 1.0 : down;
+}
 
 bool Machine::binary(int op, const Value& a, const Value& b, Value& result) {
     static const char* const kSigns[] = {"+", "-", "*", "/", "//", "%", "** or pow()", "&", "|", "^", "<<", ">>"};
@@ -449,15 +1000,15 @@ bool Machine::binary(int op, const Value& a, const Value& b, Value& result) {
             case kAdd: if (!wide(static_cast<double>(x) + static_cast<double>(y))) return false; return result = Value::of(x + y), true;
             case kSub: if (!wide(static_cast<double>(x) - static_cast<double>(y))) return false; return result = Value::of(x - y), true;
             case kMul: if (!wide(static_cast<double>(x) * static_cast<double>(y))) return false; return result = Value::of(x * y), true;
-            case kDiv: return y == 0 ? blame("ZeroDivisionError", "division by zero") : (result = Value::of(static_cast<double>(x) / static_cast<double>(y)), true);
+            case kDiv: return y == 0 ? blame("ZeroDivisionError", "division by zero") : (result = Value::of(kept(kept(static_cast<double>(x)) / kept(static_cast<double>(y)))), true);
             case kFloor: case kMod: {
-                if (y == 0) return blame("ZeroDivisionError", "integer division or modulo by zero");
+                if (y == 0) return blame("ZeroDivisionError", op == kFloor ? "integer division or modulo by zero" : "integer modulo by zero");
                 long long q = x / y, r = x % y;
                 if (r != 0 && (r < 0) != (y < 0)) --q, r += y;  // Python rounds down
                 return result = Value::of(op == kFloor ? q : r), true;
             }
             case kPow: {
-                if (y < 0) return x == 0 ? blame("ZeroDivisionError", "0 cannot be raised to a negative power") : (result = Value::of(std::pow(static_cast<double>(x), static_cast<double>(y))), true);
+                if (y < 0) return x == 0 ? blame("ZeroDivisionError", "0.0 cannot be raised to a negative power") : (result = Value::of(kept(std::pow(static_cast<double>(x), static_cast<double>(y)))), true);
                 if (!wide(std::pow(static_cast<double>(x), static_cast<double>(y)))) return false;
                 long long r = 1, base = x;
                 for (long long n = y; n > 0; n >>= 1) {
@@ -479,28 +1030,27 @@ bool Machine::binary(int op, const Value& a, const Value& b, Value& result) {
             default: break;
         }
     } else if (a.number() && b.number()) {
-        const double x = a.real(), y = b.real();
+        const double x = kept(a.real()), y = kept(b.real());
         switch (op) {
-            case kAdd: return result = Value::of(x + y), true;
-            case kSub: return result = Value::of(x - y), true;
-            case kMul: return result = Value::of(x * y), true;
-            case kDiv: return y == 0.0 ? blame("ZeroDivisionError", "float division by zero") : (result = Value::of(x / y), true);
-            case kFloor: return y == 0.0 ? blame("ZeroDivisionError", "float floor division by zero") : (result = Value::of(std::floor(x / y)), true);
-            case kMod: {
-                if (y == 0.0) return blame("ZeroDivisionError", "float modulo");
-                double r = std::fmod(x, y);
-                if (r != 0.0 && (r < 0.0) != (y < 0.0)) r += y;
-                return result = Value::of(r), true;
+            case kAdd: return result = Value::of(kept(x + y)), true;
+            case kSub: return result = Value::of(kept(x - y)), true;
+            case kMul: return result = Value::of(kept(x * y)), true;
+            case kDiv: return y == 0.0 ? blame("ZeroDivisionError", "float division by zero") : (result = Value::of(kept(x / y)), true);
+            case kFloor: case kMod: {
+                if (y == 0.0) return blame("ZeroDivisionError", op == kFloor ? "float floor division by zero" : "float modulo");
+                double       rest;
+                const double n = divided(x, y, rest);
+                return result = Value::of(kept(op == kFloor ? n : rest)), true;
             }
             case kPow: {
                 const double r = std::pow(x, y);
                 if (std::isnan(r) && !std::isnan(x) && !std::isnan(y)) return blame("ValueError", "a negative number to a broken power is not a real number");
-                return result = Value::of(r), true;
+                return result = Value::of(kept(r)), true;
             }
             default: break;
         }
     } else if (isText(a) && op == kAdd && isText(b)) {
-        if (textOf(a).size() + textOf(b).size() > 10000000) return blame("MemoryError", "the text gets too long");
+        if (textOf(a).size() + textOf(b).size() > kLongestText) return blame("MemoryError", "the text gets too long");
         return result = str(textOf(a) + textOf(b)), true;
     } else if (op == kMul && ((a.t == Value::tObject && b.whole()) || (b.t == Value::tObject && a.whole()))) {
         const Value&    of = a.t == Value::tObject ? a : b;
@@ -519,51 +1069,21 @@ bool Machine::binary(int op, const Value& a, const Value& b, Value& result) {
             return result = list(std::move(all), of.o->sort), true;
         }
     } else if (op == kAdd && a.t == Value::tObject && b.t == Value::tObject && a.o->sort == b.o->sort && (a.is(Sort::List) || a.is(Sort::Tuple))) {
-        std::vector<Value> all = static_cast<List*>(a.o)->v;
-        const auto&        more = static_cast<List*>(b.o)->v;
+        const auto &one = static_cast<List*>(a.o)->v, &more = static_cast<List*>(b.o)->v;
+        if (one.size() + more.size() > kLongestList) return blame("MemoryError", "the list gets too long");
+        std::vector<Value> all;
+        all.reserve(one.size() + more.size());
+        all.insert(all.end(), one.begin(), one.end());
         all.insert(all.end(), more.begin(), more.end());
         return result = list(std::move(all), a.o->sort), true;
-    } else if (isText(a) && op == kMod) {  // "%d V" % x
-        std::vector<Value> args;
-        if (b.is(Sort::Tuple)) args = static_cast<List*>(b.o)->v;
-        else args.push_back(b);
-        const std::string& s = textOf(a);
-        std::string        r;
-        size_t             used = 0;
-        for (size_t i = 0; i < s.size(); ++i) {
-            if (s[i] != '%') {
-                r += s[i];
-                continue;
-            }
-            if (i + 1 < s.size() && s[i + 1] == '%') {
-                r += '%', ++i;
-                continue;
-            }
-            std::string spec;
-            size_t      j = i + 1;
-            bool        left = false;
-            while (j < s.size() && std::strchr("-+ #0123456789.", s[j])) {
-                if (s[j] == '-') left = true;
-                else spec += s[j];
-                ++j;
-            }
-            if (j >= s.size()) return blame("ValueError", "incomplete format");
-            char type = s[j];
-            if (type == 'i' || type == 'u') type = 'd';
-            if (used >= args.size()) return blame("TypeError", "not enough arguments for format string");
-            Value x = args[used++];
-            if (type == 'd' && x.t == Value::tFloat) x = Value::of(static_cast<long long>(x.f));
-            if (type == 'r') x = str(repr(x)), type = 's';
-            bool ok;
-            // (%5s stands to the right, as numbers do)
-            r += format(x, std::string(left ? "<" : type == 's' && !spec.empty() && spec[0] != '.' ? ">" : "") + spec + type, ok);
-            if (!ok) return blame("TypeError", std::string("%") + type + " needs a number, not " + typeName(x));
-            i = j;
-        }
-        if (used < args.size()) return blame("TypeError", "not all arguments converted during string formatting");
-        return result = str(r), true;
+    } else if (isText(a) && op == kMod) {
+        return percent(nullptr, textOf(a), b, result);
     }
-    return blame("TypeError", std::string("unsupported operand types for ") + kSigns[op] + ": '" + typeName(a) + "' and '" + typeName(b) + "'");
+    // (In the words of the real Python, as somebody may look them up.)
+    const auto row = [](const Value& v) { return v.is(Sort::Str) || v.is(Sort::List) || v.is(Sort::Tuple); };
+    if (op == kAdd && row(a)) return blame("TypeError", std::string("can only concatenate ") + typeName(a) + " (not \"" + typeName(b) + "\") to " + typeName(a));
+    if (op == kMul && (row(a) || row(b))) return blame("TypeError", std::string("can't multiply sequence by non-int of type '") + typeName(row(a) ? b : a) + "'");
+    return blame("TypeError", std::string("unsupported operand type(s) for ") + kSigns[op] + ": '" + typeName(a) + "' and '" + typeName(b) + "'");
 }
 
 bool Machine::compare(int op, const Value& a, const Value& b, bool& result) {
@@ -572,11 +1092,13 @@ bool Machine::compare(int op, const Value& a, const Value& b, bool& result) {
     int order = 0;  // -1, 0, 1; 2: neither
     if (a.whole() && b.whole()) order = a.i < b.i ? -1 : a.i > b.i;
     else if (a.number() && b.number()) order = a.real() < b.real() ? -1 : a.real() > b.real() ? 1 : a.real() == b.real() ? 0 : 2;
-    else if (isText(a) && isText(b)) order = textOf(a).compare(textOf(b)), order = order < 0 ? -1 : order > 0;
+    else if (isText(a) && isText(b)) toil(std::min(textOf(a).size(), textOf(b).size())), order = textOf(a).compare(textOf(b)), order = order < 0 ? -1 : order > 0;
     else if (a.t == Value::tObject && b.t == Value::tObject && a.o->sort == b.o->sort && (a.is(Sort::List) || a.is(Sort::Tuple))) {
         const auto &x = static_cast<List*>(a.o)->v, &y = static_cast<List*>(b.o)->v;
-        for (size_t i = 0; i < std::min(x.size(), y.size()); ++i)
+        for (size_t i = 0; i < std::min(x.size(), y.size()); ++i) {
+            toil(sizeof(Value));
             if (!equal(x[i], y[i])) return compare(op, x[i], y[i], result);
+        }
         order = x.size() < y.size() ? -1 : x.size() > y.size();
     } else {
         static const char* const kSigns[] = {"<", "<=", ">", ">="};
@@ -599,12 +1121,12 @@ static std::vector<std::string> characters(const std::string& s) {
 
 bool Machine::item(const Value& of, const Value& at, Value& result) {
     if (of.is(Sort::Dict)) {
-        for (const auto& [k, v] : static_cast<Dict*>(of.o)->v)
-            if (equal(k, at)) return result = v, true;
-        return blame("KeyError", at);
+        const Dict& d = *static_cast<Dict*>(of.o);
+        const int   i = find(d, at);
+        return i < 0 ? blame("KeyError", at) : (result = d.v[static_cast<size_t>(i)].second, true);
     }
     if (of.is(Sort::List) || of.is(Sort::Tuple) || of.is(Sort::Str) || of.is(Sort::Range)) {
-        if (!at.whole()) return blame("TypeError", std::string(typeName(of)) + " indices must be integers, not " + typeName(at));
+        if (!at.whole()) return blame("TypeError", std::string(typeName(of)) + " indices must be integers or slices, not " + typeName(at));
         long long i = at.i;
         if (of.is(Sort::Range)) {
             const Range& r = *static_cast<Range*>(of.o);
@@ -612,9 +1134,15 @@ bool Machine::item(const Value& of, const Value& at, Value& result) {
             return result = Value::of(r.from + i * r.by), true;
         }
         if (of.is(Sort::Str)) {
-            const std::vector<std::string> c = characters(textOf(of));
-            if (!place(i, c.size())) return blame("IndexError", "string index out of range");
-            return result = str(c[static_cast<size_t>(i)]), true;
+            long long n = 0;
+            length(of, n);
+            if (!place(i, static_cast<size_t>(n))) return blame("IndexError", "string index out of range");
+            const std::string& s = textOf(of);
+            if (static_cast<size_t>(n) == s.size()) return result = str(std::string(1, s[static_cast<size_t>(i)])), true;
+            toil(s.size());
+            size_t from = 0;
+            for (; i > 0; --i) character(s, from);
+            return result = str(character(s, from)), true;
         }
         const std::vector<Value>& v = static_cast<List*>(of.o)->v;
         if (!place(i, v.size())) return blame("IndexError", std::string(typeName(of)) + " index out of range");
@@ -624,15 +1152,11 @@ bool Machine::item(const Value& of, const Value& at, Value& result) {
 }
 bool Machine::setItem(const Value& of, const Value& at, const Value& to) {
     if (of.is(Sort::Dict)) {
-        if (at.is(Sort::List) || at.is(Sort::Dict)) return blame("TypeError", std::string("unhashable type: '") + typeName(at) + "'");
-        Dict& d = *static_cast<Dict*>(of.o);
-        for (auto& [k, v] : d.v)
-            if (equal(k, at)) return v = to, true;
-        d.v.emplace_back(at, to);
+        store(*static_cast<Dict*>(of.o), at, to);
         return true;
     }
     if (of.is(Sort::List)) {
-        if (!at.whole()) return blame("TypeError", std::string("list indices must be integers, not ") + typeName(at));
+        if (!at.whole()) return blame("TypeError", std::string("list indices must be integers or slices, not ") + typeName(at));
         std::vector<Value>& v = static_cast<List*>(of.o)->v;
         long long           i = at.i;
         if (!place(i, v.size())) return blame("IndexError", "list assignment index out of range");
@@ -655,10 +1179,17 @@ bool Machine::slice(const Value& of, const Value& lo, const Value& hi, const Val
     };
     const long long from = end(lo, step > 0 ? 0 : n - 1), to = end(hi, step > 0 ? n : -1);
     if (of.is(Sort::Str)) {
-        const std::vector<std::string> c = characters(textOf(of));
-        std::string                    s;
+        const std::string& t = textOf(of);
+        std::string        s;
+        if (static_cast<size_t>(n) == t.size()) {  // each character is one byte
+            if (step == 1) return result = str(from < to ? t.substr(static_cast<size_t>(from), static_cast<size_t>(to - from)) : ""), true;
+            for (long long i = from; step > 0 ? i < to : i > to; i += step) s += t[static_cast<size_t>(i)];
+            return result = str(std::move(s)), true;
+        }
+        toil(40 * t.size());
+        const std::vector<std::string> c = characters(t);
         for (long long i = from; step > 0 ? i < to : i > to; i += step) s += c[static_cast<size_t>(i)];
-        return result = str(s), true;
+        return result = str(std::move(s)), true;
     }
     const std::vector<Value>& v = static_cast<List*>(of.o)->v;
     std::vector<Value>        some;
@@ -668,18 +1199,33 @@ bool Machine::slice(const Value& of, const Value& lo, const Value& hi, const Val
 bool Machine::contains(const Value& of, const Value& what, bool& result) {
     if (of.is(Sort::Str)) {
         if (!isText(what)) return blame("TypeError", std::string("'in <string>' requires string as left operand, not ") + typeName(what));
-        return result = textOf(of).find(textOf(what)) != std::string::npos, true;
+        return result = search(textOf(of), textOf(what)) != std::string::npos, true;
     }
     if (of.is(Sort::Range) && what.whole()) {
         const Range& r = *static_cast<Range*>(of.o);
         const long long d = what.i - r.from;
         return result = d % r.by == 0 && d / r.by >= 0 && d / r.by < r.count(), true;
     }
+    if (of.is(Sort::Dict)) return result = find(*static_cast<Dict*>(of.o), what) >= 0, true;
     Value it, x;
     if (!iterator(of, it)) return blame("TypeError", std::string("argument of type '") + typeName(of) + "' is not iterable");
     result = false;
-    while (!result && next(*static_cast<Iter*>(it.o), x)) result = equal(x, what);
+    while (!result && next(*static_cast<Iter*>(it.o), x)) toil(sizeof(Value)), result = equal(x, what);
     return true;
+}
+
+// What __init__() of the classes does that are built in: an exception keeps what it is given.
+static Did initialised(Call& c) {
+    auto& attrs = static_cast<Instance*>(c.self.o)->attrs;
+    Value base;
+    builtin(c.m, c.m.name("BaseException"), base);
+    if (!c.m.subclass(static_cast<Instance*>(c.self.o)->cls, base)) return c.n ? c.raise("TypeError", "object.__init__() takes exactly one argument (the instance to initialize)") : c.nothing();
+    const int   args = c.m.name("args");
+    const Value all  = c.m.list(std::vector<Value>(c.pos, c.pos + c.n), Sort::Tuple);
+    for (auto& [k, v] : attrs)
+        if (k == args) return v = all, c.nothing();
+    attrs.emplace_back(args, all);
+    return c.nothing();
 }
 
 bool Machine::attribute(const Value& of, int nameId, Value& result) {
@@ -709,9 +1255,27 @@ bool Machine::attribute(const Value& of, int nameId, Value& result) {
                     }
                 }
                 if (n == "__name__" && of.is(Sort::Class)) return result = str(static_cast<Class*>(of.o)->name), true;
+                if (n == "__class__" && of.is(Sort::Instance)) return result = static_cast<Instance*>(of.o)->cls, true;
+                if (n == "__init__") {
+                    Native* f = make<Native>(initialised, "__init__");
+                    f->of     = Sort::Instance;
+                    return result = Value::of(static_cast<Object*>(f)), true;
+                }
                 break;
             }
+            case Sort::Func:
+                if (n == "__name__") {
+                    const std::string& s = program.code[static_cast<size_t>(static_cast<Func*>(of.o)->code)].name;
+                    return result = str(s.substr(s.rfind('.') + 1)), true;  // (that of a method is there with its class)
+                }
+                break;
             default: break;
+        }
+        if (of.is(Sort::Tuple) && n.compare(0, 3, "tm_") == 0) {  // time.localtime().tm_hour
+            static const char* const  kParts[] = {"tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst"};
+            const std::vector<Value>& v = static_cast<List*>(of.o)->v;
+            for (size_t i = 0; i < 9 && v.size() == 9; ++i)
+                if (n == kParts[i]) return result = v[i], true;
         }
         if (NativeFn fn = methodOf(of, n)) {
             Native* f = make<Native>(fn, "method");
@@ -776,8 +1340,16 @@ Machine::Went Machine::call(Fiber& f, const Value& callee, const Value* self, in
     const int named = names ? static_cast<int>(names->size()) : 0;
     if (callee.is(Sort::Native)) {
         std::vector<Value>& s = f.stack;
-        Call c{*this, f, s.data() + s.size() - argc - named, argc, names, self ? *self : Value(), Value()};
         const Value held = callee;
+        Value*      with = s.data() + s.size() - argc - named;
+        const Sort  of   = static_cast<Native*>(held.o)->of;
+        const bool  mine = of != Sort::Native && !self;
+        if (mine && (argc == 0 || !with->is(of))) {
+            const std::string what = argc == 0 ? "this method needs an argument" : std::string("this method does not apply to a '") + typeName(*with) + "' object";
+            s.resize(s.size() - static_cast<size_t>(argc + named + drop));
+            return fail(f, "TypeError", what);
+        }
+        Call c{*this, f, with + mine, argc - mine, names, mine ? *with : self ? *self : Value(), Value()};
         const Did   d    = static_cast<Native*>(held.o)->fn(c);
         if (d == Did::Again) return Went::Stop;
         s.resize(s.size() - static_cast<size_t>(argc + named + drop));
@@ -787,6 +1359,7 @@ Machine::Went Machine::call(Fiber& f, const Value& callee, const Value* self, in
             thrown_ = e;
             return Went::Lost;
         }
+        keep(c.out);
         s.push_back(std::move(c.out));
         return Went::On;
     }
@@ -800,18 +1373,19 @@ Machine::Went Machine::call(Fiber& f, const Value& callee, const Value* self, in
         const Value held = Value::of(static_cast<Object*>(x)), cls = callee;
         x->cls           = cls;
         const int   init = name("__init__");
+        // An exception keeps what it was given, whatever its __init__ does with it.
+        std::vector<Value>& s = f.stack;
+        Value               base;
+        builtin(*this, name("BaseException"), base);
+        const bool keeps = subclass(x->cls, base);
+        if (keeps) x->attrs.emplace_back(name("args"), list(std::vector<Value>(s.end() - argc - named, s.end() - named), Sort::Tuple));
         for (const Value* c = &x->cls; c->is(Sort::Class); c = &static_cast<Class*>(c->o)->base)
             for (const auto& [k, v] : static_cast<Class*>(c->o)->attrs)
                 if (k == init && v.is(Sort::Func)) {
                     const Value fn = v;
                     return enter(f, fn, &held, argc, names, drop, true);
                 }
-        // An exception, or a class without __init__: it keeps what it was given.
-        std::vector<Value>& s = f.stack;
-        Value               base;
-        builtin(*this, name("BaseException"), base);
-        if (subclass(x->cls, base)) x->attrs.emplace_back(name("args"), list(std::vector<Value>(s.end() - argc - named, s.end() - named), Sort::Tuple));
-        else if (argc + named > 0) return s.resize(s.size() - static_cast<size_t>(argc + named + drop)), fail(f, "TypeError", static_cast<Class*>(cls.o)->name + "() takes no arguments");
+        if (!keeps && argc + named > 0) return s.resize(s.size() - static_cast<size_t>(argc + named + drop)), fail(f, "TypeError", static_cast<Class*>(cls.o)->name + "() takes no arguments");
         s.resize(s.size() - static_cast<size_t>(argc + named + drop));
         s.push_back(held);
         return Went::On;
@@ -886,14 +1460,21 @@ Machine::Went Machine::enter(Fiber& f, const Value& fn, const Value* self, int a
 
 // Runs a function of the program at once, up to its end.
 bool Machine::callNow(Fiber& f, const Value& fn, std::vector<Value> args, Value& result) {
-    const size_t         floor = f.frames.size(), height = f.stack.size();
-    std::vector<Handler> handlers;  // those around the call must not catch what happens in it: the caller hands it on
-    std::swap(handlers, f.handlers);
+    if (within_ >= kMostWithin) return blame("RecursionError", "a function calls itself too deeply");
+    const size_t floor = f.frames.size(), height = f.stack.size();
+    struct Apart {  // the handlers around the call must not catch what happens in it: the caller hands it on
+        Machine&             m;
+        Fiber&               f;
+        std::vector<Handler> around;
+        Apart(Machine& a, Fiber& b) : m(a), f(b) { ++m.within_, around.swap(f.handlers); }
+        ~Apart() { --m.within_, around.swap(f.handlers); }
+    } apart(*this, f);
     for (Value& v : args) f.stack.push_back(std::move(v));
     const Value held = fn;
-    Went        w    = call(f, held, nullptr, static_cast<int>(args.size()), nullptr, 0);
-    if (w == Went::On && f.frames.size() > floor) w = go(f, f.clock + 1.0, floor);
-    std::swap(handlers, f.handlers);
+    if (since_ < 0.0) since_ = f.clock;
+    Went w = call(f, held, nullptr, static_cast<int>(args.size()), nullptr, 0);
+    if (w == Went::On && f.frames.size() > floor) w = go(f, since_ + 1.0, floor);  // (a second for all that one instruction calls)
+    ++worked_;                                                                     // (so that takeTime() sees the end of the instruction)
     if (w == Went::On && f.frames.size() == floor) {
         result = std::move(f.stack.back());
         f.stack.resize(height);
@@ -904,9 +1485,38 @@ bool Machine::callNow(Fiber& f, const Value& fn, std::vector<Value> args, Value&
     if (w == Went::Lost) return false;
     return blame("RuntimeError", w == Went::Stop ? "a function that is called from here cannot wait or change a pin" : "a function that is called from here takes too long");
 }
-bool Machine::words(Fiber& f, Value v, std::string& text) {
+// Whether there is something of the program's own in it that may have words for itself.
+bool Machine::ownWords(const Value& v, int depth) const {
+    toil(sizeof(Value));
+    if (v.is(Sort::Instance)) return true;
+    if (depth > 60) return false;
+    if (v.is(Sort::List) || v.is(Sort::Tuple)) return std::any_of(static_cast<List*>(v.o)->v.begin(), static_cast<List*>(v.o)->v.end(), [&](const Value& x) { return ownWords(x, depth + 1); });
+    if (v.is(Sort::Dict)) return std::any_of(static_cast<Dict*>(v.o)->v.begin(), static_cast<Dict*>(v.o)->v.end(), [&](const auto& x) { return ownWords(x.first, depth + 1) || ownWords(x.second, depth + 1); });
+    return false;
+}
+bool Machine::words(Fiber& f, Value v, std::string& text, bool quoted) {
+    if (!v.is(Sort::Instance) && ownWords(v)) {  // [thing, thing]: every one by its own words
+        if (Around::holds(around_, v.o)) return text = again(v), true;
+        const Around in(around_, v.o);
+        const bool   table = v.is(Sort::Dict);
+        const auto   size  = [&] { return table ? static_cast<Dict*>(v.o)->v.size() : static_cast<List*>(v.o)->v.size(); };
+        std::string  s = opening(v), one;
+        for (size_t i = 0; i < size(); ++i) {
+            if (s.size() > kLongestText) return blame("MemoryError", "the text gets too long");
+            if (i > 0) s += ", ";
+            if (table) {
+                if (!words(f, static_cast<Dict*>(v.o)->v[i].first, one, true)) return false;
+                s += one + ": ";
+                if (i >= size()) break;  // (the program's own function may have changed it)
+            }
+            if (!words(f, table ? static_cast<Dict*>(v.o)->v[i].second : static_cast<List*>(v.o)->v[i], one, true)) return false;
+            s += one;
+        }
+        return text = s + closing(v), true;
+    }
     if (v.is(Sort::Instance)) {
         for (const char* how : {"__str__", "__repr__"}) {
+            if (quoted && how[2] == 's') continue;
             for (const Value* c = &static_cast<Instance*>(v.o)->cls; c->is(Sort::Class); c = &static_cast<Class*>(c->o)->base) {
                 for (const auto& [k, fn] : static_cast<Class*>(c->o)->attrs) {
                     if (names_[static_cast<size_t>(k)] != how || !fn.is(Sort::Func)) continue;
@@ -918,8 +1528,16 @@ bool Machine::words(Fiber& f, Value v, std::string& text) {
                 }
             }
         }
+        if (const Value a = given(v); !a.nothing() && ownWords(a)) {  // an exception with such a thing in it
+            if (Around::holds(around_, v.o)) return text = again(v), true;
+            const Around in(around_, v.o);
+            const Value  one = static_cast<List*>(a.o)->v.size() == 1 ? static_cast<List*>(a.o)->v[0] : Value();
+            if (!quoted) return words(f, one.nothing() ? a : one, text, one.nothing() || std::strcmp(typeName(v), "KeyError") == 0);
+            if (!words(f, one.nothing() ? a : one, text, true)) return false;
+            return text = typeName(v) + (one.nothing() ? text : "(" + text + ")"), true;
+        }
     }
-    text = show(v);
+    text = quoted ? repr(v) : show(v);
     return true;
 }
 int Machine::takes(const Value& fn) const {
@@ -934,8 +1552,8 @@ int Machine::takes(const Value& fn) const {
 static long long wrap(long long v, int type) {
     switch (type) {
         case cBool: return v != 0;
-        case cI8: return static_cast<std::int8_t>(v);
-        case cU8: return static_cast<std::uint8_t>(v);
+        case cSChar: case cI8: return static_cast<std::int8_t>(v);
+        case cUChar: case cU8: return static_cast<std::uint8_t>(v);
         case cI16: return static_cast<std::int16_t>(v);
         case cU16: return static_cast<std::uint16_t>(v);
         case cI32: return static_cast<std::int32_t>(v);
@@ -943,15 +1561,17 @@ static long long wrap(long long v, int type) {
         default: return v;
     }
 }
-Value castTo(const Value& v, int type) {
+Value castTo(const Value& v, int type, bool from64) {
     if (type == cF32 || type == cF64) {
-        const double x = v.t == Value::tFloat ? v.f : static_cast<double>(v.i);
+        const double x = v.t == Value::tFloat ? v.f : from64 ? static_cast<double>(static_cast<unsigned long long>(v.i)) : static_cast<double>(v.i);
         return Value::of(type == cF32 ? static_cast<double>(static_cast<float>(x)) : x);
     }
     if (v.t == Value::tFloat) {
         if (type == cBool) return Value::of(v.f != 0.0 ? 1 : 0);
-        const double x = std::isnan(v.f) ? 0.0 : std::clamp(v.f, -9.2e18, 9.2e18);
-        return Value::of(wrap(static_cast<long long>(x), type));
+        // (What is too large ends at the edge, as the chips have it; the standard leaves it open.)
+        const bool   wide = type == cI64 || type == cU64;
+        const double x    = std::isnan(v.f) ? 0.0 : std::clamp(v.f, wide ? -9.2e18 : -2147483648.0, type == cU64 ? 1.8446744073709549e19 : wide ? 9.2e18 : type == cU32 ? 4294967295.0 : 2147483647.0);
+        return Value::of(x > 9.2e18 ? static_cast<long long>(static_cast<unsigned long long>(x)) : wrap(static_cast<long long>(x), type));
     }
     return Value::of(wrap(v.i, type));
 }
@@ -984,6 +1604,23 @@ bool arithmetic(int op, int type, Value& a, const Value& b) {
 
 // ---- The instructions ------------------------------------------------------------------------------------------------------------------------
 Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
+    for (;;) {
+        Trouble t{nullptr, ""};
+        try {
+            return steps(f, until, floor);
+        } catch (const Trouble& what) {
+            t = what;
+        } catch (const std::bad_alloc&) {
+            t = {"MemoryError", "there is no memory left"};
+        } catch (const std::length_error&) {
+            t = {"MemoryError", "this gets too long"};
+        }
+        takeTime(f);
+        if (fail(f, t.cls, t.text) == Went::Lost) return Went::Lost;
+        if (act_ < kForever) return Went::Stop;
+    }
+}
+Machine::Went Machine::steps(Fiber& f, double until, size_t floor) {
     std::vector<Value>& s = f.stack;
     while (f.clock < until && f.frames.size() > floor) {
         Frame*       fr   = &f.frames.back();
@@ -1011,8 +1648,13 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
             case oSetLocal: s[static_cast<size_t>(fr->base + in.a)] = std::move(s.back()), s.pop_back(); break;
             case oGlobal: {
                 Value v = globals[static_cast<size_t>(in.a)];
-                if (v.nothing() && !builtin(*this, in.a, v)) went = fail(f, "NameError", "name '" + names_[static_cast<size_t>(in.a)] + "' is not defined");
-                else s.push_back(std::move(v));
+                if (v.nothing() && !builtin(*this, in.a, v)) {
+                    static const std::set<std::string> kMissing = {"aiter", "anext", "ascii", "breakpoint", "bytearray", "bytes", "classmethod", "compile", "complex", "delattr", "dir", "eval",
+                                                                   "exec", "frozenset", "globals", "hash", "help", "id", "issubclass", "locals", "memoryview", "object", "open", "property", "slice",
+                                                                   "staticmethod", "vars", "__file__", "__import__"};
+                    const std::string& what = names_[static_cast<size_t>(in.a)];
+                    went = fail(f, "NameError", "name '" + what + "' is not defined" + (language != Language::Arduino && kMissing.count(what) ? " on this simulated computer" : ""));
+                } else s.push_back(std::move(v));
                 break;
             }
             case oSetGlobal: globals[static_cast<size_t>(in.a)] = std::move(s.back()), s.pop_back(); break;
@@ -1033,21 +1675,24 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
                 Value     v;
                 const Did d = attributeOf(f, s.back(), in.a, v);
                 if (d == Did::Again) went = Went::Stop;
-                else if (d == Did::Done) s.back() = std::move(v);
+                else if (d == Did::Done) keep(v), s.back() = std::move(v);
                 else if (in.b) went = fail(f, "ImportError", "cannot import name '" + names_[static_cast<size_t>(in.a)] + "'");  // from x import y
                 else went = thrown();
                 break;
             }
             case oSuper: {  // class, self
-                const Value self = s.back(), base = static_cast<Class*>(s[s.size() - 2].o)->base;
+                const Value self = s.back(), cls = s[s.size() - 2], base = static_cast<Class*>(cls.o)->base;
                 s.pop_back();
                 Value v;
-                if (base.isNone() && names_[static_cast<size_t>(in.a)] == "__init__") {
-                    v = Value::of(static_cast<Object*>(make<Native>([](Call& c) { return c.nothing(); }, "__init__")));
+                // (A class without a base has at least the __init__ that everything has.)
+                const bool own = !base.is(Sort::Class) && names_[static_cast<size_t>(in.a)] == "__init__";
+                if (own) {
+                    v = Value::of(static_cast<Object*>(make<Native>(initialised, "__init__")));
                 } else if (!attribute(base, in.a, v)) {
                     went = thrown();
                     break;
-                } else if (v.is(Sort::Func)) {
+                }
+                if (v.is(Sort::Func) || v.is(Sort::Native)) {
                     Bound* b = make<Bound>();
                     b->self = self, b->fn = v;
                     v = Value::of(static_cast<Object*>(b));
@@ -1077,16 +1722,15 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
                 const Value at = s.back(), of = s[s.size() - 2];
                 s.resize(s.size() - 2);
                 if (of.is(Sort::Dict)) {
-                    auto& d = static_cast<Dict*>(of.o)->v;
-                    size_t i = 0;
-                    while (i < d.size() && !equal(d[i].first, at)) ++i;
-                    if (i == d.size()) blame("KeyError", at), went = thrown();
-                    else d.erase(d.begin() + static_cast<std::ptrdiff_t>(i));
+                    Dict&     d = *static_cast<Dict*>(of.o);
+                    const int i = find(d, at);
+                    if (i < 0) blame("KeyError", at), went = thrown();
+                    else remove(d, i);
                 } else if (of.is(Sort::List) && at.whole()) {
                     auto&     v = static_cast<List*>(of.o)->v;
                     long long i = at.i;
                     if (!place(i, v.size())) went = fail(f, "IndexError", "list assignment index out of range");
-                    else v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
+                    else toil(4 * v.size()), v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
                 } else {
                     went = fail(f, "TypeError", std::string("'") + typeName(of) + "' object does not support item deletion");
                 }
@@ -1109,8 +1753,15 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
                         break;
                     }
                     auto& l = static_cast<List*>(a.o)->v;
+                    grow(*static_cast<List*>(a.o), more.size());
                     l.insert(l.end(), more.begin(), more.end());
                     s.pop_back();
+                    break;
+                }
+                if (in.x == kMod && isText(a)) {  // "%s" % x: x may have words of its own for itself
+                    const Value how = a, with = b;
+                    if (!percent(&f, textOf(how), with, v)) went = thrown();
+                    else s.pop_back(), s.back() = std::move(v);
                     break;
                 }
                 if (!binary(in.x, a, b, v)) went = thrown();
@@ -1131,7 +1782,8 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
             }
             case oIs: case oIsNot: {
                 const Value &a = s[s.size() - 2], &b = s.back();
-                const bool   same = a.t == b.t && (a.t == Value::tNone || (a.t == Value::tObject ? a.o == b.o : equal(a, b)));
+                // (Of a function that is built in, and of a module, there can be several objects here.)
+                const bool   same = a.t == b.t && (a.t == Value::tNone || (a.t == Value::tObject && !a.is(Sort::Native) && !a.is(Sort::Module) ? a.o == b.o : equal(a, b)));
                 s.pop_back(), s.back() = Value::of(same == (in.op == oIs));
                 break;
             }
@@ -1185,7 +1837,7 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
                     else {
                         s.resize(under);
                         if (d == Did::Raise) went = thrown();
-                        else s.push_back(std::move(c.out));
+                        else keep(c.out), s.push_back(std::move(c.out));
                     }
                 } else {
                     const Did d = attributeOf(f, of, in.b, callee);
@@ -1263,28 +1915,24 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
                     if (!setItem(to, s[s.size() - 2], s.back())) went = thrown();
                     else s.resize(s.size() - 2);
                 } else {
+                    grow(*static_cast<List*>(to.o), 1);
                     static_cast<List*>(to.o)->v.push_back(std::move(s.back()));
                     s.pop_back();
                 }
                 break;
             }
-            case oFormat: {  // value, specification
-                bool        ok;
-                Value       v = in.x == 1 ? str(repr(s[s.size() - 2])) : s[s.size() - 2];
+            case oFormat: {  // value, specification; x: 1 !r, 2 !s
+                Value       v = s[s.size() - 2];
                 std::string text;
-                if (v.is(Sort::Instance)) {
-                    if (!words(f, v, text)) {
+                if (in.x > 0 || textOf(s.back()).empty()) {
+                    if (!words(f, v, text, in.x == 1)) {
                         went = thrown();
                         break;
                     }
-                    v = str(text);
+                    if (!textOf(s.back()).empty()) v = str(text);
                 }
-                text = format(v, textOf(s.back()), ok);
-                if (!ok) {
-                    went = fail(f, "ValueError", "'" + textOf(s.back()) + "' is not a format for '" + typeName(v) + "'");
-                    break;
-                }
-                s.pop_back(), s.back() = str(std::move(text));
+                if (!textOf(s.back()).empty() && !format(v, std::string(textOf(s.back())), text)) went = thrown();
+                else s.pop_back(), s.back() = str(std::move(text));
                 break;
             }
             case oJoin: {
@@ -1363,7 +2011,7 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
             }
             // ---- C++
             case oNative: went = call(f, program.consts[static_cast<size_t>(in.a)], nullptr, in.b, nullptr, 0); break;
-            case oCast: s.back() = castTo(s.back(), in.x); break;
+            case oCast: s.back() = castTo(s.back(), in.x, in.a != 0); break;
             case oArith: {
                 const Value b = std::move(s.back());
                 s.pop_back();
@@ -1435,6 +2083,7 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
             case oIsSet: s.push_back(Value::of(globals[static_cast<size_t>(in.a)].nothing() ? 0 : 1)); break;
             case oForget: s[static_cast<size_t>(fr->base + in.a)] = Value(); break;
         }
+        if (worked_ > 0) takeTime(f);
         if (went == Went::Lost) return went;
         if (went == Went::Stop) {  // once more, later
             --f.frames.back().pc;
@@ -1447,6 +2096,7 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
 
 // ---- Side by side ---------------------------------------------------------------------------------------------------------------------------
 Fiber* Machine::spawn(const Value& fn, std::vector<Value> args, double at) {
+    if (fibers.size() >= kMostFibers) return nullptr;
     auto f   = std::make_unique<Fiber>();
     f->clock = at;
     Frame fr;
@@ -1475,6 +2125,7 @@ void Machine::start(double t) {
     act_  = kForever;
     began = scanned_ = sent = t + pace.boot;
     seed  = 0x9E3779B97F4A7C15ull;
+    park  = 1;
     if (calls_ < 0) {  // what a new fiber begins with: "call this with n arguments"
         calls_ = static_cast<int>(program.code.size());
         for (int n = 0; n <= kMostArguments; ++n) {
@@ -1533,6 +2184,32 @@ double Machine::nextEdge(Watch& w, double from, double to) {
 
 double Machine::run(double until) {
     act_ = kForever;
+    try {
+        goOn(until);
+    } catch (const Full& what) {
+        kill("MemoryError: " + what.text);
+    } catch (const Trouble& what) {
+        kill(std::string(what.cls) + ": " + what.text);
+    } catch (const std::bad_alloc&) {
+        kill("MemoryError: there is no memory left");
+    }
+    return act_;
+}
+// Ends the program, whatever it is doing, and takes back what it holds.
+void Machine::kill(const std::string& why) {
+    thrown_ = Value();
+    for (Value& v : globals) v = Value();
+    jobs.clear(), watches.clear();
+    die(lineNow, why);
+    const auto main = std::find_if(fibers.begin(), fibers.end(), [](const std::unique_ptr<Fiber>& f) { return f->main; });
+    if (main != fibers.end()) {
+        std::unique_ptr<Fiber> last = std::move(*main);
+        fibers.clear();
+        finish(*last);
+    }
+    over = true;
+}
+void Machine::goOn(double until) {
     // Changes that something waits for can only be seen once the circuit has got there.
     const bool sees = pins.seen() >= until;
     if (!watches.empty() && !sees) until = std::min(until, scanned_);
@@ -1602,15 +2279,18 @@ double Machine::run(double until) {
         const double before = f->clock;
         const Went   w      = go(*f, std::min(other + 2e-6, until));
         if (w == Went::Lost) {
-            const Value       e    = std::move(thrown_);
-            const std::string text = show(e), what = std::string(typeName(e)) + (text.empty() ? "" : ": " + text);
+            const Value e    = std::move(thrown_);
+            const int   line = f->line;  // (its words may be those of a function of the program)
+            std::string text;
+            if (!words(*f, e, text)) text = "<exception str() failed>", thrown_ = Value();
+            const std::string what = std::string(typeName(e)) + (text.empty() ? "" : ": " + text);
             if (f->main) {
                 jobs.clear(), watches.clear();
-                if (std::strcmp(typeName(e), "SystemExit") != 0) die(f->line, what);
+                if (std::strcmp(typeName(e), "SystemExit") != 0) die(line, what);
                 finish(*f);
                 over = true;
             } else {
-                print("line " + std::to_string(f->line) + ": " + what + "\n");
+                print("line " + std::to_string(line) + ": " + what + "\n");
                 f->done = true;
             }
         } else if (f->frames.empty()) {
@@ -1625,7 +2305,6 @@ double Machine::run(double until) {
         for (const auto& g : fibers) alive = alive || !g->done;
         if (!alive) over = true;
     }
-    return act_;
 }
 
 // Waiting, for a built-in function that is called again and again until its time has come.
@@ -1658,8 +2337,16 @@ Program::Program()  = default;
 Program::~Program() = default;
 
 bool Program::load(const std::string& text, Language language, PinHost& pins, const Pace& pace, ScriptError& error) {
+    if (text.size() > kLongestProgram) return error = {1, "this program is too long: more than " + std::to_string(kLongestProgram / 1000) + " thousand characters"}, false;
     auto m = std::make_unique<Machine>(pins, pace, language);
-    if (!(language == Language::Arduino ? compileSketch(text, *m, error) : compilePython(text, *m, error))) return false;
+    try {
+        if (!(language == Language::Arduino ? compileSketch(text, *m, error) : compilePython(text, *m, error))) return false;
+    } catch (const Trouble& what) {
+        return error = {1, what.text}, false;
+    } catch (const Full& what) {
+        return error = {1, what.text}, false;
+    }
+    for (Value& v : m->program.consts) m->keep(v);
     m_ = std::move(m);
     return true;
 }
@@ -1685,8 +2372,12 @@ std::vector<std::pair<std::string, std::string>> Program::variables() const {
     for (size_t i = 0; i < m_->globals.size(); ++i) {
         const Value& v = m_->globals[i];
         if (v.nothing() || v.is(Sort::Func) || v.is(Sort::Module) || v.is(Sort::Class) || v.is(Sort::Native) || m_->nameOf(static_cast<int>(i)).find('.') != std::string::npos) continue;
-        std::string s = m_->repr(v);
-        if (s.size() > 60) s = s.substr(0, 57) + "...";
+        std::string s = v.is(Sort::Str) && textOf(v).size() > 200 ? "'" + textOf(v).substr(0, 200) : m_->repr(v, 100);
+        if (s.size() > 60) {
+            size_t n = 57;
+            while (n > 0 && (s[n] & 0xC0) == 0x80) --n;  // (not in the middle of a character)
+            s = s.substr(0, n) + "...";
+        }
         all.emplace_back(m_->nameOf(static_cast<int>(i)), s);
     }
     return all;
