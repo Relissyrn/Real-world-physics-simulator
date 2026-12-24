@@ -1,0 +1,649 @@
+// =============================================================================
+//  circuit/engine.cpp  -  the engine that runs a circuit (see engine.hpp)
+// =============================================================================
+#include "engine.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ckt {
+
+namespace {
+
+constexpr double kGamma = 0.58578643762690495;                          // 2 - sqrt(2): where the step's middle stage is
+constexpr double kNear  = 1.0 / (kGamma * (2.0 - kGamma));              // the weights of the last stage
+constexpr double kFar   = (1.0 - kGamma) * (1.0 - kGamma) * kNear;
+constexpr double kErr   = -0.040440114519881;                           // (-3g² + 4g - 2) / (12 (2 - g)): the error's constant
+constexpr double kLeak  = 1e-12;                                        // S: from every net to ground, as over dusty air
+constexpr double kSpark = 8000.0, kArc = 0.01;                            // V, S: a spark jumps over the 2.54 mm to the next pin
+constexpr double kStray = 1e-13;                                        // F: likewise
+constexpr double kSharp = 1e-10;                                        // s: so exactly is the moment found when a chip notices something
+constexpr double kEndless = 1e8;                                       // V: no part but an ideal amplifier that feeds itself gets there
+
+}  // namespace
+
+void Engine::clear() {
+    devices_.clear();
+    rows_.clear();
+    agents_.clear();
+    nets_ = n_ = locals_ = air_ = 0;
+    curved_ = false;
+    t_ = h_ = next_ = 0.0;
+    jump_ = true;
+    error_.clear();
+    errorNet_ = 0;
+    errorDevice_ = -1;
+}
+
+int Engine::add(std::unique_ptr<Device> device, const std::vector<int>& nets) {
+    rows_.resize(air_);
+    device->base = air_;
+    device->pins = static_cast<int>(nets.size());
+    rows_.insert(rows_.end(), nets.begin(), nets.end());
+    rows_.insert(rows_.end(), device->unknowns(), -1);  // (numbered by build())
+    air_ = static_cast<int>(rows_.size());
+    devices_.push_back(std::move(device));
+    return count() - 1;
+}
+
+bool Engine::build(int nets) {
+    nets_   = nets;
+    n_      = nets;
+    rows_.resize(air_);
+    for (int i = 1; i <= nets; ++i) rows_.push_back(i);
+    locals_ = static_cast<int>(rows_.size());
+    curved_ = false;
+    least_.assign(nets + 1, accuracy.volts);
+    steers_.assign(nets + 1, 1);
+    owner_.clear();
+    for (int i = 0; i < count(); ++i) {
+        Device& d = *devices_[i];
+        for (int k = 0; k < d.unknowns(); ++k) {
+            rows_[d.base + d.pins + k] = ++n_;
+            const Unknown u = d.unknown(k);
+            least_.push_back(u.least);
+            steers_.push_back(u.steers ? 1 : 0);
+            owner_.push_back(i);
+        }
+        curved_ = curved_ || d.curved;
+    }
+    // Which nets hang together? Where ground is not among them, the lowest gets a firm tie to it: no current can flow
+    // there, as there is no way back, but it says what the others' voltages are measured from.
+    std::vector<int> group(nets + 1);
+    for (int i = 0; i <= nets; ++i) group[i] = i;
+    auto root = [&](int i) {
+        while (group[i] != i) i = group[i] = group[group[i]];
+        return i;
+    };
+    auto join = [&](int a, int b) { group[std::max(root(a), root(b))] = std::min(root(a), root(b)); };
+    for (auto& d : devices_) {
+        if (d->grounded() && d->pins > 0) join(rows_[d->base], 0);
+        for (int k = 1; k < d->pins; ++k)
+            for (int other = 0; other < k; ++other)
+                if (d->side(k) == d->side(other)) {
+                    join(rows_[d->base + k], rows_[d->base + other]);
+                    break;
+                }
+    }
+    leak_.assign(nets + 1, kLeak);
+    for (int i = 1; i <= nets; ++i)
+        if (root(i) == i) leak_[i] = 1.0;
+    lu_.clear(n_);
+    diagonal_.assign(nets + 1, 0);
+    for (int i = 1; i <= nets; ++i) diagonal_[i] = lu_.slot(i, i);
+    for (auto& d : devices_) {
+        Plan p(lu_, rows_.data() + d->base);
+        d->plan(p);
+    }
+    acLu_.clear(n_);
+    for (int s = 1; s < lu_.slots(); ++s) acLu_.slot(lu_.slotRow(s), lu_.slotCol(s));
+    for (std::vector<double>* v : {&g_, &c_, &j_}) v->assign(lu_.slots(), 0.0);
+    for (std::vector<double>* v : {&x_, &xm_, &x1_, &xBefore_, &r_, &size_, &blur_, &peak_}) v->assign(n_ + 1, 0.0);
+    for (std::vector<double>* v : {&f0_, &q0_, &fm_, &qm_, &f1_, &q1_, &star_, &amps_}) v->assign(locals_, 0.0);
+    return true;
+}
+
+// Every device's currents and charges at x, and how they change with it.
+void Engine::load(const std::vector<double>& x, double t, bool still) {
+    std::fill(g_.begin(), g_.end(), 0.0);
+    std::fill(c_.begin(), c_.end(), 0.0);
+    std::fill(f1_.begin(), f1_.end(), 0.0);
+    std::fill(q1_.begin(), q1_.end(), 0.0);
+    Load l;
+    l.x      = x.data();
+    l.g      = g_.data();
+    l.c      = c_.data();
+    l.t      = t;
+    l.source = source_;
+    l.still  = still;
+    for (auto& d : devices_) {
+        l.row = rows_.data() + d->base;
+        l.f   = f1_.data() + d->base;
+        l.q   = q1_.data() + d->base;
+        d->load(l);
+    }
+    limited_ = l.limited;
+    for (int i = 1; i <= nets_; ++i) {
+        f1_[air_ + i - 1] = leak_[i] * x[i];
+        q1_[air_ + i - 1] = kStray * x[i];
+        g_[diagonal_[i]] += leak_[i];
+        c_[diagonal_[i]] += kStray;
+        if (std::fabs(x[i]) > kSpark) {
+            f1_[air_ + i - 1] += kArc * (x[i] - std::copysign(kSpark, x[i]));
+            g_[diagonal_[i]] += kArc;
+        }
+    }
+}
+
+void Engine::sum(double a, double shunt) {
+    std::fill(r_.begin(), r_.end(), 0.0);
+    std::fill(size_.begin(), size_.end(), 0.0);
+    for (int k = 0; k < locals_; ++k) {
+        const double f = a != 0.0 ? f1_[k] + a * (q1_[k] - star_[k]) : f1_[k];
+        r_[rows_[k]] += f;
+        size_[rows_[k]] += std::fabs(f);
+    }
+    if (shunt > 0.0)
+        for (int i = 1; i <= nets_; ++i) r_[i] += shunt * x1_[i];
+    r_[0] = 0.0;
+}
+// Small changes of the voltages are not enough: near a junction that rides at a kilovolt, a change that is nothing to the
+// kilovolt is everything to its current. So the currents at each net must also cancel, measured by their own size. Or as well
+// as they can: a voltage is known to its last digit only, and that digit across a milliohm, or on a farad within a
+// microsecond, is a current too.
+bool Engine::balanced() {
+    auto within = [&](double digit) {
+        for (int i = 1; i <= n_; ++i)
+            if (std::fabs(r_[i]) > 1e-4 * size_[i] + 1e-9 + digit * blur_[i]) return false;
+        return true;
+    };
+    std::fill(blur_.begin(), blur_.end(), 0.0);
+    if (within(0.0)) return true;
+    for (int s = 1; s < lu_.slots(); ++s) blur_[lu_.slotRow(s)] += std::fabs(j_[s] * x1_[lu_.slotCol(s)]);
+    return within(1e-15);
+}
+
+void Engine::fail(const std::string& what) {
+    error_       = what;
+    endless_     = false;
+    const int u  = lu_.stuck();
+    errorNet_    = u <= nets_ ? u : 0;
+    errorDevice_ = u > nets_ ? owner_[u - nets_ - 1] : -1;
+}
+
+// Solves f(x) + a (q(x) - star) = 0 for x1_, from the guess that is in it. a = 0: a point at rest.
+bool Engine::newton(double a, double t, bool still, int most, double shunt) {
+    auto small = [&] {
+        for (int i = 1; i <= n_; ++i)
+            if (std::fabs(r_[i]) > 0.1 * (accuracy.relative * std::max(peak_[i], std::fabs(x1_[i])) + least_[i])) return false;
+        return true;
+    };
+    load(x1_, t, still);
+    sum(a, shunt);
+    for (int round = 0; round < most; ++round) {
+        const bool limited = limited_;
+        for (size_t s = 0; s < j_.size(); ++s) j_[s] = g_[s] + a * c_[s];
+        if (shunt > 0.0)
+            for (int i = 1; i <= nets_; ++i) j_[diagonal_[i]] += shunt;
+        j_[0] = 0.0;
+        if (round > 8) lu_.replan();  // (slow to settle: perhaps the order of elimination has become a poor one)
+        if (!lu_.factor(j_)) return false;
+        lu_.solve(r_);
+        ++rounds_;
+        // Still not there: it may be going to and fro between two points, each of which leads to the other. Half a step breaks that.
+        const double part = round > 14 && round % 3 != 0 ? 0.5 : 1.0;
+        for (int i = 1; i <= n_; ++i) {
+            if (!std::isfinite(r_[i])) return false;
+            x1_[i] -= part * r_[i];
+        }
+        const bool near = part == 1.0 && !limited && small();
+        load(x1_, t, still);
+        sum(a, shunt);
+        if (curved_ || round > 0) {
+            if (near && !limited_ && balanced()) return true;
+        } else {
+            // Straight lines are solved in one go; look only whether the elimination was exact enough.
+            const std::vector<double> rest = r_;
+            lu_.solve(r_);
+            if (small()) return true;
+            r_ = rest;
+            lu_.replan();
+        }
+    }
+    return false;
+}
+
+// The same by detours, if it does not get there directly.
+bool Engine::solve(double a, double t, bool still, int most) {
+    const std::vector<double> guess = x1_;
+    std::vector<double>       good;
+    source_ = 1.0;
+    if (newton(a, t, still, most, 0.0)) return true;
+    // With a conductance from every net to ground, which is then taken away bit by bit.
+    for (bool fromNothing : {false, true}) {
+        if (fromNothing) std::fill(x1_.begin(), x1_.end(), 0.0);
+        else x1_ = guess;
+        double shunt = 1.0, factor = 0.1;
+        if (!newton(a, t, still, most, shunt)) continue;
+        good = x1_;
+        while (factor < 0.9) {
+            const double less = shunt * factor < 1e-13 ? 0.0 : shunt * factor;
+            if (newton(a, t, still, most, less)) {
+                if (less == 0.0) return true;
+                good   = x1_;
+                shunt  = less;
+                factor = std::max(0.01, factor * factor);
+            } else {
+                x1_    = good;
+                factor = std::sqrt(factor);
+            }
+        }
+    }
+    // With the sources turned up from nothing.
+    std::fill(x1_.begin(), x1_.end(), 0.0);
+    good = x1_;
+    double level = 0.0, more = 0.05;
+    source_ = 0.0;
+    if (newton(a, t, still, most, 0.0)) {
+        while (more > 1e-6) {
+            source_ = std::min(1.0, level + more);
+            if (newton(a, t, still, most, 0.0)) {
+                if (source_ == 1.0) return true;
+                good  = x1_;
+                level = source_;
+                more *= 1.6;
+            } else {
+                x1_ = good;
+                more *= 0.3;
+            }
+        }
+    }
+    source_ = 1.0;
+    return false;
+}
+
+View Engine::view(double t1, double tm, const std::vector<double>& xm, const std::vector<double>& x1) const {
+    View v;
+    v.t0 = t_;
+    v.tm = tm;
+    v.t1 = t1;
+    v.x0 = x_.data();
+    v.xm = xm.data();
+    v.x1 = x1.data();
+    return v;
+}
+
+// An implicit Euler step: it needs nothing of the past but the charges.
+bool Engine::euler(double h) {
+    const double a = 1.0 / h;
+    x1_   = x_;
+    star_ = q0_;
+    if (!solve(a, t_ + h, false, 60)) return false;
+    xm_ = x1_;
+    for (int k = 0; k < locals_; ++k) amps_[k] = f1_[k] + a * (q1_[k] - star_[k]);
+    return true;
+}
+
+bool Engine::trBdf2(double h) {
+    const double a = 2.0 / (kGamma * h);
+    for (int k = 0; k < locals_; ++k) star_[k] = q0_[k] - f0_[k] / a;
+    const double ahead = h_ > 0.0 ? kGamma * h / h_ : 0.0;
+    for (int i = 1; i <= n_; ++i) x1_[i] = x_[i] + (steers_[i] ? ahead * (x_[i] - xBefore_[i]) : 0.0);
+    if (!newton(a, t_ + kGamma * h, false, 12, 0.0)) return false;
+    xm_ = x1_;
+    fm_ = f1_;
+    qm_ = q1_;
+    for (int k = 0; k < locals_; ++k) star_[k] = kNear * qm_[k] - kFar * q0_[k];
+    for (int i = 1; i <= n_; ++i) x1_[i] = xm_[i] + (steers_[i] ? (xm_[i] - x_[i]) * ((1.0 - kGamma) / kGamma) : 0.0);
+    if (!newton(a, t_ + h, false, 12, 0.0)) return false;
+    for (int k = 0; k < locals_; ++k) amps_[k] = f1_[k] + a * (q1_[k] - star_[k]);
+    return true;
+}
+
+// The error of the step just taken: 1 is what is allowed. (It comes from the third derivative of the charges, which the
+// currents at the three points give.)
+double Engine::errorOf(double h) {
+    const double a = 2.0 / (kGamma * h), k = 2.0 * kErr * h * a;
+    std::fill(r_.begin(), r_.end(), 0.0);
+    for (int n = 0; n < locals_; ++n) r_[rows_[n]] += k * (f0_[n] / kGamma - fm_[n] / (kGamma * (1.0 - kGamma)) + f1_[n] / (1.0 - kGamma));
+    r_[0] = 0.0;
+    lu_.solve(r_);
+    double worst = 0.0;
+    for (int i = 1; i <= n_; ++i) {
+        if (!steers_[i]) continue;
+        const double most = accuracy.relative * std::max(peak_[i], std::fabs(x1_[i])) + least_[i];
+        worst = std::max(worst, std::fabs(r_[i]) / most);
+    }
+    return worst;
+}
+
+bool Engine::step(double until) {
+    if (!error_.empty() || until <= t_) return false;
+    const double finest = accuracy.finest * accuracy.longest, sharp = std::min(finest, kSharp), tiny = std::max(1e-12, 32.0 * 2.3e-16 * std::fabs(t_));
+    double longest = accuracy.longest, limit = std::max(until, t_ + tiny);
+    for (auto& d : devices_) {
+        longest        = std::min(longest, d->longestStep());
+        const double b = d->nextBreak(t_);
+        // (Moments that differ by a rounding only are one: in a step of nearly nothing the currents would be rounding too.)
+        if (b > t_) limit = std::min(limit, std::max(b, t_ + tiny));
+    }
+    for (auto& d : devices_) d->finest = finest;
+    // Programs that need not look at anything before they act can say now when that will be.
+    for (const Acting& p : agents_) limit = std::min(limit, std::max(p.agent->run(View{}, limit), t_ + tiny));
+    double h      = jump_ ? finest : std::clamp(next_, soft_ ? 0.0 : finest, longest);
+    double end    = limit;
+    double grow   = 1.0;
+    int    cuts   = 0;
+    bool   close  = false;
+    double middle = 0.0;
+    for (int tries = 0;; ++tries) {
+        // Up to the limit exactly, if it is near; and no crumbs before it.
+        double t1 = t_ + h;
+        if (t1 >= end - 0.02 * h) t1 = end;
+        else if (t_ + 2.0 * h > end) t1 = 0.5 * (t_ + end);
+        h = t1 - t_;
+        // Right after a jump the voltages race to where it leads them. The steps are then too short to be measured, and the
+        // trapezoidal rule would swing past the goal by some percent: Euler's never does.
+        const bool plain = jump_ || soft_, ok = plain ? euler(h) : trBdf2(h);
+        if (!ok) {
+            recall();
+            h *= 0.2;
+            grow = 0.5;
+            if (h < 1e-5 * sharp || h < 0.1 * tiny || tries > 80) {
+                fail("No voltages and currents satisfy all the parts at once here.");
+                return false;
+            }
+            continue;
+        }
+        middle = plain ? t1 : t_ + kGamma * h;
+        double factor = 10.0;
+        if (!plain) {
+            const double e = errorOf(h);
+            factor         = e > 0.0 ? std::clamp(0.9 / std::cbrt(e), 0.1, 10.0) : 10.0;
+            if (e > 1.0 && h > 1.05 * finest) {  // (the shortest step is taken as it is)
+                h    = std::max(finest, h * std::min(factor, 0.7));
+                grow = 1.0;
+                continue;
+            }
+        }
+        // Did a chip notice something in between? Then the step ends there.
+        double when = kNever;
+        View   v    = view(t1, middle, xm_, x1_);
+        for (auto& d : devices_) {
+            v.row = rows_.data() + d->base;
+            when  = std::min(when, d->crossing(v));
+        }
+        if (when < t1 - sharp && cuts < 20) {
+            // (In a jump the way between is not to be seen: look closer by steps of ten.)
+            end   = t_ + (jump_ ? std::max(0.1 * h, 0.5 * sharp) : std::max(when - t_, tiny) + 0.3 * sharp);
+            h     = end - t_;
+            close = jump_;
+            ++cuts;
+            continue;
+        }
+        // Does a program want to act in between? The programs go on side by side, each no further than the others.
+        double act  = kNever;
+        int    idle = 0;
+        View   look = v;
+        if (jump_) look.x0 = look.xm = look.x1;  // (after a jump they see at once where it leads, not a slope)
+        while (!agents_.empty() && idle < 8) {
+            double least = kNever;
+            Acting next{};
+            for (const Acting& p : agents_)
+                if (p.agent->clock() < least) least = p.agent->clock(), next = p;
+            const double stop = std::min(act, t1);
+            if (least >= stop) break;
+            double       other = kNever;
+            for (const Acting& p : agents_)
+                if (p.agent != next.agent) other = std::min(other, p.agent->clock());
+            look.row = rows_.data() + devices_[next.device]->base;
+            act      = std::min(act, next.agent->run(look, std::min(stop, other + 2e-6)));
+            idle     = next.agent->clock() > least ? 0 : idle + 1;  // (one that gets nowhere does not hold up the rest)
+        }
+        if (act < t1 - tiny && cuts < 40) {
+            end = std::max(act, t_ + tiny);
+            h   = end - t_;
+            ++cuts;
+            continue;
+        }
+        next_ = std::min(longest, h * std::min(factor, grow < 1.0 ? 1.0 : 10.0));
+        if (jump_) next_ = std::min(longest, 4.0 * (close ? h : finest));
+        else if (soft_) next_ = std::min(longest, std::max(next_, 4.0 * h));
+        soft_ = (jump_ ? close : soft_) && h < finest;
+        // The step counts.
+        h_ = jump_ ? 0.0 : h;
+        xBefore_.swap(x_);
+        x_ = x1_;
+        f0_ = f1_;
+        q0_ = q1_;
+        v.x0 = xBefore_.data();
+        const double keep = std::exp(-h / (300.0 * accuracy.longest));
+        for (int i = 1; i <= n_; ++i) peak_[i] = std::max(peak_[i] * keep, std::fabs(x_[i]));
+        t_ = t1;
+        ++steps_;
+        for (int i = 1; i <= nets_; ++i) {
+            if (std::fabs(x_[i]) > kSpark) spark_ = i;
+            if (std::fabs(x_[i]) < kEndless) continue;
+            fail("The voltages grow without end here.");
+            errorNet_ = i, errorDevice_ = -1, endless_ = true;
+            return false;
+        }
+        jump_ = false;
+        for (auto& d : devices_) {
+            v.row = rows_.data() + d->base;
+            if (d->accept(v, amps_.data() + d->base)) jump_ = true;
+        }
+        // What changed keeps its voltages, not its charges: a transistor that has just burnt through holds none any more, and
+        // what was in it must not be pressed into the circuit within the next, tiny step.
+        if (jump_) recall(), q0_ = q1_;
+        return true;
+    }
+}
+
+bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
+    t_ = t;
+    h_ = next_ = 0.0;
+    jump_ = true;
+    error_.clear();
+    errorNet_    = 0;
+    errorDevice_ = -1;
+    steps_ = rounds_ = 0;
+    spark_  = 0;
+    source_ = 1.0;
+    for (std::vector<double>* v : {&x_, &xBefore_, &f0_, &q0_, &peak_, &amps_}) std::fill(v->begin(), v->end(), 0.0);
+    // Each device by itself first: the charges that it holds at its voltages.
+    std::vector<double> x, f, g(g_.size(), 0.0), c(c_.size(), 0.0);
+    std::vector<int>    row;
+    for (int i = 0; i < count(); ++i) {
+        Device&   d = *devices_[i];
+        const int m = d.pins + d.unknowns();
+        x.assign(m + 1, 0.0);
+        row.resize(m);
+        for (int k = 0; k < m; ++k) row[k] = k + 1;
+        if (i < static_cast<int>(from.size()) && static_cast<int>(from[i].size()) == m) std::copy(from[i].begin(), from[i].end(), x.begin() + 1);
+        else d.rest(x.data() + 1);
+        Load l;
+        l.x   = x.data();
+        l.row = row.data();
+        l.g   = g.data();
+        l.c   = c.data();
+        l.t   = t;
+        for (int round = 0; round < 100; ++round) {
+            f.assign(m, 0.0);
+            std::fill(q0_.begin() + d.base, q0_.begin() + d.base + m, 0.0);
+            l.f       = f.data();
+            l.q       = q0_.data() + d.base;
+            l.limited = false;
+            d.load(l);
+            if (!l.limited) break;
+        }
+        for (int k = 0; k < m; ++k)
+            if (rows_[d.base + k] > 0 && x[k + 1] != 0.0) x_[rows_[d.base + k]] = x[k + 1];  // a first guess
+    }
+    if (!from.empty())
+        for (int i = 1; i <= nets_; ++i) q0_[air_ + i - 1] = kStray * x_[i];
+    return true;
+}
+
+// Junctions remember where the last round of Newton's method was, to go up their curves in bearable steps. After a try that
+// led nowhere they must forget that place, or the next one goes astray as well, however short it is.
+void Engine::recall() {
+    for (int round = 0; round < 100; ++round) {
+        load(x_, t_, false);
+        if (!limited_) break;
+    }
+}
+
+void Engine::refresh() {
+    recall();
+    f0_   = f1_;
+    q0_   = q1_;
+    jump_ = true;
+    error_.clear();
+    errorNet_    = 0;
+    errorDevice_ = -1;
+}
+
+bool Engine::rest() {
+    error_.clear();
+    errorNet_    = 0;
+    errorDevice_ = -1;
+    x1_ = x_;
+    // Chips that are either on or off may find that the voltages ask for the other: then once more.
+    for (int round = 0; round < 40; ++round) {
+        if (!solve(0.0, t_, true, 100)) {
+            fail("No voltages and currents satisfy all the parts at once.");
+            return false;
+        }
+        View v = view(t_, t_, x1_, x1_);
+        bool other = false;
+        for (auto& d : devices_) {
+            v.row = rows_.data() + d->base;
+            if (d->settle(v)) other = true;
+        }
+        if (!other) break;
+    }
+    x_    = x1_;
+    f0_   = f1_;
+    q0_   = q1_;
+    amps_ = f1_;
+    for (int i = 1; i <= n_; ++i) peak_[i] = std::max(peak_[i], std::fabs(x_[i]));
+    h_    = 0.0;
+    jump_ = true;
+    return true;
+}
+
+double Engine::watts(int device) const {
+    const Device& d = *devices_[device];
+    double        p = 0.0;
+    for (int k = 0; k < d.pins; ++k) p += x_[rows_[d.base + k]] * amps_[d.base + k];
+    return p;
+}
+
+double Engine::airWatts() const {
+    double p = 0.0;
+    for (int k = air_; k < locals_; ++k) p += x_[rows_[k]] * amps_[k];
+    return p;
+}
+
+std::vector<double> Engine::local(int device) const {
+    const Device&       d = *devices_[device];
+    std::vector<double> v(d.pins + d.unknowns());
+    for (size_t k = 0; k < v.size(); ++k) v[k] = x_[rows_[d.base + static_cast<int>(k)]];
+    return v;
+}
+
+double Engine::residual() const {
+    std::vector<double> sums(n_ + 1, 0.0);
+    for (int k = 0; k < locals_; ++k) sums[rows_[k]] += amps_[k];
+    double worst = 0.0;
+    for (int i = 1; i <= nets_; ++i) worst = std::max(worst, std::fabs(sums[i]));
+    return worst;
+}
+
+// ---- Small signals ------------------------------------------------------------------------------------------
+bool Engine::matrixAt(double w) {
+    load(x_, t_, true);
+    std::vector<std::complex<double>> y(g_.size());
+    for (size_t s = 0; s < y.size(); ++s) y[s] = {g_[s], w * c_[s]};
+    AcLoad l;
+    l.w = w;
+    l.y = &y;
+    for (auto& d : devices_) {
+        l.row = rows_.data() + d->base;
+        d->ac(l);
+    }
+    y[0] = 0.0;
+    return acLu_.factor(y);
+}
+
+bool Engine::response(int device, double w, std::vector<std::complex<double>>& x) {
+    x.assign(n_ + 1, 0.0);
+    const Device&       d = *devices_[device];
+    std::vector<double> rhs(d.pins + d.unknowns(), 0.0);
+    if (!d.drive(rhs.data()) || !matrixAt(w)) return false;
+    for (size_t k = 0; k < rhs.size(); ++k) x[rows_[d.base + static_cast<int>(k)]] += rhs[k];
+    x[0] = 0.0;
+    acLu_.solve(x);
+    x[0] = 0.0;
+    return true;
+}
+
+std::complex<double> Engine::response(int device, int terminal, double w, const std::vector<std::complex<double>>& x) {
+    // This device's part of the equations alone.
+    Device&             d = *devices_[device];
+    std::vector<double> g(g_.size(), 0.0), c(c_.size(), 0.0), f(d.pins + d.unknowns(), 0.0), q(f);
+    Load                l;
+    l.x   = x_.data();
+    l.row = rows_.data() + d.base;
+    l.f   = f.data();
+    l.q   = q.data();
+    l.g   = g.data();
+    l.c   = c.data();
+    l.t   = t_;
+    l.still = true;
+    for (int round = 0; round < 100; ++round) {
+        std::fill(g.begin(), g.end(), 0.0);
+        std::fill(c.begin(), c.end(), 0.0);
+        l.limited = false;
+        d.load(l);
+        if (!l.limited) break;
+    }
+    std::vector<std::complex<double>> y(g.size());
+    for (size_t s = 0; s < y.size(); ++s) y[s] = {g[s], w * c[s]};
+    AcLoad a;
+    a.w   = w;
+    a.y   = &y;
+    a.row = l.row;
+    d.ac(a);
+    const int            r = rows_[d.base + terminal];
+    std::complex<double> sum = 0.0;
+    for (int s = 1; r > 0 && s < lu_.slots(); ++s)
+        if (lu_.slotRow(s) == r) sum += y[static_cast<size_t>(s)] * x[static_cast<size_t>(lu_.slotCol(s))];
+    return sum;
+}
+bool Engine::noise(int netA, int netB, double w, double& density, std::vector<double>* shares) {
+    density = 0.0;
+    if (!matrixAt(w)) return false;
+    std::vector<std::complex<double>> z(n_ + 1, 0.0);
+    z[netA] += 1.0;
+    z[netB] -= 1.0;
+    acLu_.solveTurned(z);
+    z[0] = 0.0;
+    if (shares) shares->assign(devices_.size(), 0.0);
+    std::vector<Noise> made;
+    for (int i = 0; i < count(); ++i) {
+        const Device& d = *devices_[i];
+        made.clear();
+        std::vector<double> x = local(i);
+        d.noise(x.data(), made);
+        for (const Noise& s : made) {
+            const double v2 = std::norm(z[rows_[d.base + s.a]] - (s.b < 0 ? 0.0 : z[rows_[d.base + s.b]])) * s.density;
+            density += v2;
+            if (shares) (*shares)[i] += v2;
+        }
+    }
+    return true;
+}
+
+}  // namespace ckt

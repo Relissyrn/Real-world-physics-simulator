@@ -1,5 +1,5 @@
 // app/loop.cpp - the main loop and simulation control.
-#include "app.hpp"
+#include "lab.hpp"
 
 namespace dpapp {
 
@@ -16,7 +16,9 @@ void App::frame() {
     } else if (dt > 0.0) {
         fps_ = fps_ > 0.0 ? fps_ + (1.0 / dt - fps_) * 0.05 : 1.0 / dt;
     }
-    if (dropOpen_) {  // the pendulum waits
+    if (labOpen_) {  // everything else waits
+        lab_->frame(dt);
+    } else if (dropOpen_) {  // the pendulum waits
         dropFrame(dt);
     } else {
         if (agentOn_) pollPolicy(false);
@@ -27,7 +29,7 @@ void App::frame() {
         if (replay_)  // the energy chart keeps the moment shown in sight
             chartEnd_ = std::clamp(chartEnd_, std::max(sim_.time(), chartWindow()), sim_.time() + chartWindow());
     }
-    updateHover();
+    if (!labOpen_) updateHover();
     PROFILE(gProfile.mark(Profile::kSim));
     render(dt);
 }
@@ -47,6 +49,7 @@ void App::idle() {
 // True while the picture changes without input: the simulation is running or a view is easing.
 bool App::animating() const {
     if (!dc_) return true;  // device resources are being recreated
+    if (labOpen_) return lab_->animating() || gifRecording_;
     if (dropOpen_) return dropPlaying() || viewMoving() || gifRecording_ || relayout_;
     if (!paused_ && dragBall_ == 0 && !sim_.diverged()) return true;
     return scrubbing_ || viewMoving() || energyTop_ != energyTarget_ || gifRecording_ || relayout_ ||
@@ -61,6 +64,10 @@ void App::render(double dt) {
         occluded_ = false;
     }
     computeLayout();
+    if (labOpen_) {
+        prepareRetained();
+        return present([this] { lab_->draw(); });
+    }
     updateCamera(dt);
     if (pictureWanted_) {  // a picture shows the window without what the mouse is over
         hoverSlider_ = hoverButton_ = hoverGizmo_ = hoverDrop_ = -1;
@@ -73,33 +80,40 @@ void App::render(double dt) {
     PROFILE(gProfile.mark(Profile::kWorld));
 
     prepareRetained();
+    present([&] {
+        background_->SetStartPoint(D2D1::Point2F(0.0f, 0.0f));
+        background_->SetEndPoint(D2D1::Point2F(0.0f, clientH_));
+        if (!world) fillRect(canvas_, hex(theme::kViewBottom));
+        drawCanvas();
+        PROFILE(dc_->Flush(); gProfile.mark(Profile::kOverlay));
+        if (!focus_) {
+            dc_->FillRectangle(D2D1::RectF(0.0f, canvas_.bottom, panel_.left, clientH_), background_);
+            if (canvas_.left > 0.0f) dc_->FillRectangle(D2D1::RectF(0.0f, 0.0f, canvas_.left, canvas_.bottom), background_);
+            if (benchOpen_) drawBoard();
+            else if (dropOpen_) drawDropHeights(energyRect_);
+            else drawEnergyChart(energyRect_);
+            PROFILE(dc_->Flush(); gProfile.mark(Profile::kEnergy));
+            if (benchOpen_) drawShelf();
+            else if (dropOpen_) drawDropForces(phaseRect_);
+            else drawPhasePlot(phaseRect_);
+            PROFILE(dc_->Flush(); gProfile.mark(Profile::kPhase));
+            drawPanel();
+            if (benchOpen_) drawCarried();
+            if (!pictureWanted_ && !gifRecording_) drawTooltip();  // (a tooltip's card is over the 3D view)
+            PROFILE(dc_->Flush(); gProfile.mark(Profile::kPanel));
+        }
+        if (mapOpen_) {
+            mapUpdate(dt);
+            drawMap();
+        }
+    });
+}
+
+// One picture of the window: what 'content' draws, with the help and a notice over it. It is saved if that was asked for.
+void App::present(const std::function<void()>& content) {
     dc_->BeginDraw();
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
-    background_->SetStartPoint(D2D1::Point2F(0.0f, 0.0f));
-    background_->SetEndPoint(D2D1::Point2F(0.0f, clientH_));
-    if (!world) fillRect(canvas_, hex(theme::kViewBottom));
-    drawCanvas();
-    PROFILE(dc_->Flush(); gProfile.mark(Profile::kOverlay));
-    if (!focus_) {
-        dc_->FillRectangle(D2D1::RectF(0.0f, canvas_.bottom, panel_.left, clientH_), background_);
-        if (canvas_.left > 0.0f) dc_->FillRectangle(D2D1::RectF(0.0f, 0.0f, canvas_.left, canvas_.bottom), background_);
-        if (benchOpen_) drawBoard();
-        else if (dropOpen_) drawDropHeights(energyRect_);
-        else drawEnergyChart(energyRect_);
-        PROFILE(dc_->Flush(); gProfile.mark(Profile::kEnergy));
-        if (benchOpen_) drawShelf();
-        else if (dropOpen_) drawDropForces(phaseRect_);
-        else drawPhasePlot(phaseRect_);
-        PROFILE(dc_->Flush(); gProfile.mark(Profile::kPhase));
-        drawPanel();
-        if (benchOpen_) drawCarried();
-        if (!pictureWanted_ && !gifRecording_) drawTooltip();  // (a tooltip's card is over the 3D view)
-        PROFILE(dc_->Flush(); gProfile.mark(Profile::kPanel));
-    }
-    if (mapOpen_) {
-        mapUpdate(dt);
-        drawMap();
-    }
+    content();
     if (showHelp_) drawHelp();
     if (!pictureWanted_ && !gifRecording_) drawNotice();
 

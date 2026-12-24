@@ -15,16 +15,20 @@
 //    * the hardware bench (key W): the pendulum driven by real parts, motors,
 //      servos, drivers, computers, sensors and batteries, dragged onto its
 //      joints and wired up on a board (hw/)
+//    * the circuit lab (key E): a sheet on which circuits are drawn and run while
+//      one draws them, with oscilloscope, analyses and programmable computers;
+//      its engine (circuit/) solves Kirchhoff's laws with the parts' own equations
 //    * the ball drop (key D): eight balls of different elastic force fall on
 //      perfectly smooth asphalt (ball_drop.hpp)
 //  Only Win32, Direct3D 11, Direct2D and DirectWrite are used. They ship with
 //  Windows, so there is nothing else to install.
 //
 //  The program's parts are in app/: common.hpp and app.hpp declare them, and each app/*.cpp
-//  holds one part (start-up, input, the 3D view, the panel, the charts, the map, the bench...).
+//  holds one part (start-up, input, the 3D view, the panel, the charts, the map, the bench,
+//  the circuit lab...).
 //
 //  Build: run build.bat, or
-//    g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app/*.cpp
+//    g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app/*.cpp circuit/*.cpp
 //        -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
 //  Run:   DoublePendulum.exe [policy.ckpt]   (a policy named here starts in agent mode)
 // =============================================================================

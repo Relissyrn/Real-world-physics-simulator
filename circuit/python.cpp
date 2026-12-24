@@ -1,0 +1,1635 @@
+// =============================================================================
+//  circuit/python.cpp  -  translates Python into the machine's instructions
+// =============================================================================
+//  The text becomes words, the words a tree of statements and expressions, and the
+//  tree instructions. In between, every function finds out which of its names are
+//  its own, which belong to a function around it, and which to the whole program.
+// =============================================================================
+#include "machine.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <set>
+
+namespace ckt {
+namespace {
+
+struct Oops {  // a mistake in the program
+    int         line;
+    std::string text;
+};
+
+// ---- Words ----------------------------------------------------------------------------------------------------------------
+enum class Tok { End, Line, Indent, Dedent, Name, Whole, Broken, Text, Sign };
+struct Token {
+    Tok         kind;
+    int         line;
+    std::string text;
+    bool        raw = false, format = false;  // of a text: r"...", f"..."
+};
+
+bool isLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c & 0x80); }
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+bool isKeyword(const std::string& s) {
+    static const std::set<std::string> kWords = {"False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except",
+                                                 "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+                                                 "while", "with", "yield"};
+    return kWords.count(s) > 0;
+}
+
+std::vector<Token> words(const std::string& s, int line, bool expression) {
+    std::vector<Token>               out;
+    std::vector<int>                 indents{0};
+    std::vector<std::pair<char, int>> brackets;
+    size_t                           i     = 0;
+    bool                             fresh = !expression;  // at the beginning of a line
+    auto at = [&s](size_t k) { return k < s.size() ? s[k] : '\0'; };
+    while (true) {
+        if (fresh && brackets.empty()) {
+            int    width = 0;
+            size_t k     = i;
+            for (;; ++k) {
+                if (at(k) == ' ') ++width;
+                else if (at(k) == '\t') width = (width / 8 + 1) * 8;
+                else if (at(k) != '\r') break;
+            }
+            if (k < s.size() && (s[k] == '\n' || s[k] == '#')) {  // nothing on this line
+                while (k < s.size() && s[k] != '\n') ++k;
+                i = k;
+                if (i < s.size()) ++i, ++line;
+                continue;
+            }
+            if (k < s.size()) {
+                if (width > indents.back()) indents.push_back(width), out.push_back({Tok::Indent, line, ""});
+                while (width < indents.back()) {
+                    indents.pop_back(), out.push_back({Tok::Dedent, line, ""});
+                    if (width > indents.back()) throw Oops{line, "this line begins further left than its block, but not where a block before it does"};
+                }
+            }
+            i = k, fresh = false;
+        }
+        while (at(i) == ' ' || at(i) == '\t' || at(i) == '\r') ++i;
+        if (i >= s.size()) break;
+        const char c = s[i];
+        if (c == '#') {
+            while (i < s.size() && s[i] != '\n') ++i;
+            continue;
+        }
+        if (c == '\\' && (at(i + 1) == '\n' || (at(i + 1) == '\r' && at(i + 2) == '\n'))) {
+            i += at(i + 1) == '\n' ? 2 : 3, ++line;
+            continue;
+        }
+        if (c == '\n') {
+            ++i;
+            if (brackets.empty() && !expression) out.push_back({Tok::Line, line, ""}), fresh = true;
+            ++line;
+            continue;
+        }
+        // A text, perhaps with letters before its quote.
+        size_t q = i;
+        while (q < i + 2 && std::strchr("rRbBuUfF", at(q)) && at(q)) ++q;
+        if (at(q) == '"' || at(q) == '\'') {
+            Token t{Tok::Text, line, ""};
+            for (size_t k = i; k < q; ++k) {
+                if (s[k] == 'r' || s[k] == 'R') t.raw = true;
+                if (s[k] == 'f' || s[k] == 'F') t.format = true;
+                if (s[k] == 'b' || s[k] == 'B') throw Oops{line, "bytes (b\"...\") are not supported here: use a list of numbers"};
+            }
+            const char quote = s[q];
+            const bool three = at(q + 1) == quote && at(q + 2) == quote;
+            const int  from  = line;
+            for (i = q + (three ? 3 : 1);; ++i) {
+                if (i >= s.size() || (s[i] == '\n' && !three)) throw Oops{from, "this text has no closing quote"};
+                if (s[i] == quote && (!three || (at(i + 1) == quote && at(i + 2) == quote))) break;
+                if (s[i] == '\\' && i + 1 < s.size()) t.text += s[i++];
+                if (s[i] == '\n') ++line;
+                if (s[i] != '\r') t.text += s[i];
+            }
+            i += three ? 3 : 1;
+            out.push_back(t);
+            continue;
+        }
+        if (isDigit(c) || (c == '.' && isDigit(at(i + 1)))) {
+            Token t{Tok::Whole, line, ""};
+            if (c == '0' && std::strchr("xXbBoO", at(i + 1)) && at(i + 1)) {
+                t.text = s.substr(i, 2), i += 2;
+                while (isDigit(at(i)) || isLetter(at(i))) t.text += s[i] == '_' ? "" : std::string(1, s[i]), ++i;
+            } else {
+                while (isDigit(at(i)) || at(i) == '.' || at(i) == '_' || at(i) == 'e' || at(i) == 'E' || ((at(i) == '+' || at(i) == '-') && (at(i - 1) == 'e' || at(i - 1) == 'E'))) {
+                    if (s[i] == '.' || s[i] == 'e' || s[i] == 'E') t.kind = Tok::Broken;
+                    if (s[i] != '_') t.text += s[i];
+                    ++i;
+                }
+                if (isLetter(at(i))) throw Oops{line, "this is neither a number nor a name: " + t.text + s[i]};
+            }
+            out.push_back(t);
+            continue;
+        }
+        if (isLetter(c)) {
+            if (s.compare(i, 2, "\xE2\x80") == 0) throw Oops{line, "use the plain quotes ' or \" (these ones were made for books)"};
+            Token t{Tok::Name, line, ""};
+            while (isLetter(at(i)) || isDigit(at(i))) t.text += s[i++];
+            out.push_back(t);
+            continue;
+        }
+        static const char* const kSigns[] = {"**=", "//=", ">>=", "<<=", "...", "->", ":=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", "+=", "-=", "*=", "/=", "%=",
+                                             "&=", "|=", "^=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".", ";", "=", "@"};
+        const char* found = nullptr;
+        for (const char* k : kSigns)
+            if (!found && s.compare(i, std::strlen(k), k) == 0) found = k;
+        if (!found) throw Oops{line, std::string("this sign has no meaning here: ") + c};
+        if (std::strchr("([{", c)) brackets.push_back({c, line});
+        if (std::strchr(")]}", c)) {
+            const char opens = c == ')' ? '(' : c == ']' ? '[' : '{';
+            if (brackets.empty()) throw Oops{line, std::string("there is a '") + c + "' without its '" + opens + "'"};
+            if (brackets.back().first != opens) throw Oops{line, std::string("this '") + c + "' does not fit the '" + brackets.back().first + "' of line " + std::to_string(brackets.back().second)};
+            brackets.pop_back();
+        }
+        out.push_back({Tok::Sign, line, found});
+        i += std::strlen(found);
+    }
+    if (!brackets.empty()) throw Oops{brackets.back().second, std::string("this '") + brackets.back().first + "' is never closed"};
+    if (!expression) {
+        if (!out.empty() && out.back().kind != Tok::Line) out.push_back({Tok::Line, line, ""});
+        for (; indents.size() > 1; indents.pop_back()) out.push_back({Tok::Dedent, line, ""});
+    }
+    out.push_back({Tok::End, line, ""});
+    return out;
+}
+
+void addUtf8(std::string& s, unsigned long u) {
+    if (u < 0x80) s += static_cast<char>(u);
+    else if (u < 0x800) s += static_cast<char>(0xC0 | (u >> 6)), s += static_cast<char>(0x80 | (u & 63));
+    else if (u < 0x10000) s += static_cast<char>(0xE0 | (u >> 12)), s += static_cast<char>(0x80 | ((u >> 6) & 63)), s += static_cast<char>(0x80 | (u & 63));
+    else s += static_cast<char>(0xF0 | (u >> 18)), s += static_cast<char>(0x80 | ((u >> 12) & 63)), s += static_cast<char>(0x80 | ((u >> 6) & 63)), s += static_cast<char>(0x80 | (u & 63));
+}
+std::string unescape(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 >= s.size()) {
+            out += s[i];
+            continue;
+        }
+        const char c = s[++i];
+        const int  hex = c == 'x' ? 2 : c == 'u' ? 4 : c == 'U' ? 8 : 0;
+        if (hex) {
+            addUtf8(out, std::strtoul(s.substr(i + 1, static_cast<size_t>(hex)).c_str(), nullptr, 16));
+            i += static_cast<size_t>(hex);
+        } else if (c == 'n') out += '\n';
+        else if (c == 't') out += '\t';
+        else if (c == 'r') out += '\r';
+        else if (c == '0') out += '\0';
+        else if (c == 'a') out += '\a';
+        else if (c == 'b') out += '\b';
+        else if (c == '\\' || c == '\'' || c == '"') out += c;
+        else if (c != '\n') out += '\\', out += c;
+    }
+    return out;
+}
+
+// ---- The tree -----------------------------------------------------------------------------------------------------------------
+enum class Is {
+    Const, Name, Attr, Item, Slice, Call, Binary, Compare, And, Or, Not, Minus, Plus, Invert, IfElse, List, Tuple, Dict, ListOf, DictOf, Clause, Lambda, Joined, Shown, Walrus, Spread,
+    Block, Expr, Assign, Change, If, While, For, Def, Class, Return, Break, Continue, Pass, Import, From, Global, Nonlocal, Try, Except, Raise, Del, Assert, With
+};
+enum { kIn = 100, kNotIn, kIs, kIsNot };
+
+struct Scope;
+struct Node;
+using Ptr = std::unique_ptr<Node>;
+struct Node {
+    Is                       is;
+    int                      line;
+    std::string              text;
+    int                      op = 0;
+    Value                    value;
+    std::vector<Ptr>         kids;   // some may be missing
+    std::vector<std::string> names;
+    std::vector<int>         ops;
+    bool                     rest = false;       // of a function: *args
+    Scope*                   scope = nullptr;    // of a function
+};
+Ptr node(Is is, int line, Ptr a = nullptr, Ptr b = nullptr, Ptr c = nullptr) {
+    Ptr n(new Node{is, line, "", 0, Value(), {}, {}, {}, false, nullptr});
+    if (a || b || c) n->kids.push_back(std::move(a));
+    if (b || c) n->kids.push_back(std::move(b));
+    if (c) n->kids.push_back(std::move(c));
+    return n;
+}
+
+// Gives a name of a comprehension's own a name that nothing else has.
+void rename(Node* n, const std::string& from, const std::string& to) {
+    if (!n) return;
+    const bool own = n->is == Is::Lambda && std::find(n->names.begin(), n->names.end(), from) != n->names.end();
+    if ((n->is == Is::Name || n->is == Is::Walrus) && n->text == from) n->text = to;
+    for (Ptr& k : n->kids)
+        if (!own || &k != &n->kids.back()) rename(k.get(), from, to);  // (lambda i=i: i has an i of its own)
+}
+void targetNames(const Node* n, std::vector<std::string>& names) {
+    if (!n) return;
+    if (n->is == Is::Name) names.push_back(n->text);
+    if (n->is == Is::Tuple || n->is == Is::List || n->is == Is::Spread)
+        for (const Ptr& k : n->kids) targetNames(k.get(), names);
+}
+
+class Parser {
+public:
+    Parser(std::vector<Token> t, Machine& m, int& hidden) : t_(std::move(t)), m_(m), hidden_(hidden) {}
+
+    Ptr program() {
+        Ptr all = node(Is::Block, 1);
+        while (now().kind != Tok::End) statement(*all);
+        return all;
+    }
+    Ptr alone() {  // the expression in a f"{...}"
+        Ptr e = expressions();
+        if (now().kind != Tok::End) throw Oops{now().line, "this cannot be read as an expression: " + now().text};
+        return e;
+    }
+
+private:
+    const Token& now() const { return t_[i_]; }
+    const Token& ahead() const { return t_[std::min(i_ + 1, t_.size() - 1)]; }
+    bool         at(const char* s) const { return (now().kind == Tok::Sign || now().kind == Tok::Name) && now().text == s; }
+    bool         take(const char* s) { return at(s) ? ++i_, true : false; }
+    [[noreturn]] void wrong(const std::string& why) const { throw Oops{now().line, why}; }
+    std::string  here() const {
+        switch (now().kind) {
+            case Tok::End: return "the end of the program";
+            case Tok::Line: return "the end of the line";
+            case Tok::Indent: case Tok::Dedent: return "another indentation";
+            case Tok::Text: return "a text";
+            default: return "'" + now().text + "'";
+        }
+    }
+    void need(const char* s, const char* after) {
+        if (!take(s)) wrong(std::string("a '") + s + "' is missing " + after + "; there is " + here() + " instead");
+    }
+    std::string name() {
+        if (now().kind != Tok::Name) wrong("a name is missing; there is " + here() + " instead");
+        if (isKeyword(now().text)) wrong("'" + now().text + "' is a word of Python's own and cannot be a name");
+        return t_[i_++].text;
+    }
+    void endLine() {
+        if (now().kind == Tok::Line) {
+            ++i_;
+            return;
+        }
+        if (now().kind == Tok::End || now().kind == Tok::Dedent) return;
+        if (at("=")) wrong("only one thing can be compared with ==, and given a value with =");
+        wrong("the line should end here, but there is " + here());
+    }
+
+    // ---- Statements
+    Ptr block(const char* after) {
+        if (at("=")) wrong("to compare, write == (a single = gives a name a value)");
+        need(":", after);
+        Ptr b = node(Is::Block, now().line);
+        if (now().kind != Tok::Line) {  // if x: y = 1
+            line(*b);
+            return b;
+        }
+        ++i_;
+        if (now().kind != Tok::Indent) wrong("the lines that belong to the one before it must be indented");
+        ++i_;
+        while (now().kind != Tok::Dedent && now().kind != Tok::End) statement(*b);
+        if (now().kind == Tok::Dedent) ++i_;
+        return b;
+    }
+    void statement(Node& to) {
+        const int l = now().line;
+        if (now().kind == Tok::Indent) wrong("this line is indented, but the line before it does not begin a block");
+        if (take("@")) {
+            Ptr what = expression();
+            endLine();
+            statement(to);
+            Node& f = *to.kids.back();
+            if (f.is != Is::Def && f.is != Is::Class) throw Oops{l, "after an @ there must be a function or a class"};
+            Ptr call = node(Is::Call, l, std::move(what));
+            Ptr of   = node(Is::Name, l);
+            of->text = f.text;
+            call->kids.push_back(std::move(of));
+            Ptr target   = node(Is::Name, l);
+            target->text = f.text;
+            to.kids.push_back(node(Is::Assign, l, std::move(target), std::move(call)));
+            return;
+        }
+        if (at("if") || at("while")) {
+            const bool loop = at("while");
+            ++i_;
+            Ptr c = expression();
+            Ptr n = node(loop ? Is::While : Is::If, l, std::move(c), block(loop ? "after the condition of 'while'" : "after the condition of 'if'"));
+            n->kids.push_back(otherwise(!loop));
+            to.kids.push_back(std::move(n));
+            return;
+        }
+        if (take("for")) {
+            Ptr target = targets();
+            need("in", "after the name in 'for'");
+            Ptr n = node(Is::For, l, std::move(target), expressions());
+            n->kids.push_back(block("at the end of the 'for' line"));
+            n->kids.push_back(otherwise(false));
+            to.kids.push_back(std::move(n));
+            return;
+        }
+        if (take("def")) return to.kids.push_back(function(l));
+        if (take("class")) {
+            Ptr n   = node(Is::Class, l);
+            n->text = name();
+            Ptr base;
+            if (take("(")) {
+                if (!at(")")) base = expression();
+                if (at(",") || at("=")) wrong("a class can only be made from one other class here");
+                need(")", "after the class that this one is made from");
+            }
+            n->kids.push_back(std::move(base));
+            n->kids.push_back(block("after the name of the class"));
+            return to.kids.push_back(std::move(n));
+        }
+        if (take("try")) {
+            Ptr n = node(Is::Try, l);
+            n->kids.push_back(block("after 'try'"));
+            n->kids.push_back(nullptr), n->kids.push_back(nullptr);  // else, finally
+            while (at("except")) {
+                Ptr e = node(Is::Except, now().line);
+                ++i_;
+                Ptr what;
+                if (!at(":")) what = expression();
+                if (at(",")) wrong("several exceptions stand in brackets: except (A, B):");
+                if (take("as")) e->text = name();
+                e->kids.push_back(std::move(what));
+                e->kids.push_back(block("at the end of the 'except' line"));
+                n->kids.push_back(std::move(e));
+            }
+            if (take("else")) n->kids[1] = block("after 'else'");
+            if (take("finally")) n->kids[2] = block("after 'finally'");
+            if (n->kids.size() == 3 && !n->kids[2]) wrong("after a 'try' there must be an 'except' or a 'finally'");
+            return to.kids.push_back(std::move(n));
+        }
+        if (take("with")) {
+            Ptr  outer;
+            Node* inner = nullptr;
+            do {
+                Ptr w = node(Is::With, l);
+                w->kids.push_back(expression());
+                w->kids.push_back(take("as") ? target() : nullptr);
+                w->kids.push_back(nullptr);
+                Node* raw = w.get();
+                if (inner) {
+                    Ptr b = node(Is::Block, l);
+                    b->kids.push_back(std::move(w));
+                    inner->kids[2] = std::move(b);
+                } else {
+                    outer = std::move(w);
+                }
+                inner = raw;
+            } while (take(","));
+            inner->kids[2] = block("at the end of the 'with' line");
+            return to.kids.push_back(std::move(outer));
+        }
+        for (const char* w : {"elif", "else", "except", "finally"})
+            if (at(w)) wrong(std::string("this '") + w + "' has no 'if' or 'try' before it at the same indentation");
+        if (at("async") || at("await") || at("yield")) wrong("'" + now().text + "' is not supported here");
+        line(to);
+    }
+    Ptr otherwise(bool elifs) {
+        const int l = now().line;
+        if (elifs && take("elif")) {
+            Ptr c = expression();
+            Ptr n = node(Is::If, l, std::move(c), block("after the condition of 'elif'"));
+            n->kids.push_back(otherwise(true));
+            Ptr b = node(Is::Block, l);
+            b->kids.push_back(std::move(n));
+            return b;
+        }
+        return take("else") ? block("after 'else'") : nullptr;
+    }
+    Ptr function(int l) {
+        Ptr n   = node(Is::Def, l);
+        n->text = name();
+        need("(", "after the name of the function");
+        parameters(*n, ")");
+        need(")", "after the parameters");
+        if (take("->")) expression();
+        n->kids.push_back(block("at the end of the 'def' line"));
+        return n;
+    }
+    void parameters(Node& n, const char* end) {
+        while (!at(end)) {
+            if (n.rest) wrong("after *" + n.names.back() + " no other parameter is supported here");
+            if (at("**")) wrong("**keywords are not supported here");
+            if (take("*")) n.rest = true;
+            n.names.push_back(name());
+            for (size_t i = 0; i + 1 < n.names.size(); ++i)
+                if (n.names[i] == n.names.back()) wrong("two parameters have the name '" + n.names[i] + "'");
+            if (*end == ')' && take(":")) expression();
+            if (take("=")) n.kids.push_back(expression()), ++n.op;
+            else if (n.op > 0 && !n.rest) wrong("a parameter without a value cannot come after one that has a value");
+            if (!take(",")) break;
+        }
+    }
+    void line(Node& to) {
+        do {
+            if (now().kind == Tok::Line) break;
+            small(to);
+        } while (take(";"));
+        endLine();
+    }
+    void small(Node& to) {
+        const int l = now().line;
+        auto      add = [&to](Ptr n) { to.kids.push_back(std::move(n)); };
+        if (take("pass")) return add(node(Is::Pass, l));
+        if (take("break")) return add(node(Is::Break, l));
+        if (take("continue")) return add(node(Is::Continue, l));
+        if (take("return")) {
+            Ptr v = now().kind == Tok::Line || at(";") ? nullptr : expressions();
+            Ptr n = node(Is::Return, l);
+            n->kids.push_back(std::move(v));
+            return add(std::move(n));
+        }
+        if (take("import")) {
+            do {
+                Ptr n = node(Is::Import, l);
+                n->text = dotted();
+                if (take("as")) n->names.push_back(name());
+                add(std::move(n));
+            } while (take(","));
+            return;
+        }
+        if (take("from")) {
+            Ptr n = node(Is::From, l);
+            n->text = dotted();
+            need("import", "after the name of the module");
+            if (take("*")) return add(std::move(n));
+            const bool open = take("(");
+            do {
+                if (open && at(")")) break;
+                const std::string what = name();
+                n->names.push_back(what);
+                n->names.push_back(take("as") ? name() : what);
+            } while (take(","));
+            if (open) need(")", "after the imported names");
+            return add(std::move(n));
+        }
+        if (at("global") || at("nonlocal")) {
+            Ptr n = node(at("global") ? Is::Global : Is::Nonlocal, l);
+            ++i_;
+            do n->names.push_back(name());
+            while (take(","));
+            return add(std::move(n));
+        }
+        if (take("raise")) {
+            Ptr v = now().kind == Tok::Line || at(";") ? nullptr : expression();
+            if (take("from")) expression();
+            Ptr n = node(Is::Raise, l);
+            n->kids.push_back(std::move(v));
+            return add(std::move(n));
+        }
+        if (take("del")) {
+            Ptr n = node(Is::Del, l);
+            do n->kids.push_back(target());
+            while (take(","));
+            return add(std::move(n));
+        }
+        if (take("assert")) {
+            Ptr n = node(Is::Assert, l);
+            n->kids.push_back(expression());
+            n->kids.push_back(take(",") ? expression() : nullptr);
+            return add(std::move(n));
+        }
+        if (at("print") && (ahead().kind == Tok::Text || ahead().kind == Tok::Name || ahead().kind == Tok::Whole)) wrong("print needs brackets in Python 3: print(...)");
+        Ptr e = expressions();
+        if (take(":")) {  // x: int = 5
+            expression();
+            if (!at("=")) return;
+        }
+        static const struct {
+            const char* sign;
+            int         op;
+        } kChanges[] = {{"+=", kAdd}, {"-=", kSub}, {"*=", kMul}, {"/=", kDiv}, {"//=", kFloor}, {"%=", kMod}, {"**=", kPow}, {"&=", kAnd}, {"|=", kOr}, {"^=", kXor}, {"<<=", kShl}, {">>=", kShr}};
+        for (const auto& c : kChanges) {
+            if (!take(c.sign)) continue;
+            if (e->is != Is::Name && e->is != Is::Attr && e->is != Is::Item) throw Oops{l, std::string("what stands before ") + c.sign + " cannot be changed"};
+            Ptr n = node(Is::Change, l, std::move(e), expressions());
+            n->op = c.op;
+            return add(std::move(n));
+        }
+        if (!at("=")) {
+            if (e->is == Is::Name && (now().kind == Tok::Name || now().kind == Tok::Whole || now().kind == Tok::Text)) wrong("two names or values stand side by side: '" + e->text + "' and " + here());
+            return add(node(Is::Expr, l, std::move(e)));
+        }
+        Ptr n = node(Is::Assign, l);
+        n->kids.push_back(std::move(e));
+        while (take("=")) n->kids.push_back(expressions());
+        for (size_t i = 0; i + 1 < n->kids.size(); ++i) canHold(*n->kids[i]);
+        add(std::move(n));
+    }
+    std::string dotted() {
+        std::string s = name();
+        while (take(".")) s += "." + name();
+        return s;
+    }
+    void canHold(const Node& n) const {
+        if (n.is == Is::Name || n.is == Is::Attr || n.is == Is::Item) return;
+        if ((n.is == Is::Tuple || n.is == Is::List) && !n.kids.empty()) {
+            int stars = 0;
+            for (const Ptr& k : n.kids) stars += k->is == Is::Spread ? 1 : 0, canHold(k->is == Is::Spread ? *k->kids[0] : *k);
+            if (stars > 1) throw Oops{n.line, "only one name before the = can have a *"};
+            return;
+        }
+        if (n.is == Is::Slice) throw Oops{n.line, "giving a value to a part of a list (a[1:3] = ...) is not supported here"};
+        throw Oops{n.line, n.is == Is::Compare ? "to compare, write ==; to give a value, one name must stand before the =" : "what stands before the = cannot be given a value"};
+    }
+    Ptr target() {
+        Ptr e = postfix();
+        canHold(*e);
+        return e;
+    }
+    Ptr targets() {
+        const int l = now().line;
+        Ptr       e = target();
+        if (!at(",")) return e;
+        Ptr all = node(Is::Tuple, l);
+        all->kids.push_back(std::move(e));
+        while (take(",") && !at("in")) {
+            const bool star = take("*");
+            Ptr        next = target();
+            all->kids.push_back(star ? node(Is::Spread, l, std::move(next)) : std::move(next));
+        }
+        canHold(*all);
+        return all;
+    }
+
+    // ---- Expressions
+    Ptr expressions() {  // a, b, c is a tuple
+        const int l   = now().line;
+        Ptr       all = node(Is::Tuple, l);
+        Ptr       e   = element(*all);
+        if (!at(",")) {
+            if (all->op) wrong("a *list can only stand in a call, in [ ] or between commas");
+            return e;
+        }
+        all->kids.push_back(std::move(e));
+        while (take(",")) {
+            if (now().kind == Tok::Line || now().kind == Tok::End || at("=") || at(")") || at(":") || at(";")) break;
+            all->kids.push_back(element(*all));
+        }
+        return all;
+    }
+    Ptr expression() {
+        if (++depth_ > 120) wrong("this is nested too deeply");
+        const int l = now().line;
+        Ptr       e;
+        if (take("lambda")) {
+            e = node(Is::Lambda, l);
+            parameters(*e, ":");
+            need(":", "after the parameters of 'lambda'");
+            e->kids.push_back(expression());
+        } else {
+            e = either();
+            if (take("if")) {
+                Ptr c = either();
+                need("else", "in 'a if condition else b'");
+                e = node(Is::IfElse, l, std::move(c), std::move(e), expression());
+            }
+            if (at(":=")) {
+                if (e->is != Is::Name) wrong("only a name can stand before :=");
+                ++i_;
+                Ptr w   = node(Is::Walrus, l, expression());
+                w->text = e->text;
+                e       = std::move(w);
+            }
+        }
+        --depth_;
+        return e;
+    }
+    Ptr either() {
+        Ptr a = both();
+        while (at("or")) {
+            const int l = t_[i_++].line;
+            a = node(Is::Or, l, std::move(a), both());
+        }
+        return a;
+    }
+    Ptr both() {
+        Ptr a = denied();
+        while (at("and")) {
+            const int l = t_[i_++].line;
+            a = node(Is::And, l, std::move(a), denied());
+        }
+        return a;
+    }
+    Ptr denied() {
+        const int l = now().line;
+        if (take("not")) return node(Is::Not, l, denied());
+        Ptr a = binary(1);
+        Ptr n;
+        for (;;) {
+            int op;
+            if (at("==")) op = kEqual;
+            else if (at("!=")) op = kNotEqual;
+            else if (at("<")) op = kLess;
+            else if (at("<=")) op = kLessEqual;
+            else if (at(">")) op = kGreater;
+            else if (at(">=")) op = kGreaterEqual;
+            else if (at("in")) op = kIn;
+            else if (at("is")) op = kIs;
+            else if (at("not") && ahead().text == "in") op = kNotIn, ++i_;
+            else break;
+            ++i_;
+            if (op == kIs && take("not")) op = kIsNot;
+            if (!n) n = node(Is::Compare, l, std::move(a));
+            n->ops.push_back(op);
+            n->kids.push_back(binary(1));
+        }
+        return n ? std::move(n) : std::move(a);
+    }
+    Ptr binary(int least) {
+        static const struct {
+            const char* sign;
+            int         op, level;
+        } kOps[] = {{"|", kOr, 1}, {"^", kXor, 2}, {"&", kAnd, 3}, {"<<", kShl, 4}, {">>", kShr, 4}, {"+", kAdd, 5}, {"-", kSub, 5}, {"*", kMul, 6}, {"/", kDiv, 6}, {"//", kFloor, 6}, {"%", kMod, 6}};
+        Ptr a = unary();
+        for (;;) {
+            const auto* o = std::find_if(std::begin(kOps), std::end(kOps), [this](const auto& k) { return now().kind == Tok::Sign && now().text == k.sign; });
+            if (o == std::end(kOps) || o->level < least) return a;
+            const int l = t_[i_++].line;
+            Ptr       b = binary(o->level + 1);
+            a           = node(Is::Binary, l, std::move(a), std::move(b));
+            a->op       = o->op;
+        }
+    }
+    Ptr unary() {
+        const int  l = now().line;
+        const bool minus = at("-"), plus = at("+"), invert = at("~");
+        if (minus || plus || invert) {
+            ++i_;
+            Ptr a = unary();
+            if (minus && a->is == Is::Const && a->value.t == Value::tInt) return a->value = Value::of(-a->value.i), std::move(a);
+            if (minus && a->is == Is::Const && a->value.t == Value::tFloat) return a->value = Value::of(-a->value.f), std::move(a);
+            return node(minus ? Is::Minus : plus ? Is::Plus : Is::Invert, l, std::move(a));
+        }
+        Ptr a = postfix();
+        if (at("**")) {
+            ++i_;
+            a     = node(Is::Binary, l, std::move(a), unary());
+            a->op = kPow;
+        }
+        return a;
+    }
+    Ptr postfix() {
+        Ptr a = atom();
+        for (;;) {
+            const int l = now().line;
+            if (take(".")) {
+                a       = node(Is::Attr, l, std::move(a));
+                a->text = now().kind == Tok::Name ? t_[i_++].text : name();
+            } else if (take("(")) {
+                a = node(Is::Call, l, std::move(a));
+                arguments(*a);
+            } else if (take("[")) {
+                Ptr part[3];
+                int n     = 0;
+                bool slice = false;
+                while (!at("]")) {
+                    if (at(":")) {
+                        slice = true, ++i_;
+                        if (++n > 2) wrong("a slice has at most three parts: a[from:to:step]");
+                        continue;
+                    }
+                    if (part[n]) wrong("a ']' is missing; there is " + here() + " instead");
+                    part[n] = slice || n > 0 ? expression() : expressions();
+                }
+                need("]", "after the index");
+                if (!slice && !part[0]) wrong("the index is missing in the [ ]");
+                Ptr of = std::move(a);
+                a = node(slice ? Is::Slice : Is::Item, l, std::move(of));
+                a->kids.push_back(std::move(part[0]));
+                if (slice) a->kids.push_back(std::move(part[1])), a->kids.push_back(std::move(part[2]));
+            } else {
+                return a;
+            }
+        }
+    }
+    // An argument or an element, or all those of a *list: then 'of' is put together piece by piece.
+    Ptr element(Node& of) {
+        const int l = now().line;
+        if (!take("*")) return expression();
+        of.op = 1;
+        Ptr e = expression();
+        return node(Is::Spread, l, std::move(e));
+    }
+    void arguments(Node& call) {
+        while (!at(")")) {
+            if (at("**")) wrong("**keywords are not supported here");
+            if (now().kind == Tok::Name && ahead().kind == Tok::Sign && ahead().text == "=") {
+                call.names.push_back(name()), ++i_;
+                call.kids.push_back(expression());
+            } else {
+                if (!call.names.empty()) wrong("an argument without a name cannot come after one with a name");
+                const int l = now().line;
+                Ptr       e = element(call);
+                if (at("for")) e = comprehension(std::move(e), nullptr, l);  // sum(x for x in y)
+                call.kids.push_back(std::move(e));
+            }
+            if (!take(",")) break;
+        }
+        need(")", "after the arguments, or a ',' between them");
+    }
+    // [value for x in y if z], after its value has been read.
+    Ptr comprehension(Ptr value, Ptr second, int l) {
+        Ptr n = node(second ? Is::DictOf : Is::ListOf, l);
+        n->kids.push_back(std::move(value));
+        if (second) n->kids.push_back(std::move(second));
+        const size_t first = n->kids.size();
+        while (take("for")) {
+            Ptr c = node(Is::Clause, l);
+            c->kids.push_back(targets());
+            need("in", "after the name in 'for'");
+            c->kids.push_back(either());
+            while (take("if")) c->kids.push_back(either());
+            n->kids.push_back(std::move(c));
+        }
+        // Its names are its own.
+        for (size_t k = first; k < n->kids.size(); ++k) {
+            std::vector<std::string> own;
+            targetNames(n->kids[k]->kids[0].get(), own);
+            for (const std::string& s : own) {
+                if (s.find('.') != std::string::npos) continue;
+                const std::string to = s + "." + std::to_string(++hidden_);
+                for (size_t j = 0; j < n->kids.size(); ++j) {
+                    if (j < first || j > k) rename(n->kids[j].get(), s, to);
+                    else if (j == k)
+                        for (size_t q = 0; q < n->kids[j]->kids.size(); ++q)
+                            if (q != 1) rename(n->kids[j]->kids[q].get(), s, to);
+                }
+            }
+        }
+        return n;
+    }
+    Ptr atom() {
+        const Token t = now();
+        if (t.kind == Tok::Text) return text();
+        if (t.kind == Tok::Whole || t.kind == Tok::Broken) {
+            ++i_;
+            Ptr n = node(Is::Const, t.line);
+            if (t.kind == Tok::Broken) n->value = Value::of(std::strtod(t.text.c_str(), nullptr));
+            else {
+                const bool  based = t.text.size() > 1 && t.text[0] == '0' && !isDigit(t.text[1]);
+                const char  b     = based ? static_cast<char>(t.text[1] | 32) : 'd';
+                char*       end   = nullptr;
+                errno             = 0;
+                const long long v = std::strtoll(t.text.c_str() + (based ? 2 : 0), &end, b == 'x' ? 16 : b == 'b' ? 2 : b == 'o' ? 8 : 10);
+                if (*end || (based && t.text.size() < 3)) throw Oops{t.line, "this is not a number: " + t.text};
+                if (errno == ERANGE) throw Oops{t.line, "whole numbers end at 9.2e18 here"};
+                if (!based && t.text.size() > 1 && t.text[0] == '0' && v != 0) throw Oops{t.line, "a number does not begin with 0 in Python"};
+                n->value = Value::of(v);
+            }
+            return n;
+        }
+        if (take("(")) {
+            if (take(")")) return node(Is::Tuple, t.line);
+            Ptr e = expressions();
+            if (at("for")) e = comprehension(std::move(e), nullptr, t.line);
+            need(")", "after what stands in the brackets");
+            return e;
+        }
+        if (take("[")) {
+            Ptr n = node(Is::List, t.line);
+            while (!at("]")) {
+                n->kids.push_back(element(*n));
+                if (at("for") && n->kids.size() == 1) {
+                    n = comprehension(std::move(n->kids[0]), nullptr, t.line);
+                    break;
+                }
+                if (!take(",")) break;
+            }
+            need("]", "after the elements of the list, or a ',' between them");
+            return n;
+        }
+        if (take("{")) {
+            Ptr n = node(Is::Dict, t.line);
+            while (!at("}")) {
+                Ptr k = expression();
+                if (!at(":")) wrong(at(",") || at("}") ? "sets are not supported here: use a list" : "a ':' is missing between the key and its value");
+                ++i_;
+                Ptr v = expression();
+                if (at("for") && n->kids.empty()) {
+                    n = comprehension(std::move(k), std::move(v), t.line);
+                    break;
+                }
+                n->kids.push_back(std::move(k)), n->kids.push_back(std::move(v));
+                if (!take(",")) break;
+            }
+            need("}", "after the entries, or a ',' between them");
+            return n;
+        }
+        if (t.kind == Tok::Name) {
+            const bool yes = t.text == "True", no = t.text == "False", none = t.text == "None";
+            if (yes || no || none) {
+                ++i_;
+                Ptr n    = node(Is::Const, t.line);
+                n->value = none ? Value::none() : Value::of(yes);
+                return n;
+            }
+            if (t.text == "yield" || t.text == "await") wrong("'" + t.text + "' is not supported here");
+            Ptr n   = node(Is::Name, t.line);
+            n->text = name();
+            return n;
+        }
+        if (take("...")) {
+            Ptr n    = node(Is::Const, t.line);
+            n->value = Value::none();
+            return n;
+        }
+        if (at("*")) wrong("a *list is only supported in a call and in [ ]");
+        wrong("something is missing here; there is " + here());
+    }
+    Ptr constant(const std::string& s, int l) {
+        Ptr n    = node(Is::Const, l);
+        n->value = m_.str(s);
+        return n;
+    }
+    Ptr text() {  // texts side by side are one
+        const int        l = now().line;
+        std::vector<Ptr> parts;
+        std::string      plain;
+        bool             joined = false;
+        auto             flush  = [&] {
+            if (!plain.empty()) parts.push_back(constant(plain, l));
+            plain.clear();
+        };
+        for (; now().kind == Tok::Text; ++i_) {
+            const Token& t = now();
+            if (!t.format) plain += t.raw ? t.text : unescape(t.text);
+            else joined = true, pieces(t.text, t.raw, t.line, plain, parts, flush);
+        }
+        if (!joined) return constant(plain, l);
+        flush();
+        Ptr n  = node(Is::Joined, l);
+        n->kids = std::move(parts);
+        return n;
+    }
+    // What a f"..." is made of: text and {values}.
+    void pieces(const std::string& s, bool raw, int l, std::string& plain, std::vector<Ptr>& parts, const std::function<void()>& flush) {
+        std::string run;
+        auto        settle = [&] { plain += raw ? run : unescape(run), run.clear(); };
+        for (size_t i = 0; i < s.size(); ++i) {
+            if ((s[i] == '{' || s[i] == '}') && i + 1 < s.size() && s[i + 1] == s[i]) {
+                run += s[i++];
+                continue;
+            }
+            if (s[i] == '}') throw Oops{l, "there is a '}' without its '{' in this text (a plain one is written }})"};
+            if (s[i] != '{') {
+                run += s[i];
+                continue;
+            }
+            // The expression ends at a '}', a ':' or a '!r' that is in no bracket and no text.
+            int    open = 0;
+            char   quote = 0;
+            size_t j = i + 1;
+            for (; j < s.size(); ++j) {
+                const char c = s[j];
+                if (quote) quote = c == quote ? '\0' : quote;
+                else if (c == '"' || c == '\'') quote = c;
+                else if (std::strchr("([{", c)) ++open;
+                else if (open > 0 && std::strchr(")]}", c)) --open;
+                else if (open == 0 && (c == '}' || c == ':' || (c == '!' && j + 1 < s.size() && s[j + 1] != '='))) break;
+            }
+            if (j >= s.size()) throw Oops{l, "there is a '{' without its '}' in this text (a plain one is written {{)"};
+            std::string e = s.substr(i + 1, j - i - 1);
+            size_t      last = e.find_last_not_of(" ");
+            settle();
+            if (last != std::string::npos && e[last] == '=' && (last == 0 || !std::strchr("=!<>", e[last - 1]))) plain += e, e.resize(last), last = 0;  // {x=}
+            else last = 1;
+            if (e.find_first_not_of(" ") == std::string::npos) throw Oops{l, "the { } in this text is empty"};
+            flush();
+            Ptr shown = node(Is::Shown, l);
+            shown->kids.push_back(Parser(words(e, l, true), m_, hidden_).alone());
+            shown->kids.push_back(nullptr);
+            if (s[j] == '!') {
+                shown->op = s[j + 1] == 'r' ? 1 : 0, j += 2;
+                if (j >= s.size() || (s[j] != ':' && s[j] != '}')) throw Oops{l, "after ! there must be r or s in this text"};
+            } else if (last == 0 && s[j] == '}') {
+                shown->op = 1;
+            }
+            if (s[j] == ':') {  // how it is to be written; it may have { } of its own
+                size_t k = j + 1;
+                for (open = 0; k < s.size() && (s[k] != '}' || open > 0); ++k) open += s[k] == '{' ? 1 : s[k] == '}' ? -1 : 0;
+                if (k >= s.size()) throw Oops{l, "there is a '{' without its '}' in this text"};
+                Ptr              spec = node(Is::Joined, l);
+                std::string      p;
+                std::vector<Ptr> q;
+                auto             put = [&] {
+                    if (!p.empty()) q.push_back(constant(p, l));
+                    p.clear();
+                };
+                pieces(s.substr(j + 1, k - j - 1), raw, l, p, q, put);
+                put();
+                spec->kids     = std::move(q);
+                shown->kids[1] = std::move(spec);
+                j              = k;
+            }
+            parts.push_back(std::move(shown));
+            i = j;
+        }
+        settle();
+    }
+
+    std::vector<Token> t_;
+    Machine&           m_;
+    int&               hidden_;
+    size_t             i_     = 0;
+    int                depth_ = 0;
+};
+
+// ---- Whose is a name? ------------------------------------------------------------------------------------------------------------
+struct Scope {
+    Scope*                   outer = nullptr;  // the function around it; null: the program itself
+    std::vector<std::string> locals;           // the parameters first
+    std::set<std::string>    set, used, global, nonlocal, boxed;
+    std::vector<std::string> free;
+    int                      params = 0, firstFree = 0, line = 0;
+    std::vector<Scope*>      inner;
+    int                      slot(const std::string& s) const {
+        for (size_t i = 0; i < locals.size(); ++i)
+            if (locals[i] == s) return static_cast<int>(i);
+        return -1;
+    }
+    bool has(const std::string& s) const { return set.count(s) && !global.count(s) && !nonlocal.count(s); }
+};
+
+class Writer {
+public:
+    Writer(Machine& m, int& hidden) : m_(m), hidden_(hidden) {}
+    void program(Node& all) {
+        scopes_.push_back(std::make_unique<Scope>());
+        Scope* top = scopes_.back().get();
+        look(&all, *top);
+        for (Scope* s : top->inner) settle(*s);
+        m_.program.code.emplace_back();
+        Code c;
+        c.name = "the program";
+        code_ = &c, scope_ = top;
+        statements(all);
+        constant(Value::none());
+        emit(oReturn);
+        m_.program.code[0] = std::move(c);
+    }
+
+private:
+    // ---- Names
+    void setName(const std::string& s, Scope& in) { in.set.insert(s); }
+    void look(Node* n, Scope& in) {
+        if (!n) return;
+        std::vector<std::string> names;
+        switch (n->is) {
+            case Is::Name: in.used.insert(n->text); return;
+            case Is::Assign:
+                for (size_t i = 0; i + 1 < n->kids.size(); ++i) targetNames(n->kids[i].get(), names);
+                break;
+            case Is::Change: case Is::For: case Is::Clause: targetNames(n->kids[0].get(), names); break;
+            case Is::With: targetNames(n->kids[1].get(), names); break;
+            case Is::Del:
+                for (const Ptr& k : n->kids) targetNames(k.get(), names);
+                break;
+            case Is::Walrus: names.push_back(n->text); break;
+            case Is::Except: if (!n->text.empty()) names.push_back(n->text); break;
+            case Is::Import: names.push_back(n->names.empty() ? n->text.substr(0, n->text.find('.')) : n->names[0]); break;
+            case Is::From:
+                for (size_t i = 1; i < n->names.size(); i += 2) names.push_back(n->names[i]);
+                if (n->names.empty() && in.outer) throw Oops{n->line, "'from ... import *' can only stand outside of functions"};
+                break;
+            case Is::Global: case Is::Nonlocal:
+                for (const std::string& s : n->names) (n->is == Is::Global ? in.global : in.nonlocal).insert(s);
+                if (n->is == Is::Nonlocal && !in.outer) throw Oops{n->line, "'nonlocal' can only stand in a function"};
+                in.line = n->line;
+                return;
+            case Is::Class: {
+                setName(n->text, in);
+                look(n->kids[0].get(), in);
+                for (Ptr& k : n->kids[1]->kids) {  // its own names are its attributes, not variables
+                    if (k->is == Is::Def) {
+                        define(*k, in, false);
+                        if (callsSuper(k.get())) k->scope->used.insert(n->text);
+                    }
+                    else if (k->is == Is::Assign) look(k->kids.back().get(), in);
+                    else if (k->is != Is::Expr && k->is != Is::Pass) throw Oops{k->line, "in a class there can only be functions and values here"};
+                }
+                return;
+            }
+            case Is::Def: case Is::Lambda: define(*n, in, n->is == Is::Def); return;
+            default: break;
+        }
+        for (const std::string& s : names) setName(s, in);
+        for (Ptr& k : n->kids) look(k.get(), in);
+    }
+    static bool callsSuper(const Node* n) {
+        if (!n) return false;
+        if (n->is == Is::Name && n->text == "super") return true;
+        return std::any_of(n->kids.begin(), n->kids.end(), [](const Ptr& k) { return callsSuper(k.get()); });
+    }
+    void define(Node& f, Scope& in, bool named) {
+        if (named) setName(f.text, in);
+        for (int i = 0; i < f.op; ++i) look(f.kids[static_cast<size_t>(i)].get(), in);  // the parameters' values belong outside
+        scopes_.push_back(std::make_unique<Scope>());
+        Scope& s = *scopes_.back();
+        f.scope  = &s;
+        in.inner.push_back(&s);
+        s.outer = &in;
+        s.line  = f.line;
+        for (const std::string& p : f.names) s.locals.push_back(p), s.set.insert(p);
+        s.params = static_cast<int>(f.names.size()) - (f.rest ? 1 : 0);
+        look(f.kids.back().get(), s);
+        for (const std::string& g : s.global)
+            if (s.slot(g) >= 0) throw Oops{f.line, "'" + g + "' is a parameter and global at once"};
+    }
+    // Names that a function takes from the ones around it; inner functions first.
+    void settle(Scope& s) {
+        for (Scope* k : s.inner) settle(*k);
+        std::set<std::string> wanted = s.used;
+        wanted.insert(s.nonlocal.begin(), s.nonlocal.end());
+        for (Scope* k : s.inner) wanted.insert(k->free.begin(), k->free.end());
+        for (const std::string& n : wanted) {
+            if (s.has(n) || s.global.count(n)) {
+                for (Scope* k : s.inner)
+                    if (s.has(n) && std::find(k->free.begin(), k->free.end(), n) != k->free.end()) s.boxed.insert(n);
+                continue;
+            }
+            for (Scope* o = s.outer; o && o->outer; o = o->outer) {
+                if (!o->has(n)) continue;
+                s.free.push_back(n);
+                break;
+            }
+            if (s.nonlocal.count(n) && (s.free.empty() || s.free.back() != n)) throw Oops{s.line, "nonlocal '" + n + "': no function around this one has it"};
+        }
+        s.firstFree = static_cast<int>(s.locals.size());
+        for (const std::string& n : s.free) s.locals.push_back(n);
+        for (const std::string& n : s.set)
+            if (s.has(n) && s.slot(n) < 0) s.locals.push_back(n);
+    }
+
+    // ---- Instructions
+    int emit(Op op, int a = 0, int b = 0, int x = 0, int n = 0) {
+        code_->ins.push_back({op, static_cast<unsigned char>(x), static_cast<unsigned short>(n), a, b});
+        code_->lines.push_back(line_);
+        return static_cast<int>(code_->ins.size()) - 1;
+    }
+    int  next() const { return static_cast<int>(code_->ins.size()); }
+    void land(int jump) { code_->ins[static_cast<size_t>(jump)].a = next(); }
+    void constant(Value v) {
+        m_.program.consts.push_back(std::move(v));
+        emit(oConst, static_cast<int>(m_.program.consts.size()) - 1);
+    }
+    std::string fresh() {  // a variable of the translator's own
+        const std::string s = "." + std::to_string(++hidden_);
+        if (scope_->outer) scope_->locals.push_back(s), scope_->set.insert(s);
+        return s;
+    }
+    void load(const std::string& s) {
+        if (!classes_.empty() && classes_.back().scope == scope_ && classes_.back().names.count(s)) {
+            const std::string of = classes_.back().variable;
+            load(of);
+            emit(oAttr, m_.name(s));
+            return;
+        }
+        const int k = scope_->outer && !scope_->global.count(s) ? scope_->slot(s) : -1;
+        if (k < 0) emit(oGlobal, m_.name(s));
+        else emit(isCell(s) ? oCell : oLocal, k);
+    }
+    void store(const std::string& s) {
+        const int k = scope_->outer && !scope_->global.count(s) ? scope_->slot(s) : -1;
+        if (k < 0) emit(oSetGlobal, m_.name(s));
+        else emit(isCell(s) ? oSetCell : oSetLocal, k);
+    }
+    bool isCell(const std::string& s) const { return scope_->boxed.count(s) || std::find(scope_->free.begin(), scope_->free.end(), s) != scope_->free.end(); }
+
+    void storeTo(const Node& t) {  // gives the value on the stack to it
+        line_ = t.line;
+        switch (t.is) {
+            case Is::Name: store(t.text); break;
+            case Is::Attr: value(*t.kids[0]), emit(oSetAttr, m_.name(t.text)); break;
+            case Is::Item: value(*t.kids[0]), value(*t.kids[1]), emit(oSetItem); break;
+            default: {
+                int star = 0;  // which one gets a list of what the others leave, counted from 1
+                for (size_t i = 0; i < t.kids.size(); ++i)
+                    if (t.kids[i]->is == Is::Spread) star = static_cast<int>(i) + 1;
+                emit(oUnpack, static_cast<int>(t.kids.size()), star);
+                for (const Ptr& k : t.kids) storeTo(k->is == Is::Spread ? *k->kids[0] : *k);
+            }
+        }
+    }
+
+    void function(const Node& f, const std::string& name) {
+        for (int i = 0; i < f.op; ++i) value(*f.kids[static_cast<size_t>(i)]);
+        const int id = static_cast<int>(m_.program.code.size());
+        m_.program.code.emplace_back();
+        Code   c;
+        Code*  code  = code_;
+        Scope* scope = scope_;
+        std::vector<Block> blocks;
+        std::swap(blocks, blocks_);
+        const int line = line_;
+        code_ = &c, scope_ = f.scope;
+        c.name   = name;
+        c.params = f.scope->params;
+        c.rest   = f.rest;
+        for (int i = 0; i < c.params; ++i) c.paramNames.push_back(m_.name(f.names[static_cast<size_t>(i)]));
+        c.firstFree = f.scope->firstFree;
+        for (const std::string& n : f.scope->free) c.free.push_back(scope->slot(n));
+        for (const std::string& n : f.scope->boxed) c.boxed.push_back(f.scope->slot(n));
+        if (f.is == Is::Lambda) {
+            value(*f.kids.back());
+        } else {
+            statements(*f.kids.back());
+            constant(Value::none());
+        }
+        emit(oReturn);
+        c.locals = static_cast<int>(f.scope->locals.size());
+        m_.program.code[static_cast<size_t>(id)] = std::move(c);
+        code_ = code, scope_ = scope, line_ = line;
+        std::swap(blocks, blocks_);
+        emit(oFunc, id, f.op);
+    }
+
+    // ---- What has to be undone on the way out of loops and tries
+    struct Block {
+        enum { Loop, Handler, Finally } kind = Loop;
+        bool             pops  = false;  // a 'for': what it goes through is on the stack
+        int              again = 0;      // where 'continue' goes
+        std::vector<int> ends;           // the jumps of 'break'
+        const Node*      body = nullptr;  // of a 'finally'
+        std::string      with;            // or what a 'with' has to leave
+    };
+    void leave(size_t to) {
+        std::vector<Block> all = blocks_;
+        while (blocks_.size() > to) {
+            const Block b = blocks_.back();
+            blocks_.pop_back();
+            if (b.kind == Block::Loop) continue;
+            emit(oEndTry);
+            if (b.kind == Block::Finally) last(b);
+        }
+        // (jumps that were written meanwhile stay with their loops)
+        for (size_t i = 0; i < blocks_.size(); ++i) all[i].ends = blocks_[i].ends;
+        blocks_ = std::move(all);
+    }
+    void last(const Block& b) {
+        if (b.body) statements(*b.body);
+        else exit(b.with);
+    }
+    void exit(const std::string& of) {
+        load(of);
+        for (int i = 0; i < 3; ++i) constant(Value::none());
+        emit(oCallAttr, 3, m_.name("__exit__"));
+        emit(oPop);
+    }
+
+    void statements(const Node& b) {
+        for (const Ptr& k : b.kids) statement(*k);
+    }
+    void loop(const Node& n, bool each) {
+        Block b;
+        b.pops = each;
+        int out = -1;
+        if (each) value(*n.kids[1]), emit(oIter);
+        b.again = next();
+        if (each) {
+            out = emit(oNext);
+            storeTo(*n.kids[0]);
+        } else if (!(n.kids[0]->is == Is::Const && m_.truth(n.kids[0]->value))) {  // (while True: no question to ask)
+            out = condition(*n.kids[0], false);
+        }
+        blocks_.push_back(b);
+        statements(*n.kids[each ? 2 : 1]);
+        b = blocks_.back();
+        blocks_.pop_back();
+        line_ = n.line;
+        emit(oJump, b.again);
+        if (out >= 0) land(out);
+        const Ptr& otherwise = n.kids[each ? 3 : 2];
+        if (otherwise) statements(*otherwise);
+        for (int e : b.ends) land(e);
+    }
+    void statement(const Node& n) {
+        line_ = n.line;
+        switch (n.is) {
+            case Is::Expr:
+                if (n.kids[0]->is == Is::Const) break;  // a text that explains something
+                value(*n.kids[0]), emit(oPop);
+                break;
+            case Is::Assign:
+                value(*n.kids.back());
+                for (size_t i = 0; i + 1 < n.kids.size(); ++i) {
+                    if (i + 2 < n.kids.size()) emit(oDup);
+                    storeTo(*n.kids[i]);
+                }
+                break;
+            case Is::Change: {
+                const Node& t = *n.kids[0];
+                if (t.is == Is::Name) {
+                    load(t.text), value(*n.kids[1]);
+                    line_ = n.line;
+                    emit(oBinary, 0, 0, n.op, 1), store(t.text);
+                } else if (t.is == Is::Attr) {
+                    value(*t.kids[0]), emit(oDup), emit(oAttr, m_.name(t.text)), value(*n.kids[1]);
+                    line_ = n.line;
+                    emit(oBinary, 0, 0, n.op, 1), emit(oSwap), emit(oSetAttr, m_.name(t.text));
+                } else {
+                    value(*t.kids[0]), value(*t.kids[1]), emit(oDup2), emit(oItem), value(*n.kids[1]);
+                    line_ = n.line;
+                    emit(oBinary, 0, 0, n.op, 1), emit(oRot3), emit(oSetItem);
+                }
+                break;
+            }
+            case Is::If: {
+                const int no = condition(*n.kids[0], false);
+                statements(*n.kids[1]);
+                if (n.kids[2]) {
+                    const int end = emit(oJump);
+                    land(no);
+                    statements(*n.kids[2]);
+                    land(end);
+                } else {
+                    land(no);
+                }
+                break;
+            }
+            case Is::While: loop(n, false); break;
+            case Is::For: loop(n, true); break;
+            case Is::Break: case Is::Continue: {
+                size_t k = blocks_.size();
+                while (k > 0 && blocks_[k - 1].kind != Block::Loop) --k;
+                if (k == 0) throw Oops{n.line, std::string("'") + (n.is == Is::Break ? "break" : "continue") + "' can only stand in a loop"};
+                leave(k);
+                if (n.is == Is::Continue) emit(oJump, blocks_[k - 1].again);
+                else {
+                    if (blocks_[k - 1].pops) emit(oPop);
+                    const int j = emit(oJump);
+                    blocks_[k - 1].ends.push_back(j);
+                }
+                break;
+            }
+            case Is::Return:
+                if (!scope_->outer) throw Oops{n.line, "'return' can only stand in a function"};
+                if (n.kids[0]) value(*n.kids[0]);
+                else constant(Value::none());
+                if (std::any_of(blocks_.begin(), blocks_.end(), [](const Block& b) { return b.kind != Block::Loop; })) {
+                    const std::string keep = fresh();
+                    store(keep), leave(0), load(keep);
+                }
+                emit(oReturn);
+                break;
+            case Is::Pass: case Is::Global: case Is::Nonlocal: break;
+            case Is::Def: function(n, n.text), store(n.text); break;
+            case Is::Class: classOf(n); break;
+            case Is::Import:
+                if (n.names.empty()) emit(oImport, m_.name(n.text.substr(0, n.text.find('.')))), store(n.text.substr(0, n.text.find('.')));
+                else emit(oImport, m_.name(n.text)), store(n.names[0]);
+                break;
+            case Is::From:
+                emit(oImport, m_.name(n.text));
+                if (n.names.empty()) emit(oImportAll);
+                for (size_t i = 0; i < n.names.size(); i += 2) {
+                    emit(oDup), emit(oAttr, m_.name(n.names[i]), 1);
+                    store(n.names[i + 1]);
+                }
+                emit(oPop);
+                break;
+            case Is::Try: tryOf(n); break;
+            case Is::With: {
+                const std::string of = fresh();
+                value(*n.kids[0]), store(of);
+                load(of), emit(oCallAttr, 0, m_.name("__enter__"));
+                if (n.kids[1]) storeTo(*n.kids[1]);
+                else emit(oPop);
+                Block b;
+                b.kind = Block::Finally, b.with = of;
+                guarded(b, [&] { statements(*n.kids[2]); });
+                break;
+            }
+            case Is::Raise:
+                if (n.kids[0]) value(*n.kids[0]);
+                else if (!caught_.empty()) load(caught_.back());
+                else throw Oops{n.line, "a 'raise' without an exception can only stand in an 'except'"};
+                emit(oRaise);
+                break;
+            case Is::Del:
+                for (const Ptr& k : n.kids) {
+                    if (k->is == Is::Item) value(*k->kids[0]), value(*k->kids[1]), emit(oDelItem);
+                    else if (k->is == Is::Name && !scope_->outer) emit(oDelGlobal, m_.name(k->text));
+                    else throw Oops{n.line, "only elements of lists and dicts can be deleted here"};
+                }
+                break;
+            case Is::Assert: {
+                const int fine = condition(*n.kids[0], true);
+                emit(oGlobal, m_.name("AssertionError"));
+                if (n.kids[1]) value(*n.kids[1]);
+                emit(oCall, n.kids[1] ? 1 : 0, -1);
+                emit(oRaise);
+                land(fine);
+                break;
+            }
+            default: break;
+        }
+    }
+    // A body with something that must be done after it in any case.
+    template <class Body>
+    void guarded(const Block& b, Body body) {
+        const int t = emit(oTry);
+        blocks_.push_back(b);
+        body();
+        blocks_.pop_back();
+        emit(oEndTry);
+        last(b);
+        const int end = emit(oJump);
+        land(t);
+        const std::string e = fresh();
+        store(e);
+        last(b);
+        load(e), emit(oRaise);
+        land(end);
+    }
+    void tryOf(const Node& n) {
+        if (n.kids[2]) {
+            Block b;
+            b.kind = Block::Finally, b.body = n.kids[2].get();
+            return guarded(b, [&] { excepts(n); });
+        }
+        excepts(n);
+    }
+    void excepts(const Node& n) {
+        if (n.kids.size() == 3) return statements(*n.kids[0]);
+        Block b;
+        b.kind      = Block::Handler;
+        const int t = emit(oTry);
+        blocks_.push_back(b);
+        statements(*n.kids[0]);
+        blocks_.pop_back();
+        emit(oEndTry);
+        if (n.kids[1]) statements(*n.kids[1]);
+        std::vector<int> ends{emit(oJump)};
+        land(t);
+        const std::string e = fresh();
+        store(e);
+        caught_.push_back(e);
+        bool every = false;
+        for (size_t i = 3; i < n.kids.size(); ++i) {
+            const Node& x = *n.kids[i];
+            line_         = x.line;
+            if (every) throw Oops{x.line, "an 'except' without a name must be the last one"};
+            int no = -1;
+            if (x.kids[0]) {
+                load(e), value(*x.kids[0]), emit(oMatch), emit(oSwap), emit(oPop);
+                no = emit(oIfFalse);
+            } else {
+                every = true;
+            }
+            if (!x.text.empty()) load(e), store(x.text);
+            statements(*x.kids[1]);
+            ends.push_back(emit(oJump));
+            if (no >= 0) land(no);
+        }
+        if (!every) load(e), emit(oRaise);
+        caught_.pop_back();
+        for (int k : ends) land(k);
+    }
+    void classOf(const Node& n) {
+        if (n.kids[0]) value(*n.kids[0]);
+        else constant(Value::none());
+        const std::string of = fresh();
+        emit(oClass, m_.name(n.text)), store(of);
+        classes_.push_back({of, scope_, {}});
+        for (const Ptr& k : n.kids[1]->kids) {
+            line_ = k->line;
+            std::vector<std::string> names;
+            if (k->is == Is::Def) {
+                std::pair<std::string, std::string> method{n.text, k->names.empty() ? "" : k->names[0]};
+                std::swap(method, method_);
+                function(*k, n.text + "." + k->text), names.push_back(k->text);
+                std::swap(method, method_);
+            }
+            else if (k->is == Is::Assign) {
+                value(*k->kids.back());
+                for (size_t i = 0; i + 1 < k->kids.size(); ++i) {
+                    if (k->kids[i]->is != Is::Name) throw Oops{k->line, "in a class only plain names can be given a value here"};
+                    names.push_back(k->kids[i]->text);
+                }
+            }
+            for (size_t i = 0; i < names.size(); ++i) {
+                if (i + 1 < names.size()) emit(oDup);
+                load(of), emit(oSetAttr, m_.name(names[i]));
+                classes_.back().names.insert(names[i]);
+            }
+        }
+        classes_.pop_back();
+        load(of), store(n.text);
+    }
+
+    // ---- Values
+    // Jumps if the condition is (or is not) true; returns the jump, which has still to be given its goal.
+    int condition(const Node& n, bool wanted) {
+        if (n.is == Is::Not) return condition(*n.kids[0], !wanted);
+        value(n);
+        return emit(wanted ? oIfTrue : oIfFalse);
+    }
+    void joined(const Node& n) {
+        if (n.kids.empty()) return constant(m_.str(""));
+        for (const Ptr& k : n.kids) value(*k);
+        if (n.kids.size() > 1 || n.kids[0]->is != Is::Shown) emit(oJoin, static_cast<int>(n.kids.size()));
+    }
+    void value(const Node& n) {
+        const int was = line_;
+        line_         = n.line;
+        switch (n.is) {
+            case Is::Const: constant(n.value); break;
+            case Is::Name: load(n.text); break;
+            case Is::Attr:
+                if (isSuper(*n.kids[0])) load(method_.first), load(method_.second), emit(oSuper, m_.name(n.text));
+                else value(*n.kids[0]), emit(oAttr, m_.name(n.text));
+                break;
+            case Is::Item: value(*n.kids[0]), value(*n.kids[1]), emit(oItem); break;
+            case Is::Slice:
+                value(*n.kids[0]);
+                for (size_t i = 1; i < 4; ++i) {
+                    if (n.kids[i]) value(*n.kids[i]);
+                    else constant(Value::none());
+                }
+                emit(oSlice);
+                break;
+            case Is::Call: call(n); break;
+            case Is::Binary: value(*n.kids[0]), value(*n.kids[1]), line_ = n.line, emit(oBinary, 0, 0, n.op); break;
+            case Is::Compare: {
+                value(*n.kids[0]);
+                std::vector<int> ends;
+                for (size_t i = 0; i < n.ops.size(); ++i) {
+                    value(*n.kids[i + 1]);
+                    const bool more = i + 1 < n.ops.size();
+                    if (more) emit(oDup), emit(oRot3);
+                    const int op = n.ops[i];
+                    if (op >= kIn) emit(op == kIn ? oIn : op == kNotIn ? oNotIn : op == kIs ? oIs : oIsNot);
+                    else emit(oCompare, 0, 0, op);
+                    if (more) ends.push_back(emit(oIfFalseKeep));
+                }
+                if (ends.empty()) break;
+                const int end = emit(oJump);
+                for (int e : ends) land(e);
+                emit(oSwap), emit(oPop);
+                land(end);
+                break;
+            }
+            case Is::And: case Is::Or: {
+                value(*n.kids[0]);
+                const int j = emit(n.is == Is::And ? oIfFalseKeep : oIfTrueKeep);
+                value(*n.kids[1]);
+                land(j);
+                break;
+            }
+            case Is::Not: value(*n.kids[0]), emit(oNot); break;
+            case Is::Minus: value(*n.kids[0]), emit(oNegate); break;
+            case Is::Plus: value(*n.kids[0]), emit(oPlus); break;
+            case Is::Invert: value(*n.kids[0]), emit(oInvert); break;
+            case Is::IfElse: {
+                const int no = condition(*n.kids[0], false);
+                value(*n.kids[1]);
+                const int end = emit(oJump);
+                land(no);
+                value(*n.kids[2]);
+                land(end);
+                break;
+            }
+            case Is::List: case Is::Tuple:
+                if (n.op) {
+                    if (n.is == Is::Tuple) emit(oGlobal, m_.name("tuple"));
+                    spread(n, 0, n.kids.size());
+                    if (n.is == Is::Tuple) emit(oCall, 1, -1);
+                    break;
+                }
+                for (const Ptr& k : n.kids) value(*k);
+                emit(n.is == Is::List ? oList : oTuple, static_cast<int>(n.kids.size()));
+                break;
+            case Is::Dict:
+                for (const Ptr& k : n.kids) value(*k);
+                emit(oDict, static_cast<int>(n.kids.size() / 2));
+                break;
+            case Is::ListOf: case Is::DictOf: {
+                emit(n.is == Is::ListOf ? oList : oDict, 0);
+                clause(n, n.is == Is::ListOf ? 1 : 2);
+                break;
+            }
+            case Is::Lambda: function(n, "lambda"); break;
+            case Is::Joined: joined(n); break;
+            case Is::Shown:
+                value(*n.kids[0]);
+                if (n.kids[1]) joined(*n.kids[1]);
+                else constant(m_.str(""));
+                emit(oFormat, 0, 0, n.op);
+                break;
+            case Is::Walrus: value(*n.kids[0]), emit(oDup), store(n.text); break;
+            default: break;
+        }
+        line_ = was;
+    }
+    void clause(const Node& n, size_t k) {
+        const size_t first = n.is == Is::ListOf ? 1 : 2;
+        if (k == n.kids.size()) {
+            for (size_t i = 0; i < first; ++i) value(*n.kids[i]);
+            emit(oAppend, static_cast<int>(k), 0, n.is == Is::DictOf ? 1 : 0);
+            return;
+        }
+        const Node& c = *n.kids[k];
+        value(*c.kids[1]), emit(oIter);
+        const int again = next(), out = emit(oNext);
+        storeTo(*c.kids[0]);
+        std::vector<int> no;
+        for (size_t i = 2; i < c.kids.size(); ++i) no.push_back(condition(*c.kids[i], false));
+        clause(n, k + 1);
+        for (int j : no) code_->ins[static_cast<size_t>(j)].a = again;
+        emit(oJump, again);
+        land(out);
+    }
+    // super() in a method: its class and its first parameter are known here.
+    bool isSuper(const Node& n) const { return !method_.first.empty() && n.is == Is::Call && n.kids.size() == 1 && n.kids[0]->is == Is::Name && n.kids[0]->text == "super"; }
+    // A list of these, with all that is in those with a star.
+    void spread(const Node& n, size_t from, size_t to) {
+        int single = 0;
+        bool begun = false;
+        auto flush = [&] {
+            if (begun && !single) return;
+            emit(oList, single);
+            if (begun) emit(oBinary, 0, 0, kAdd, 1);
+            begun = true, single = 0;
+        };
+        for (size_t i = from; i < to; ++i) {
+            const Node& k = *n.kids[i];
+            if (k.is != Is::Spread) {
+                value(k), ++single;
+                continue;
+            }
+            flush();
+            value(*k.kids[0]);
+            line_ = k.line;
+            emit(oBinary, 0, 0, kAdd, 1);
+        }
+        flush();
+    }
+    void call(const Node& n) {
+        const int named = static_cast<int>(n.names.size()), plain = static_cast<int>(n.kids.size()) - 1 - named;
+        const Node& f = *n.kids[0];
+        int keywords = -1;
+        if (named) {
+            std::vector<int> ids;
+            for (const std::string& s : n.names) ids.push_back(m_.name(s));
+            m_.program.keywords.push_back(ids);
+            keywords = static_cast<int>(m_.program.keywords.size()) - 1;
+        }
+        if (n.op) {  // f(a, *more)
+            value(f);
+            spread(n, 1, static_cast<size_t>(plain) + 1);
+            for (size_t i = static_cast<size_t>(plain) + 1; i < n.kids.size(); ++i) value(*n.kids[i]);
+            line_ = n.line;
+            emit(oCallList, 0, keywords);
+            return;
+        }
+        const bool method = f.is == Is::Attr && !isSuper(*f.kids[0]);
+        value(method ? *f.kids[0] : f);
+        for (size_t i = 1; i < n.kids.size(); ++i) value(*n.kids[i]);
+        line_ = n.line;
+        if (method) emit(oCallAttr, plain, m_.name(f.text), 0, keywords + 1);
+        else emit(oCall, plain, keywords);
+    }
+
+    struct InClass {
+        std::string           variable;
+        Scope*                scope;
+        std::set<std::string> names;
+    };
+    Machine&                            m_;
+    int&                                hidden_;
+    std::vector<std::unique_ptr<Scope>> scopes_;
+    Code*                               code_  = nullptr;
+    Scope*                              scope_ = nullptr;
+    int                                 line_  = 1;
+    std::vector<Block>                  blocks_;
+    std::vector<std::string>            caught_;
+    std::vector<InClass>                classes_;
+    std::pair<std::string, std::string> method_;  // the class that the present method belongs to, and its first parameter
+};
+
+}  // namespace
+
+bool compilePython(const std::string& text, Machine& m, ScriptError& error) {
+    try {
+        int hidden = 0;
+        Ptr all    = Parser(words(text, 1, false), m, hidden).program();
+        Writer(m, hidden).program(*all);
+        return true;
+    } catch (const Oops& o) {
+        error = {o.line, o.text};
+        return false;
+    }
+}
+
+}  // namespace ckt

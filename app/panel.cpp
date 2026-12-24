@@ -275,7 +275,8 @@ void App::drawRunPanel(float& y) {
     drawSection(L"CONTROLS", y);
     {
         float right = R + 4.0f;
-        drawLink(kBtnDrop, right, y - 27.0f, L"Ball drop", true);  // (the other two worlds)
+        drawLink(kBtnDrop, right, y - 27.0f, L"Ball drop", true);  // (the other three worlds)
+        drawLink(kBtnLab, right, y - 27.0f, L"Circuit lab", true);
         drawLink(kBtnBench, right, y - 27.0f, L"Hardware bench", true);
     }
     {
@@ -548,6 +549,7 @@ void App::drawHelp() {
         {L"M", L"Map of chaos: how soon an arm flips, from any start; click it to start there"},
         {L"D", L"Ball drop: eight balls of different elastic force fall on perfectly smooth asphalt"},
         {L"W", L"Hardware bench: drive the pendulum with motors, servos, computers and batteries"},
+        {L"E", L"Circuit lab: draw circuits that work while you draw them, with a Raspberry Pi in them"},
         {L"Ctrl+S  /  Ctrl+O", L"Save the set-up and the moment shown  /  open one (or drop a .dpsetup file)"},
         {L"Ctrl+E", L"Export the run's data as CSV: a row every 10 ms, up to the last 10 minutes"},
         {L"L", L"Light or dark theme"},
@@ -607,6 +609,34 @@ void App::drawHelp() {
         {L"W", L"Back to the pendulum, which waits as it was left; the bench stays as it is too"},
         {L"H,  F1,  Esc", L"Show / hide this help  (Esc also lets go of what is picked, then closes the bench)"},
     };
+    static const Row kLabRows[] = {
+        {L"Drag a part", L"From the shelf onto the sheet, or click it and then the sheet  " U_DOT L"  A or / looks for one by name"},
+        {L"Drag from a pin", L"Draws a wire; let go in the open to go on from click to click  " U_DOT L"  W begins one at the mouse"},
+        {L"Drag a part or a wire", L"Moves it, and the wires follow  " U_DOT L"  Shift: pick several, or draw a frame around them"},
+        {L"R  /  X", L"Turn  /  mirror what is picked or carried  " U_DOT L"  arrows: nudge it"},
+        {L"Click a value", L"Type another: 4.7k, 100n, 2M2  " U_DOT L"  wheel over a part: its main value  (Shift: finer)"},
+        {L"Click a switch", L"Turns it over  " U_DOT L"  a push button is pressed while the mouse holds it"},
+        {L"Wheel  /  right drag", L"Zoom  /  move the sheet  " U_DOT L"  F: show all of it"},
+        {L"Right click", L"What can be done with the part: scope, turn, copy, take away"},
+        {L"Delete  /  Ctrl+D", L"Take what is picked away  /  the same once more"},
+        {L"G", L"Ready circuits, from an LED to a radio wave in a cable, and programs for the mini-computers"},
+        {L"Space  /  S", L"Pause and resume  /  a small step"},
+        {L"R, nothing picked", L"Switches on afresh: everything uncharged and cold, broken parts whole"},
+        {L"+  " U_MINUS L"  /  [  ]", L"Faster, slower  /  a shorter, a longer time on the scope"},
+        {L"1 " U_ENDASH L" 5", L"Scope, spectrum, frequency response, sweep of a value, noise"},
+        {L"Drag in the scope", L"Measures a time and its frequency  " U_DOT L"  right drag: looks back  " U_DOT L"  wheel: another window"},
+        {L"C  D  V  M", L"Colours for the volts, dots for the current, volts in numbers, the magnetic field"},
+        {L"U", L"Symbols as in Europe (IEC) or as in America"},
+        {L"F5  /  Ctrl+Enter", L"Runs the program of the mini-computer that is picked"},
+        {L"Ctrl+Z  /  Ctrl+Y", L"Undo  /  redo"},
+        {L"Ctrl+S  O  N  E", L"Save, open (or drop a .circuit file), a new sheet, the scope's data as CSV"},
+        {L"Ctrl+C  X  V", L"Copy, cut, paste  (as text, so a circuit fits in a message)"},
+        {L"Tab  /  F11  /  L", L"The sheet alone, or everything  /  full screen  /  light or dark theme"},
+        {L"Ctrl+=  /  -  /  0", L"Larger  /  smaller text  /  back to 100%"},
+        {L"F12  /  Shift+F12", L"Save a picture of the window  /  record a 4 s GIF of the sheet; both are copied too"},
+        {L"E", L"Back to the pendulum, which waits as it was left; the circuit is kept"},
+        {L"H,  F1,  Esc", L"Show / hide this help  (Esc also lets go of what is picked, then closes the lab)"},
+    };
     static const wchar_t kPhysics[] =
         L"Each arm is a solid aluminium rod with a solid steel ball at its end, so its mass, centre of mass and "
         L"moment of inertia follow from real dimensions (a 1 kg steel ball is 62 mm across). The bearings have "
@@ -652,17 +682,36 @@ void App::drawHelp() {
         L"choose. The catalogue's numbers come from the makers' data sheets where they give them, else they are estimates from "
         L"similar parts; every one can be changed.";
 
+    static const wchar_t kCircuits[] =
+        L"Kirchhoff's laws hold at every junction and around every loop, at every moment: charge is conserved to the last digit, and what the "
+        L"sources give is what the parts take. Every part follows its own law, with what real ones add to it: Shockley's equation and the "
+        L"charge in a junction for diodes and transistors, a capacitor's series resistance, a coil's saturation, a lamp's cold filament, "
+        L"a motor's back-EMF, a line's delay. Parts get hot, and what is asked too much of burns out. The step in time follows the circuit, down to "
+        L"picoseconds, so slow and fast ones are equally exact.";
+    static const wchar_t kComputers[] =
+        L"A Raspberry Pi 5, 4 or Zero 2 W, a Pico, an Arduino Uno or Nano and an ESP32 have their real pins, with the voltages they bear and "
+        L"the currents they can give. Pick one to write its program: Python with gpiozero or RPi.GPIO on a Raspberry Pi, MicroPython or "
+        L"Arduino C++ on the others. It runs in step with the circuit, as fast as the real one would, and prints to the console under it.";
+
     // Wrapped paragraphs, measured first so the box fits its contents.
-    const Row*   rows  = dropOpen_ ? kDropRows : benchOpen_ ? kBenchRows : kPendulumRows;
-    const size_t count = dropOpen_ ? sizeof(kDropRows) / sizeof(Row) : benchOpen_ ? sizeof(kBenchRows) / sizeof(Row)
-                         : sizeof(kPendulumRows) / sizeof(Row);
+    struct Page {
+        const Row*     rows;
+        size_t         count;
+        const wchar_t* text[2];
+        const wchar_t* heading[2];
+    };
+    const Page page = labOpen_ ? Page{kLabRows, sizeof(kLabRows) / sizeof(Row), {kCircuits, kComputers}, {L"The circuit", L"The mini-computers"}}
+                      : dropOpen_ ? Page{kDropRows, sizeof(kDropRows) / sizeof(Row), {kBounce, kNumbers}, {L"The bounce", L"Where the numbers come from"}}
+                      : benchOpen_ ? Page{kBenchRows, sizeof(kBenchRows) / sizeof(Row), {kHardware, kProgram}, {L"The hardware", L"The program"}}
+                                   : Page{kPendulumRows, sizeof(kPendulumRows) / sizeof(Row), {kPhysics, kAgent}, {L"The physics", L"Agent mode"}};
+    const Row* const rows  = page.rows;
+    const size_t     count = page.count;
     const float  W = 720.0f, L = 30.0f, R = W - 30.0f;
     IDWriteTextLayout* para[2] = {};
     float              paraH[2] = {};
-    const wchar_t*     paraText[2] = {dropOpen_ ? kBounce : benchOpen_ ? kHardware : kPhysics, dropOpen_ ? kNumbers : benchOpen_ ? kProgram : kAgent};
     for (int i = 0; i < 2; ++i) {
-        const UINT32 n = static_cast<UINT32>(std::wcslen(paraText[i]));
-        if (SUCCEEDED(dwrite_->CreateTextLayout(paraText[i], n, font_[kFontHelp], R - L, 2000.0f, &para[i]))) {
+        const UINT32 n = static_cast<UINT32>(std::wcslen(page.text[i]));
+        if (SUCCEEDED(dwrite_->CreateTextLayout(page.text[i], n, font_[kFontHelp], R - L, 2000.0f, &para[i]))) {
             DWRITE_TEXT_METRICS m{};
             para[i]->GetMetrics(&m);
             paraH[i] = m.height;
@@ -687,11 +736,9 @@ void App::drawHelp() {
         text(rows[i].what, D2D1::RectF(L + 160.0f, y, R, y + 22.0f), kFontBody, hex(theme::kText));
         y += 25.0f;
     }
-    const wchar_t* const kHeadings[2] = {dropOpen_ ? L"The bounce" : benchOpen_ ? L"The hardware" : L"The physics",
-                                         dropOpen_ ? L"Where the numbers come from" : benchOpen_ ? L"The program" : L"Agent mode"};
     for (int i = 0; i < 2; ++i) {
         y += 14.0f;
-        text(kHeadings[i], D2D1::RectF(L, y, R, y + 24.0f), kFontHeading, hex(theme::kText));
+        text(page.heading[i], D2D1::RectF(L, y, R, y + 24.0f), kFontHeading, hex(theme::kText));
         y += 30.0f;
         if (para[i]) {
             brush_->SetColor(hex(theme::kMuted));

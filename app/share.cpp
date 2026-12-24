@@ -1,5 +1,5 @@
 // app/share.cpp - saving and sharing set-ups, settings, CSV export and pictures.
-#include "app.hpp"
+#include "lab.hpp"
 
 namespace dpapp {
 
@@ -9,10 +9,7 @@ namespace dpapp {
 // as it did here. The same lines joined by "; " make one line, to paste in a message. A bench has its
 // parts, wires and program as further lines (see hw::toText); it starts afresh, with everything cold.
 
-namespace {
-constexpr wchar_t kSetupHeader[] = L"Double Pendulum set-up";
-
-std::wstring setupsFolder() {  // Documents\Double Pendulum
+std::wstring setupsFolder() {
     wchar_t dir[MAX_PATH] = {};
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, dir))) return L"";
     std::wstring d = std::wstring(dir) + L"\\Double Pendulum";
@@ -20,26 +17,24 @@ std::wstring setupsFolder() {  // Documents\Double Pendulum
     return d;
 }
 
+std::wstring gSettingsHome;
+
+std::wstring settingsFolder(bool create) {
+    if (!gSettingsHome.empty()) return gSettingsHome;
+    wchar_t dir[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, dir))) return L"";
+    const std::wstring d = std::wstring(dir) + L"\\Double Pendulum";
+    if (create) CreateDirectoryW(d.c_str(), nullptr);
+    return d;
+}
+
+namespace {
+constexpr wchar_t kSetupHeader[] = L"Double Pendulum set-up";
+
 std::wstring stemOf(const std::wstring& path) {
     std::wstring f   = fileNameOf(path);
     const size_t dot = f.find_last_of(L'.');
     return dot == std::wstring::npos ? f : f.substr(0, dot);
-}
-
-std::string toUtf8(const std::wstring& w) {
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
-    return s;
-}
-
-std::wstring fromUtf8(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
-    return w;
 }
 
 // The shortest decimal that reads back as exactly v (9.81, not 9.8100000000000005).
@@ -110,11 +105,8 @@ std::wstring App::setupText(bool oneLine, const std::wstring& name, const dp::St
 // ---- Settings ---------------------------------------------------------------------------------------------
 namespace {
 std::wstring settingsPath(bool create) {
-    wchar_t dir[MAX_PATH] = {};
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, dir))) return L"";
-    const std::wstring d = std::wstring(dir) + L"\\Double Pendulum";
-    if (create) CreateDirectoryW(d.c_str(), nullptr);
-    return d + L"\\settings.ini";
+    const std::wstring d = settingsFolder(create);
+    return d.empty() ? d : d + L"\\settings.ini";
 }
 }  // namespace
 
@@ -140,7 +132,7 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
     int        preset = 0;
     double     timeScale = 0.0;
     int        themeSet  = -1;
-    bool       bench     = false;
+    bool       bench     = false, lab = false;
     std::wstring setup;
     size_t at = 0;
     while (at < all.size()) {
@@ -181,6 +173,11 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
         else if (key == L"set-up") setup = value;
         else if (key == L"bench") benchSetup_ = value;
         else if (key == L"bench open") bench = on;
+        else if (key == L"lab open") lab = on;
+        else if (key.compare(0, 4, L"lab ") == 0) {
+            if (lab_) lab_->setting(key, value);
+            else labSettings_.push_back({key, value});
+        }
     }
     settingsSetup_ = setup;
     if (themeSet < 0) {  // as yet unset: as Windows has its apps
@@ -198,6 +195,7 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
         }
         if (timeScale > 0.0) setParamValue(kTimeScale, std::clamp(timeScale, kSliders[kTimeScale].lo, kSliders[kTimeScale].hi));
         if (bench) openBench(true);
+        if (lab) openLab(true);
     }
     const bool minimized = showCmd == SW_SHOWMINIMIZED || showCmd == SW_MINIMIZE || showCmd == SW_SHOWMINNOACTIVE;
     if (placed && moved) {
@@ -211,6 +209,7 @@ void App::applySettings(const std::wstring& all, int showCmd, bool setupGiven) {
 // Writes the settings: when the window closes, or Windows ends the session.
 void App::saveSettings() {
     if (!hwnd_) return;
+    if (lab_) lab_->keepCircuit();
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
     if (fullscreen_) wp = windowed_;  // (where it goes back to)
@@ -249,6 +248,10 @@ std::wstring App::settingsText(const WINDOWPLACEMENT* wp) const {
     const std::wstring bench = benchOpen_ ? setupText(true, setupName(), &initial_) : benchSetup_;
     if (!bench.empty()) item(L"bench", bench);
     flag(L"bench open", benchOpen_);
+    if (lab_) t += lab_->settings();
+    else
+        for (const auto& s : labSettings_) item(s.first.c_str(), s.second);  // (it was not opened: as it was left)
+    flag(L"lab open", labOpen_);
     return t;
 }
 
