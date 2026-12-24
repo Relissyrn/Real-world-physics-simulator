@@ -1,0 +1,109 @@
+// =============================================================================
+//  circuit/boards.hpp  -  the mini-computers: Raspberry Pi, Pico, Arduino, ESP32
+// =============================================================================
+//  A computer is a part like any other: it has pins, and at each of them flows a
+//  current. An output is a transistor with its resistance and its limits, an input
+//  has a threshold with a hysteresis, a pull-up, a capacitance and two protection
+//  diodes. The supply is simulated too: the USB cable, the regulators, the rails
+//  with their capacitors. A motor that pulls the 5 V rail down restarts the
+//  computer, as it does in reality, and 5 V at a pin of a Raspberry Pi destroys it.
+//
+//  What it does with its pins its program says (see script.hpp), which runs step
+//  by step with the circuit.
+// =============================================================================
+#pragma once
+
+#include "devices.hpp"
+#include "engine.hpp"
+#include "script.hpp"
+
+namespace ckt {
+
+enum class Foot { Gpio, Ground, Five, Three, Input, Reset, Enable, Reference, Rail };  // what a pin of the header is
+
+struct HeaderPin {
+    std::string name, also;     // GPIO2, SDA
+    Foot        foot = Foot::Gpio;
+    int         gpio = -1;
+    int         number = 0;     // as it is counted on the board; 0: it is not
+    int         x = 0, y = 0;
+};
+
+struct Regulated {              // a regulator on the board
+    double volts = 0.0, amps = 0.0, ohms = 0.05;
+    double from = 0.0, full = 1.0;  // V between its input and its output (switching: ground) at which it begins and is quite there
+    bool   switching = false;
+};
+
+struct Board {
+    Is                     is = Is::Pi5;
+    const char*            key = "";
+    const char*            name = "";
+    const char*            brief = "";
+    const char*            letter = "";
+    const char*            about = "";
+    Language               language = Language::Python;
+    bool                   both = false;        // MicroPython or Arduino's C++
+    std::string            starter, other;      // the program of a new one, in the first and in the other language
+    std::vector<HeaderPin> pins;
+    std::vector<int>       inside;              // GPIOs that lead only to something on the board
+    std::vector<int>       pwm, adc, dac;       // empty pwm: all of them can
+    std::vector<int>       inputs;              // these can only be inputs
+    int                    led = -1;            // the GPIO of the LED on the board
+    double                 logic = 3.3;         // V: a high output
+    double                 rises = 1.6, falls = 1.2;  // V: where an input changes
+    double                 ohms = 40.0;         // of an output
+    double                 pull = 50e3;         // Ω of the pull-ups and pull-downs
+    double                 fixed = 0.0;         // Ω of the pull-ups that are soldered to GPIO 2 and 3; 0: none
+    int                    pullsUp = -1, pullsDown = -1;  // when nothing has set them: GPIOs up to pullsUp are pulled up, those up to pullsDown down
+    double                 pinAmps = 0.016;     // A: what a pin may carry
+    double                 pinMost = 0.030;     // A: above it does not live long
+    double                 allAmps = 0.050;     // A: all pins together
+    double                 usbVolts = 5.0, usbAmps = 0.5, usbOhms = 0.2;
+    double                 draws = 0.05;        // A: for itself
+    double                 most5 = 6.5;         // V on the 5 V rail that it survives
+    double                 brown = 2.7;         // V of the logic's rail below which it goes out
+    Regulated              first, second;       // VIN to 5 V, 5 V to 3.3 V
+    double                 hertz = 490.0;       // of analogWrite
+    Pace                   pace;                // with the first language; Arduino's C++ on a Pico: see boards.cpp
+    float                  half = 7.0f;         // steps from its middle to its edge
+    int                    pinOf(int gpio) const;     // the terminal, or -1
+    int                    pinNamed(const std::string& s) const;
+};
+
+const std::vector<Board>& boards();
+Kind                      boardKind(const Board& b);
+const Board&              boardOf(Is is);
+
+// What a pin is doing, for the picture.
+struct PinLook {
+    enum Mode { Free, Input, Output, Pwm, Analog } mode = Free;
+    PinHost::Pull pull = PinHost::None;
+    bool          high = false;
+    double        duty = 0.0, hertz = 0.0;
+    bool          dead = false;
+};
+
+class Computer : public Device, public Engine::Agent {
+public:
+    // Which of its pins something is connected to: the others are left out of the equations. Before Engine::build().
+    virtual void               wired(const std::vector<char>& pins) = 0;
+    virtual const Program&     program() const = 0;
+    virtual void               type(const std::string& line) = 0;  // into its console
+    virtual void               interrupt() = 0;                    // Ctrl+C
+    virtual void               again() = 0;                        // starts the program anew
+    virtual const ScriptError& mistake() const = 0;                // in the program, or what ended it
+    virtual bool               translated() const = 0;             // false: the program has a mistake and cannot run
+    virtual bool               on() const = 0;
+    virtual int                restarts() const = 0;               // because its supply broke down
+    virtual double             lowest() const = 0;                 // V: the smallest voltage of its 5 V rail so far, once it was on
+    virtual PinLook            look(int pin) const = 0;
+    virtual double             light() const = 0;                  // of the LED on the board, 0 to 1
+};
+inline Computer* computerOf(Device* d) { return dynamic_cast<Computer*>(d); }
+inline const Computer* computerOf(const Device* d) { return dynamic_cast<const Computer*>(d); }
+
+// The language that a part's program is written in.
+Language languageOf(const Part& p);
+
+}  // namespace ckt

@@ -1,7 +1,9 @@
 // app/startup.cpp - start-up: the window, Direct2D, Direct3D and the fonts.
-#include "app.hpp"
+#include "lab.hpp"
 
 namespace dpapp {
+
+App::App() = default;
 
 App::~App() {
     discardDeviceResources();
@@ -53,14 +55,16 @@ bool App::init(HINSTANCE instance, int showCmd, const std::wstring& policyFile) 
     loadPreset(0);
     policyPath_ = exeDirectory() + L"policy.ckpt";
     const bool setupFile = policyFile.size() > 8 && _wcsicmp(policyFile.c_str() + policyFile.size() - 8, L".dpsetup") == 0;
+    const bool circuit   = isCircuit(policyFile);
     if (setupFile) {  // a set-up named on the command line (or opened from Explorer): start from it
         openSetupFile(policyFile);
-    } else if (!policyFile.empty()) {  // a policy named on the command line: start in agent mode, hanging at rest
+    } else if (!policyFile.empty() && !circuit) {  // a policy named on the command line: start in agent mode, hanging at rest
         openPolicy(policyFile);
         restart(dp::State{});
         setAgent(true);
     }
-    loadSettings(showCmd, !policyFile.empty());  // (shows the window, where it was)
+    loadSettings(showCmd, !policyFile.empty() && !circuit);  // (shows the window, where it was)
+    if (circuit) openCircuit(policyFile);                    // in front of the pendulum, which is as it was last
     undoQuiet_ = false;  // (what it started with is not to be undone)
     UpdateWindow(hwnd_);
     return true;
@@ -108,10 +112,12 @@ bool App::createDeviceIndependentResources() {
         {kFontSmallCenter, 11.5f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_CENTER},
         {kFontBadge,       11.0f, DWRITE_FONT_WEIGHT_BOLD,      DWRITE_TEXT_ALIGNMENT_CENTER},
         {kFontHelp,        13.5f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING},
+        {kFontCode,        13.0f, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING},
+        {kFontPin,         9.5f,  DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_TEXT_ALIGNMENT_LEADING},
     };
     for (const FontSpec& s : specs) {
         IDWriteTextFormat*& f = font_[s.id];
-        if (FAILED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, s.weight, DWRITE_FONT_STYLE_NORMAL,
+        if (FAILED(dwrite_->CreateTextFormat(s.id == kFontCode ? L"Consolas" : L"Segoe UI", nullptr, s.weight, DWRITE_FONT_STYLE_NORMAL,
                                              DWRITE_FONT_STRETCH_NORMAL, s.size, L"en-us", &f)))
             return false;
         f->SetTextAlignment(s.align);
@@ -226,6 +232,7 @@ HRESULT App::createTarget() {
 }
 
 void App::discardDeviceResources() {
+    if (lab_) lab_->discard();
     renderer_.release();
     safeRelease(staging_);
     safeRelease(gifStaging_);

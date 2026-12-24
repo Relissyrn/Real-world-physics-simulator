@@ -1,5 +1,5 @@
 // app/input.cpp - mouse and keyboard input, typing values.
-#include "app.hpp"
+#include "lab.hpp"
 
 namespace dpapp {
 
@@ -111,6 +111,7 @@ void App::onMouseDown(float x, float y, bool doubleClick) {
         showHelp_ = false;
         return;
     }
+    if (labOpen_) return lab_->mouseDown(x, y, 1, doubleClick);
     if (mapOpen_ && inCanvas(x, y)) {  // a point of the map starts the pendulum there; elsewhere, the map closes
         double th1, th2;
         if (mapAngles(x, y, th1, th2)) mapStart(th1, th2);
@@ -208,6 +209,10 @@ void App::onMouseMove(float x, float y) {
         tme.hwndTrack  = hwnd_;
         trackingMouse_ = TrackMouseEvent(&tme) != FALSE;
     }
+    if (labOpen_) {
+        if (!showHelp_) lab_->mouseMove(x, y);
+        return;
+    }
     if (grab_.spot.what != Spot::kNothing) {  // something of the hardware bench's
         benchMove(x, y);
         SetCursor(LoadCursorW(nullptr, cursorShape()));  // the window has the capture: no WM_SETCURSOR
@@ -238,6 +243,7 @@ void App::onMouseMove(float x, float y) {
 void App::onMouseUp(float x, float y) {
     mouseX_ = x;
     mouseY_ = y;
+    if (labOpen_) return lab_->mouseUp(x, y, 1);
     activeSlider_ = -1;
     if (pressedButton_ >= 0) {
         const int button = pressedButton_;
@@ -255,6 +261,11 @@ void App::onMouseUp(float x, float y) {
 void App::onNavButton(int button, bool down, float x, float y) {
     mouseX_ = x;
     mouseY_ = y;
+    if (labOpen_) {
+        if (!down) lab_->mouseUp(x, y, button);
+        else if (!showHelp_) lab_->mouseDown(x, y, button, false);
+        return;
+    }
     if (benchOpen_ && !showHelp_) {  // over the bench's board either button moves the board
         if (!down && grab_.spot.what == Spot::kBoard && grab_.spot.id == button) {
             benchUp(x, y);
@@ -315,6 +326,7 @@ void App::endNav(bool apply) {
 }
 
 void App::onCaptureLost() {
+    if (labOpen_) lab_->mouseLost();
     activeSlider_  = -1;
     pressedButton_ = -1;
     if (grab_.spot.what != Spot::kNothing) benchCancel();
@@ -324,6 +336,10 @@ void App::onCaptureLost() {
 }
 
 void App::onWheel(float x, float y, double notches, WPARAM keys) {
+    if (labOpen_) {
+        if (!showHelp_) lab_->mouseWheel(x, y, notches, keys);
+        return;
+    }
     if (showHelp_ || (mapOpen_ && inCanvas(x, y))) return;
     if (inCanvas(x, y)) {  // zoom, as in Blender (Ctrl: pan sideways, Shift: pan up and down)
         const float step = static_cast<float>(notches) * 40.0f;
@@ -511,7 +527,47 @@ void App::typingKey(WPARAM key) {
     }
 }
 
+// The keys that do the same wherever one is: help, theme, text size, full screen, pictures.
+bool App::windowKey(WPARAM key, LPARAM lp) {
+    const bool again = (lp & (1 << 30)) != 0;
+    if (GetKeyState(VK_CONTROL) < 0) {
+        if (again) return false;
+        switch (key) {
+        case VK_OEM_PLUS:
+        case VK_ADD: setTextSize(textSize_ + 0.1f); return true;
+        case VK_OEM_MINUS:
+        case VK_SUBTRACT: setTextSize(textSize_ - 0.1f); return true;
+        case '0':
+        case VK_NUMPAD0: setTextSize(1.0f); return true;
+        default: return false;
+        }
+    }
+    switch (key) {
+    case 'L': activate(kBtnTheme); return true;
+    case 'H':
+    case VK_F1: showHelp_ = !showHelp_; return true;
+    case VK_TAB:  // not while a key repeats, nor while the mouse holds something the layout would move
+    case VK_F11:
+        if (again || GetCapture() == hwnd_ || activeSlider_ >= 0 || pressedButton_ >= 0 || dragBall_ || nav_ != Nav::None || grab_.spot.what != Spot::kNothing)
+            return true;
+        if (key == VK_TAB) setFocus(!focus_);
+        else setFullscreen(!fullscreen_);
+        return true;
+    case VK_F12:
+        if (again) return true;
+        if (GetKeyState(VK_SHIFT) < 0) activate(kBtnGif);
+        else pictureWanted_ = true;
+        return true;
+    default: return false;
+    }
+}
+
 void App::onKey(WPARAM key, LPARAM lp) {
+    if (labOpen_) {
+        if (showHelp_ && key == VK_ESCAPE) showHelp_ = false;
+        else if (showHelp_ || !lab_->key(key, lp)) windowKey(key, lp);
+        return;
+    }
     if (typing_ >= 0) return typingKey(key);
     if (scrubbing_) return;  // the mouse holds the run in the past
     const int pad = numpadKey(key, lp);
@@ -526,12 +582,6 @@ void App::onKey(WPARAM key, LPARAM lp) {
         case 'S': saveSetupDialog(); return;
         case 'E': exportCsvDialog(); return;
         case 'Z': undoRedo(GetKeyState(VK_SHIFT) < 0); return;
-        case VK_OEM_PLUS:
-        case VK_ADD: setTextSize(textSize_ + 0.1f); return;
-        case VK_OEM_MINUS:
-        case VK_SUBTRACT: setTextSize(textSize_ - 0.1f); return;
-        case '0':
-        case VK_NUMPAD0: setTextSize(1.0f); return;
         case 'Y': undoRedo(true); return;
         case 'O': openSetupDialog(); return;
         case 'C': copySetup(); return;
@@ -539,6 +589,7 @@ void App::onKey(WPARAM key, LPARAM lp) {
         default: break;
         }
     }
+    if (windowKey(key, lp)) return;
     if (key >= '1' && key < static_cast<WPARAM>('1' + kPresetCount)) {
         loadPreset(static_cast<int>(key - '1'));
         return;
@@ -546,7 +597,6 @@ void App::onKey(WPARAM key, LPARAM lp) {
     switch (key) {
     case VK_SPACE: activate(kBtnPause); break;
     case 'R':      activate(kBtnReset); break;
-    case 'L':      activate(kBtnTheme); break;
     case 'S':
     case VK_RIGHT:  // a frame on (Shift: a second)
         if (GetKeyState(VK_SHIFT) < 0) singleStep(1.0);
@@ -578,32 +628,21 @@ void App::onKey(WPARAM key, LPARAM lp) {
     case 'W':
         if (!(lp & (1 << 30))) activate(kBtnBench);
         break;
+    case 'E':
+        if (!(lp & (1 << 30))) activate(kBtnLab);
+        break;
     case 'A':      activate(kBtnAgent); break;
     case 'I':      activate(kBtnIntegrator); break;
     case 'C':
         clearHistory();
         record(true);
         break;
-    case 'H':
-    case VK_F1:        showHelp_ = !showHelp_; break;
     case VK_ESCAPE:  // the help first, then the map, then full screen
         if (showHelp_) showHelp_ = false;
         else if (mapOpen_) mapOpen_ = false;
         else setFullscreen(false);
         break;
-    case VK_TAB:  // not while a key repeats, nor while the mouse holds something the layout would move
-    case VK_F11:
-        if ((lp & (1 << 30)) || activeSlider_ >= 0 || pressedButton_ >= 0 || dragBall_ || nav_ != Nav::None || grab_.spot.what != Spot::kNothing)
-            break;
-        if (key == VK_TAB) setFocus(!focus_);
-        else setFullscreen(!fullscreen_);
-        break;
     case VK_HOME:      frameAll(); break;  // the Home key itself (the numpad's 7 is the top view)
-    case VK_F12:
-        if (lp & (1 << 30)) break;  // (not while it repeats)
-        if (GetKeyState(VK_SHIFT) < 0) activate(kBtnGif);
-        else pictureWanted_ = true;
-        break;
     case VK_OEM_PLUS:  setParamValue(kTimeScale, timeScale_ * 1.25); break;
     case VK_OEM_MINUS: setParamValue(kTimeScale, timeScale_ / 1.25); break;
     default: break;
@@ -702,6 +741,7 @@ void App::activate(int button) {
     case kBtnAgent: setAgent(!agentOn_); break;
     case kBtnDrop:  openDrop(!dropOpen_); break;
     case kBtnBench: openBench(!benchOpen_); break;
+    case kBtnLab:   openLab(true); break;
     case kBtnSaveSetup: saveSetupDialog(); break;
     case kBtnExportCsv: exportCsvDialog(); break;
     case kBtnOpenSetup: openSetupDialog(); break;
@@ -805,6 +845,7 @@ void App::endDrag() {
 }
 
 LPCWSTR App::cursorShape() const {
+    if (labOpen_) return showHelp_ ? IDC_ARROW : lab_->cursor();
     if (benchOpen_) {
         const Spot::What what = grab_.spot.what != Spot::kNothing ? grab_.spot.what : hoverSpot_.what;
         if (what == Spot::kSplit) return IDC_SIZENS;

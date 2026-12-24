@@ -13,18 +13,21 @@
 //                         and that the pendulum waits exactly as it was
 //    hardware bench       every rig, dragging parts, cards, wires and the target, swapping, undo,
 //                         replays, files and settings, typed values, and that the pendulum waits
+//    circuit lab          every ready circuit, a circuit built with the mouse, typed values, moving groups and
+//                         wires, undo, programs, files; kept pictures are what drawing would give, and no
+//                         words are cut or lie over each other
 //    map of chaos         the GPU's single-precision map against a CPU reference
 //                         (Direct3D 11, the WARP software device if there is no GPU)
 //
 //  Build:  build.bat, or
-//          g++ -std=c++17 -O2 app_tests.cpp app/*.cpp -o app_tests.exe -ld2d1 -ldwrite
+//          g++ -std=c++17 -O2 app_tests.cpp app/*.cpp circuit/*.cpp -o app_tests.exe -ld2d1 -ldwrite
 //              -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
 //          (32-bit g++: add -msse2 -mfpmath=sse)
-//     or:  cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp app\*.cpp
+//     or:  cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp app\*.cpp circuit\*.cpp
 //  Exit code 0 when every check passes. Names of parts (set-ups, csv, rewind, undo, poincare, settings, themes, drop,
-//  bench, map) on the command line run only those.
+//  bench, lab, map) on the command line run only those.
 // ===========================================================================
-#include "app/app.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
+#include "app/lab.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
 
 #include <cstdio>
 #include <random>
@@ -993,6 +996,526 @@ struct AppChecks {
         check(a.benchOpen_ && a.sim_.time() == at2 && sameState(a.sim_.state(), left) && onBench(a) == bench, "W: the bench again, as it was left");
     }
 
+    // ---- The circuit lab. Its widgets are made as they are drawn, so it gets something to draw on; a window it does not need
+    using Point = D2D1_POINT_2F;
+
+    static bool surface(App& a, int w, int h) {  // of that size, in pixels and DIPs
+        if (a.dc_) a.dc_->SetTarget(nullptr);
+        safeRelease(a.target_);
+        D2D1_BITMAP_PROPERTIES1 bp{};
+        bp.pixelFormat   = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        bp.dpiX = bp.dpiY = a.dpi_ = 96.0f;
+        bp.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
+        a.clientW_ = static_cast<float>(w), a.clientH_ = static_cast<float>(h);
+        if (!a.dc_ || FAILED(a.dc_->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(w), static_cast<UINT32>(h)), nullptr, 0, &bp, &a.target_))) return false;
+        a.dc_->SetTarget(a.target_);
+        a.dc_->SetDpi(96.0f, 96.0f);
+        return true;
+    }
+    static bool drawable(App& a, int w, int h) {
+        if (!a.createDeviceIndependentResources()) return false;
+        const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+        for (const D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
+            if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION, &a.d3d_, nullptr, &a.d3dContext_))) break;
+        IDXGIDevice* dxgi = nullptr;
+        bool         ok   = a.d3d_ && SUCCEEDED(a.d3d_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi))) && SUCCEEDED(a.d2d_->CreateDevice(dxgi, &a.d2dDevice_)) &&
+                  SUCCEEDED(a.d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &a.dc_));
+        safeRelease(dxgi);
+        if (ok) a.dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        return ok && SUCCEEDED(a.dc_->CreateSolidColorBrush(hex(0xFFFFFF), &a.brush_)) && surface(a, w, h);
+    }
+    // One frame of the lab; 'kept': with the pictures that it keeps, as in the program.
+    static bool frame(App& a, double dt = 0.0, bool kept = true) {
+        a.lab_->frame(dt);
+        a.computeLayout();
+        if (kept) {
+            a.prepareRetained();
+        } else {
+            safeRelease(a.retained_);
+            for (RetainedLayer* l : {&a.panelLayer_, &a.overlayLayer_, &a.energyLayer_, &a.phaseLayer_, &a.scopeLayer_}) l->valid = false;
+        }
+        a.dc_->BeginDraw();
+        a.dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+        a.lab_->draw();
+        const bool ok = SUCCEEDED(a.dc_->EndDraw());
+        ++a.frameCounter_;
+        a.trimTextCache(false);
+        return ok;
+    }
+    static std::vector<uint8_t> pixels(App& a) {
+        const D2D1_SIZE_U       size = a.target_->GetPixelSize();
+        std::vector<uint8_t>    out;
+        D2D1_BITMAP_PROPERTIES1 bp{};
+        bp.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        bp.dpiX = bp.dpiY = 96.0f;
+        bp.bitmapOptions  = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        ID2D1Bitmap1*     copy = nullptr;
+        D2D1_MAPPED_RECT  m{};
+        if (SUCCEEDED(a.dc_->CreateBitmap(size, nullptr, 0, &bp, &copy)) && SUCCEEDED(copy->CopyFromBitmap(nullptr, a.target_, nullptr)) && SUCCEEDED(copy->Map(D2D1_MAP_OPTIONS_READ, &m))) {
+            out.resize(static_cast<size_t>(size.width) * size.height * 4);
+            for (UINT32 y = 0; y < size.height; ++y) std::memcpy(out.data() + static_cast<size_t>(y) * size.width * 4, m.bits + static_cast<size_t>(y) * m.pitch, static_cast<size_t>(size.width) * 4);
+            copy->Unmap();
+        }
+        safeRelease(copy);
+        return out;
+    }
+
+    // The mouse and the keys, as the window passes them on.
+    static void aimAt(App& a, Point p) {
+        a.mouseX_ = p.x, a.mouseY_ = p.y, a.mouseInside_ = true;
+        a.lab_->mouseMove(p.x, p.y);
+        frame(a);
+    }
+    static void press(App& a, Point p, bool twice = false) {
+        aimAt(a, p);
+        a.lab_->mouseDown(p.x, p.y, 1, twice);
+        frame(a);
+    }
+    static void letGo(App& a) {
+        a.lab_->mouseUp(a.mouseX_, a.mouseY_, 1);
+        frame(a);
+    }
+    static void clickOn(App& a, Point p) { press(a, p), letGo(a); }
+    static void pull(App& a, Point from, Point to, int steps = 6) {
+        press(a, from);
+        for (int i = 1; i <= steps; ++i) aimAt(a, {from.x + (to.x - from.x) * static_cast<float>(i) / static_cast<float>(steps), from.y + (to.y - from.y) * static_cast<float>(i) / static_cast<float>(steps)});
+        letGo(a);
+    }
+    static void type(App& a, const wchar_t* text) {
+        for (; *text; ++text) a.lab_->typed(*text);
+        frame(a);
+    }
+    static void strike(App& a, WPARAM key) { a.lab_->key(key, 0), frame(a); }
+    static bool widget(const App& a, int what, int first, int second, Point& at) {  // the middle of one that is on the picture
+        for (const Lab::Hot& h : a.lab_->hots_)
+            if (h.id == Lab::Id{what, first, second} && h.at.right > h.at.left && h.at.bottom > h.at.top) return at = {0.5f * (h.at.left + h.at.right), 0.5f * (h.at.top + h.at.bottom)}, true;
+        return false;
+    }
+    static bool clickWidget(App& a, int what, int first, int second) {
+        Point p{};
+        if (!widget(a, what, first, second, p)) return false;
+        clickOn(a, p);
+        return true;
+    }
+    static const ckt::Part* part(const App& a, const char* name) {
+        for (const ckt::Part& p : a.lab_->sheet_.parts)
+            if (p.name == name) return &p;
+        return nullptr;
+    }
+    static Point pinOf(const App& a, const char* name, const char* pin) {
+        const ckt::Part* p = part(a, name);
+        const int        k = p ? p->kind().pin(pin) : -1;
+        return k < 0 ? Point{-1.0f, -1.0f} : a.lab_->toWindow(static_cast<float>(p->pin(k).x), static_cast<float>(p->pin(k).y));
+    }
+    // What is connected to what: the nets of the pins, numbered as they come; of the parts from 'first' on.
+    static std::vector<int> joined(const ckt::Sheet& s, size_t first = 0, size_t count = 1000000) {
+        const ckt::Nets    n = s.nets();
+        std::map<int, int> number{{0, 0}};
+        std::vector<int>   out;
+        for (size_t i = first; i < std::min(s.parts.size(), first + std::min(count, s.parts.size())); ++i)
+            for (int net : n.pins[i]) out.push_back(number.emplace(net, static_cast<int>(number.size())).first->second);
+        return out;
+    }
+    static void openExample(App& a, const char* key) {
+        a.lab_->load(ckt::exampleNamed(key)->make(), L"another circuit");
+        frame(a);
+    }
+    static std::string text(const App& a) { return a.lab_->sheet_.save(); }
+
+    // Words that are cut, that leave 'r', or that lie over others there: of the calls that a layer has recorded.
+    static std::string untidy(App& a, const RetainedLayer& layer, const D2D1_RECT_F& r) {
+        struct Words {
+            float         x0, x1, y;
+            const DrawCall* call;
+        };
+        std::vector<Words> all;
+        std::string        bad;
+        for (size_t i = 0; i < layer.count; ++i) {
+            const DrawCall& d = layer.calls[i];
+            if (d.kind != DrawCall::kText || d.font == kFontHelp || d.font == kFontCode || d.text.empty()) continue;
+            const FontId f  = static_cast<FontId>(d.font);
+            const float  w  = a.textWidth(d.text, f), k = d.transform._11;
+            const float  x  = a.fontAlign_[f] == DWRITE_TEXT_ALIGNMENT_TRAILING ? d.v[2] - w : a.fontAlign_[f] == DWRITE_TEXT_ALIGNMENT_CENTER ? 0.5f * (d.v[0] + d.v[2] - w) : d.v[0];
+            const Words  me = {x * k + d.transform._31, (x + w) * k + d.transform._31, 0.5f * (d.v[1] + d.v[3]) * k + d.transform._32, &d};
+            if (me.y < r.top || me.y > r.bottom) continue;  // scrolled away
+            if (d.text.size() > 1 && d.text.find(U_ELLIPSIS[0]) != std::wstring::npos && d.text.back() == U_ELLIPSIS[0]) bad += " '" + toUtf8(d.text) + "' is cut;";
+            if (me.x0 < r.left - 0.6f || me.x1 > r.right + 0.6f) bad += " '" + toUtf8(d.text) + "' runs out;";
+            for (const Words& o : all)
+                if (std::fabs(o.y - me.y) < 8.0f && std::min(o.x1, me.x1) - std::max(o.x0, me.x0) > 2.0f && o.call->text != d.text) bad += " '" + toUtf8(o.call->text) + "' and '" + toUtf8(d.text) + "' are at one place;";
+            all.push_back(me);
+        }
+        return bad;
+    }
+
+    static void circuitLab() {
+        std::printf("Circuit lab\n");
+        wchar_t temp[MAX_PATH] = L"";
+        GetTempPathW(MAX_PATH, temp);
+        const std::wstring home = std::wstring(temp) + L"pendulum_lab_check_" + std::to_wstring(GetCurrentProcessId());
+        CreateDirectoryW(home.c_str(), nullptr);
+        const std::wstring homeWas = gSettingsHome;
+        gSettingsHome              = home;
+        {
+            App a;
+            check(drawable(a, 1440, 900), "there is something to draw on");
+            if (a.dc_) labOn(a, home);
+        }
+        for (const wchar_t* name : {L"\\last.circuit", L"\\one.circuit", L"\\bad.circuit"}) DeleteFileW((home + name).c_str());
+        RemoveDirectoryW(home.c_str());
+        gSettingsHome = homeWas;
+    }
+
+    static void labOn(App& a, const std::wstring& home) {
+        a.loadPreset(1);
+        run(a, 300);
+        const dp::State pendulum = a.sim_.state();
+        a.openLab(true);
+        Lab& l = *a.lab_;
+        check(a.labOpen_ && frame(a) && part(a, "PI1") && !l.hots_.empty(), "E opens it, with the Raspberry Pi's circuit at first");
+
+        // Every ready circuit: it runs, is drawn, and nothing is wrong with it. Each of its parts can be picked.
+        std::string bad;
+        int         parts = 0;
+        for (const ckt::Example& e : ckt::examples()) {
+            openExample(a, e.key);
+            bool fine = true;
+            for (int i = 0; i < 20; ++i) fine = frame(a, 1.0 / 60.0) && fine;
+            l.reviewAt_ = 0.0, frame(a);
+            if (!fine || !l.live_.error().empty() || !(l.live_.time() > 0.0)) bad += std::string(" ") + e.key + " " + l.live_.error();
+            for (const ckt::Finding& f : l.findings_)
+                if (f.level != ckt::Finding::Note) bad += std::string(" ") + e.key + ": " + f.text;
+            for (size_t i = 0; i < l.sheet_.parts.size(); ++i) {
+                l.picked_ = {l.sheet_.parts[i].id};
+                if (!frame(a)) bad += std::string(" ") + e.key + ": " + l.sheet_.parts[i].name;
+                ++parts;
+            }
+        }
+        check(bad.empty(), fmt("%d ready circuits run and are drawn, each of their %d parts picked", static_cast<int>(ckt::examples().size()), parts).c_str(), bad.c_str());
+
+        // The pictures that are kept show what drawing them would: also when time has just been stopped.
+        bad.clear();
+        int most = 0;
+        for (const char* key : {"pi", "mains", "servo", "amplifier", "motor", "garden"})
+            for (bool light : {false, true}) {
+                theme::apply(light);
+                openExample(a, key);
+                a.mouseInside_ = false;
+                for (int i = 0; i < 25; ++i) frame(a, 1.0 / 60.0);
+                l.pause(true);
+                l.reviewAt_ = 0.0, l.tickAt_ = 0.0, frame(a);
+                l.tickAt_ = 1e300, l.touchedAt_ = l.now_;
+                for (int i = 0; i < 3; ++i) frame(a);
+                const std::vector<uint8_t> shown = pixels(a);
+                frame(a, 0.0, false);
+                const std::vector<uint8_t> drawn = pixels(a);
+                l.tickAt_ = 0.0;
+                size_t others = 0;
+                int    far_   = 0;
+                for (size_t i = 0; i < std::min(shown.size(), drawn.size()); ++i) {
+                    const int d = std::abs(static_cast<int>(shown[i]) - static_cast<int>(drawn[i]));
+                    far_ = std::max(far_, d), others += d > 3;
+                }
+                most = std::max(most, far_);
+                // (An edge covers a sixteenth of a pixel more or less, now and then: Direct2D's rounding.)
+                if (shown.empty() || shown.size() != drawn.size() || others > 24 || far_ > 16) bad += fmt(" %s: %zu bytes differ by up to %d;", key, others, far_);
+            }
+        theme::apply(false);
+        check(bad.empty(), fmt("the pictures that it keeps are what drawing would give (within %d of 255)", most).c_str(), bad.c_str());
+
+        // A circuit from nothing, with the mouse alone.
+        l.newCircuit(), frame(a);
+        l.pause(false);
+        for (int i = 0; i < 40; ++i) frame(a, 1.0 / 20.0);
+        check(l.pace_ == 1.0, "an empty sheet is not called slow: there is nothing to calculate");
+        const auto drop = [&](int group, ckt::Is is, float x, float y) {
+            Point tile{};
+            if (!clickWidget(a, Lab::wGroup, group, 0) || !widget(a, Lab::wTile, static_cast<int>(is), 0, tile)) return false;
+            pull(a, tile, l.toWindow(x, y));
+            return !l.sheet_.parts.empty() && l.sheet_.parts.back().is == is;
+        };
+        const size_t steps = l.undo_.size();
+        bool         ok    = drop(ckt::gSource, ckt::Is::Battery, -8.0f, 0.0f) && drop(ckt::gBasic, ckt::Is::Resistor, 0.0f, -6.0f) && drop(ckt::gDiode, ckt::Is::Led, 8.0f, 0.0f);
+        strike(a, 'R');  // the LED, which is still picked, stands upright
+        ok = ok && drop(ckt::gWiring, ckt::Is::Ground, -8.0f, 6.0f) && l.sheet_.parts.size() == 4;
+        check(ok, "parts are dragged from the shelf onto the sheet, and turned");
+        const std::string battery = l.sheet_.parts[0].name, led = l.sheet_.parts[2].name, ground = l.sheet_.parts[3].name;
+        pull(a, pinOf(a, battery.c_str(), "+"), pinOf(a, "R1", "1"));
+        pull(a, pinOf(a, "R1", "2"), pinOf(a, led.c_str(), "A"));
+        pull(a, pinOf(a, led.c_str(), "K"), pinOf(a, battery.c_str(), "-"));
+        pull(a, pinOf(a, ground.c_str(), l.sheet_.parts[3].kind().pins[0].name), pinOf(a, battery.c_str(), "-"));
+        const std::vector<int> want = {1, 0, 1, 2, 2, 0, 0};
+        ok = joined(l.sheet_) == want;
+        for (int i = 0; i < 30; ++i) frame(a, 1.0 / 60.0);
+        const double amps = l.live_.through(l.livePart(part(a, "R1")->id)), drop_ = l.live_.across(l.livePart(part(a, led.c_str())->id));
+        check(ok && l.sheet_.wires.size() == 4 && std::fabs(amps * 1000.0 + drop_ - 9.0) < 0.05 && drop_ > 1.5 && drop_ < 2.4,
+              fmt("wires are drawn from pin to pin, and at once a current flows: %.2f mA, the LED has %.2f V", 1e3 * amps, drop_).c_str(), joined(l.sheet_) == want ? "" : text(a).c_str());
+        {
+            const std::string whole = text(a);
+            const size_t      now   = l.undo_.size();
+            while (l.undo_.size() > steps) l.undoRedo(false);
+            const bool empty = l.sheet_.parts.empty() && l.sheet_.wires.empty();
+            while (!l.redo_.empty()) l.undoRedo(true);
+            check(empty && now == steps + 9 && text(a) == whole, fmt("undo takes the %zu steps back one by one, and redo brings them all again", now - steps).c_str());
+        }
+
+        // Values: typed, refused, turned with the wheel and Shift.
+        clickOn(a, l.toWindow(static_cast<float>(part(a, "R1")->at.x), static_cast<float>(part(a, "R1")->at.y)));
+        const int id = part(a, "R1")->id;
+        ok = clickWidget(a, Lab::wValue, id, 0) && l.edit_;
+        if (ok) l.edit_->text.all(), type(a, L"4k7"), strike(a, VK_RETURN);
+        ok = ok && !l.edit_ && part(a, "R1")->get("ohms") == 4700.0;
+        ok = ok && clickWidget(a, Lab::wValue, id, 0) && l.edit_;
+        if (ok) l.edit_->text.all(), type(a, L"abc"), strike(a, VK_RETURN);
+        ok = ok && l.edit_ && l.edit_->bad;
+        strike(a, VK_ESCAPE);
+        ok = ok && !l.edit_ && part(a, "R1")->get("ohms") == 4700.0;
+        for (int i = 0; i < 30; ++i) frame(a, 1.0 / 60.0);
+        const double less = l.live_.through(l.livePart(id));
+        check(ok && less < 0.3 * amps && less > 0.15 * amps, fmt("a value is typed (4k7), and what is no value is refused; now %.2f mA flow", 1e3 * less).c_str());
+        const Point at   = l.toWindow(static_cast<float>(part(a, "R1")->at.x), static_cast<float>(part(a, "R1")->at.y));
+        const float size = l.zoom_;
+        a.onMouseMove(at.x, at.y), a.onWheel(at.x, at.y, 1.0, 0), frame(a);
+        ok = l.zoom_ > size && part(a, "R1")->get("ohms") == 4700.0;
+        a.onWheel(at.x, at.y, 1.0, MK_SHIFT), frame(a);
+        ok = ok && part(a, "R1")->get("ohms") == 5100.0;
+        a.onWheel(at.x, at.y, -2.0, MK_SHIFT), frame(a);
+        ok = ok && part(a, "R1")->get("ohms") == 4300.0;
+        for (int i = 0; i < 12; ++i) {  // (a touchpad: a twelfth of a notch in each message)
+            a.onWheel(at.x, at.y, 1.0 / 12.0, MK_SHIFT), frame(a);
+            ok = ok && part(a, "R1")->get("ohms") == (i < 11 ? 4300.0 : 4700.0);
+        }
+        check(ok && l.hintText(l.under_) == L"Shift + wheel: Resistance", "the wheel over a part zooms; with Shift, as the label there says, a notch is one sold value on");
+        Point        scope{};
+        const double window = l.live_.window();
+        l.setTrace(id, 1), frame(a);
+        ok = widget(a, Lab::wScope, 10, 0, scope);
+        a.onMouseMove(scope.x, scope.y);
+        for (int i = 0; i < 12; ++i) a.onWheel(scope.x, scope.y, 1.0 / 12.0, 0), frame(a);
+        ok = ok && std::fabs(l.live_.window() / Lab::round125(window, -1) - 1.0) < 1e-9;
+        a.onWheel(scope.x, scope.y, -1.0, 0), frame(a);
+        check(ok && std::fabs(l.live_.window() / window - 1.0) < 1e-9, "a notch over the scope is one step of its time, also in the small parts that a touchpad sends");
+
+        // Whatever is moved, turned or mirrored: the wires follow, and everything stays connected as it was.
+        bad.clear();
+        int          moves = 0, met = 0;
+        std::mt19937 rng(7);
+        for (const ckt::Example& e : ckt::examples()) {
+            openExample(a, e.key);
+            const std::vector<int> before = joined(l.sheet_);
+            for (int k = 0; k < 6; ++k) {
+                l.picked_.clear();
+                for (const ckt::Part& p : l.sheet_.parts)
+                    if (k == 0 || rng() % 3 == 0) l.picked_.insert(p.id);
+                for (const ckt::Wire& w : l.sheet_.wires)
+                    if (k == 0 || rng() % 3 == 0) l.picked_.insert(w.id);
+                if (k == 0) l.turnPicked(1), l.nudge(3, -2), l.mirrorPicked();
+                else l.nudge(k % 2 ? 60 : -45, 50 + 7 * k);
+                ++moves;
+                if (joined(l.sheet_) == before) continue;
+                ++met;
+                if (a.notice_.find(L" are connected now") == std::wstring::npos) bad += fmt(" %s, move %d;", e.key, k);
+                break;
+            }
+        }
+        check(bad.empty(), fmt("%d groups moved, turned and mirrored: the connections stay, or a message says what is connected now (%d)", moves, met).c_str(), bad.c_str());
+
+        // A stretch of a wire is drawn aside: that wire, and no other; the connections stay.
+        bad.clear();
+        int drawn = 0;
+        for (const char* key : {"divider", "relay", "amplifier", "opamp"}) {
+            openExample(a, key);
+            const std::vector<int> before = joined(l.sheet_);
+            const std::string      was    = text(a);
+            for (size_t w = 0; w < l.sheet_.wires.size(); ++w) {
+                const ckt::Wire wire = l.sheet_.wires[w];
+                for (size_t s = 0; s + 1 < wire.pts.size(); ++s) {
+                    const ckt::Spot p = wire.pts[s], q = wire.pts[s + 1];
+                    const Point     mid = l.toWindow(0.5f * static_cast<float>(p.x + q.x), 0.5f * static_cast<float>(p.y + q.y));
+                    const Lab::Under u = l.under(mid.x, mid.y);
+                    if (std::abs(p.x - q.x) + std::abs(p.y - q.y) < 4 || u.what != Lab::Under::Wire || u.id != wire.id || !Lab::inside(l.area_, mid.x, mid.y) || l.hotAt(mid.x, mid.y)) continue;
+                    const float to = l.zoom_ * Lab::kStep * 1.0f;
+                    pull(a, mid, p.x == q.x ? Point{mid.x + to, mid.y} : Point{mid.x, mid.y + to});
+                    ++drawn;
+                    const int now = l.sheet_.wire(wire.id);
+                    if (joined(l.sheet_) != before) bad += fmt(" %s: wire %zu, stretch %zu changes the connections;", key, w, s);
+                    if (now >= 0 && l.sheet_.wires[static_cast<size_t>(now)].pts == wire.pts) bad += fmt(" %s: wire %zu, stretch %zu does not move;", key, w, s);
+                    while (text(a) != was && !l.undo_.empty()) l.undoRedo(false);
+                    frame(a);
+                }
+            }
+        }
+        check(bad.empty() && drawn > 25, fmt("%d stretches of wires drawn aside: each moves, and the connections stay", drawn).c_str(), bad.c_str());
+
+        // The same once more: beside the first, connected like it, and with nothing between the two.
+        bad.clear();
+        for (const ckt::Example& e : ckt::examples()) {
+            openExample(a, e.key);
+            const std::vector<int> before = joined(l.sheet_);
+            const size_t           n      = l.sheet_.parts.size();
+            for (const ckt::Part& p : l.sheet_.parts) l.picked_.insert(p.id);
+            for (const ckt::Wire& w : l.sheet_.wires) l.picked_.insert(w.id);
+            l.twin(), frame(a);
+            const bool named = std::any_of(l.sheet_.parts.begin(), l.sheet_.parts.end(), [](const ckt::Part& p) { return p.is == ckt::Is::Label; });  // (labels join what has the same name)
+            if (l.sheet_.parts.size() != 2 * n || (!named && (joined(l.sheet_, 0, n) != before || joined(l.sheet_, n) != before))) bad += std::string(" ") + e.key;
+        }
+        check(bad.empty(), "a circuit doubled: the second is connected like the first, which keeps its connections", bad.c_str());
+
+        // A button on the sheet conducts while the mouse holds it.
+        openExample(a, "relay");
+        {
+            const ckt::Part* s1 = part(a, "S1");
+            const int        s  = s1->id;
+            const Point      on = l.toWindow(static_cast<float>(s1->at.x), static_cast<float>(s1->at.y));
+            press(a, on);
+            for (int i = 0; i < 60; ++i) frame(a, 1.0 / 60.0);
+            const double lamp = l.live_.through(l.livePart(part(a, "LA1")->id)), closed = l.live_.through(l.livePart(s));
+            letGo(a);
+            for (int i = 0; i < 60; ++i) frame(a, 1.0 / 60.0);
+            check(closed > 1e-3 && std::fabs(lamp) > 0.2 && std::fabs(l.live_.through(l.livePart(s))) < 1e-6 && std::fabs(l.live_.through(l.livePart(part(a, "LA1")->id))) < 1e-6,
+                  fmt("a button conducts while the mouse holds it: %.1f mA switch the relay, and that %.2f A for the lamp", 1e3 * closed, std::fabs(lamp)).c_str());
+        }
+
+        // A program is written, has a mistake, is mended and runs.
+        openExample(a, "pi");
+        {
+            const int  pi    = part(a, "PI1")->id;
+            const auto write = [&](const wchar_t* code) {
+                clickOn(a, {l.codeAt_.left + 60.0f, l.codeAt_.top + 10.0f});
+                l.code_.all(), strike(a, VK_DELETE);
+                for (const wchar_t* c = code; *c; ++c)
+                    if (*c == L'\n') strike(a, VK_RETURN), l.typed(L'\r');  // (Windows sends both)
+                    else l.typed(*c);
+                frame(a);
+                return clickWidget(a, Lab::wCode, 1, 0);
+            };
+            l.picked_ = {pi}, l.boardTab_ = 0, frame(a), frame(a);
+            ok = write(L"for i in range(3):\nprint(i * 7");
+            for (int i = 0; i < 6; ++i) frame(a, 1.0 / 60.0);
+            const ckt::Computer* c = l.live_.computer(l.livePart(pi));
+            const bool mistake = c && !c->translated() && c->mistake().line == 2;
+            std::string said = c ? fmt("%d, line %d; ", c->translated(), c->mistake().line) : "none; ";
+            ok = write(L"for i in range(3):\nprint(i * 7)") && ok;
+            for (int i = 0; i < 30; ++i) frame(a, 1.0 / 60.0);
+            c = l.live_.computer(l.livePart(pi));
+            const bool runs = c && c->program().printed().compare(0, 7, "0\n7\n14\n") == 0 && part(a, "PI1")->text == "for i in range(3):\n    print(i * 7)";
+            if (ok && mistake && runs) said.clear();
+            else said += part(a, "PI1")->text + (c ? c->program().printed() : "");
+            check(ok && mistake && runs, "a program is typed (the editor indents it), its mistake is found, and mended it runs", said.c_str());
+        }
+
+        // Files: what was drawn comes back from them; what is no circuit changes nothing.
+        openExample(a, "wien");
+        {
+            const std::string was = text(a);
+            const auto write = [&](const wchar_t* name, const std::string& bytes) {
+                const HANDLE f    = CreateFileW((home + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                DWORD        done = 0;
+                if (f != INVALID_HANDLE_VALUE) WriteFile(f, bytes.data(), static_cast<DWORD>(bytes.size()), &done, nullptr), CloseHandle(f);
+            };
+            write(L"\\one.circuit", was), write(L"\\bad.circuit", "circuit 1\nresistor R1 what ever\n\xFF\xFE");
+            openExample(a, "led");
+            const std::string led_ = text(a);
+            const bool refused = !l.openFile(home + L"\\bad.circuit") && text(a) == led_ && !l.openFile(home + L"\\none.circuit") && text(a) == led_;
+            const bool opened  = l.openFile(home + L"\\one.circuit") && text(a) == was;
+            check(refused && opened, "a circuit is opened from its file; a damaged file and one that is not there change nothing");
+        }
+
+        // Its settings and its last circuit are there the next time; the pendulum has waited.
+        l.showVolts_ = false, l.american_ = true, l.scopeShare_ = 0.41f, l.shelfGroup_ = 3;
+        const std::string  was   = text(a);
+        const std::wstring lines = a.settingsText(nullptr);
+        a.openLab(false);
+        check(!a.labOpen_ && sameState(a.sim_.state(), pendulum), "the pendulum has waited, exactly as it was");
+        {
+            App b;
+            b.applySettings(lines, SW_SHOWNORMAL, false);
+            theme::apply(false);
+            check(drawable(b, 1280, 720), "a second program");
+            b.openLab(true);
+            const Lab& m = *b.lab_;
+            check(frame(b) && text(b) == was && !m.showVolts_ && m.american_ && std::fabs(m.scopeShare_ - 0.41f) < 1e-3f && m.shelfGroup_ == 3, "the next time the last circuit is there, and the view as it was set");
+        }
+        a.openLab(true);
+        l.showVolts_ = true, l.american_ = false, l.scopeShare_ = 0.30f;
+
+        // The scope: a pane for each unit, or stacked: one for each trace, in the order of their list. The switch is saved.
+        bad.clear();
+        for (int traces : {2, 3, 8}) {
+            ckt::Sheet s = ckt::exampleNamed("counter")->make();
+            for (ckt::Part& p : s.parts)
+                if (p.is == ckt::Is::Resistor && traces == 8) p.trace = ckt::kTraceVolts;
+                else if (p.is == ckt::Is::Led && traces == 8 && p.name != "D3") p.trace = ckt::kTraceVolts;
+                else if (p.is == ckt::Is::Probe && p.name == "Q3" && traces == 2) p.trace = 0;
+            l.load(std::move(s), L"traces");
+            for (int i = 0; i < 40; ++i) frame(a, 1.0 / 60.0);
+            std::vector<float> tops;
+            auto count = [&] {
+                tops.clear();
+                for (const Lab::Hot& h : l.hots_)
+                    if (h.id.what == Lab::wScope && h.id.a == 11) tops.push_back(h.at.top);
+                return static_cast<int>(tops.size());
+            };
+            const int apart = count();
+            if (apart != traces || !std::is_sorted(tops.begin(), tops.end())) bad += fmt(" %d traces in %d panes;", traces, apart);
+            if (!clickWidget(a, Lab::wScope, 8, 0) || !frame(a) || count() != 1 || l.sheet_.option("apart", 9.0) != 0.0) bad += fmt(" %d traces are not brought together;", traces);
+            if (!clickWidget(a, Lab::wScope, 8, 0) || !frame(a) || count() != traces || l.sheet_.option("apart", 9.0) != 1.0) bad += fmt(" %d traces are not stacked again;", traces);
+        }
+        check(bad.empty(), "the scope stacks its traces, each in a pane of its own, or brings those of a unit together", bad.c_str());
+
+        // In every window: the panels lie side by side and leave room for the sheet.
+        bad.clear();
+        for (const auto& [w, h] : std::vector<std::pair<int, int>>{{960, 600}, {1100, 700}, {1280, 720}, {1440, 900}, {1920, 1080}, {3840, 2160}}) {
+            surface(a, w, h);
+            openExample(a, "motor");
+            for (bool board : {false, true}) {
+                l.picked_.clear();
+                if (board) l.picked_ = {part(a, "UNO1")->id};
+                frame(a), frame(a);
+                const D2D1_RECT_F s = l.area_, all[] = {l.bar_, l.shelf_, l.side_, l.scope_, l.area_};
+                bool side = s.right - s.left > 0.25f * static_cast<float>(w) && s.bottom - s.top > 0.35f * static_cast<float>(h);
+                for (const D2D1_RECT_F& p : all) {
+                    side = side && p.left >= 0.0f && p.top >= 0.0f && p.right <= static_cast<float>(w) && p.bottom <= static_cast<float>(h);
+                    for (const D2D1_RECT_F& q : all)
+                        if (&p != &q && std::min(p.right, q.right) - std::max(p.left, q.left) > 1e-3f && std::min(p.bottom, q.bottom) - std::max(p.top, q.top) > 1e-3f) side = false;
+                }
+                if (!side) bad += fmt(" %d x %d;", w, h);
+            }
+        }
+        check(bad.empty(), "from 960 x 600 to 3840 x 2160 the panels lie side by side and leave room for the sheet", bad.c_str());
+
+        // The words: of every part, with all its values shown, in a usual and in a narrow window.
+        bad.clear();
+        int kinds = 0;
+        l.folded_[0] = false;
+        for (int w : {1440, 1180, 960}) {
+            surface(a, w, 2400);  // (so high that nothing is scrolled away)
+            for (int k = 0; k < ckt::kKinds; ++k) {
+                const ckt::Kind& kind = ckt::kindOf(static_cast<ckt::Is>(k));
+                ckt::Sheet       s;
+                s.parts.push_back(ckt::makePart(kind.is));
+                s.parts.back().id = 1, s.parts.back().name = "X1";
+                l.load(std::move(s), L"a part");
+                l.picked_ = {1};
+                for (int tab = 0; tab < (ckt::isBoard(kind.is) ? 3 : 1); ++tab) {
+                    l.boardTab_ = tab;
+                    frame(a), frame(a, 1.0 / 60.0), frame(a);
+                    const std::string u = untidy(a, a.overlayLayer_, l.side_);
+                    if (!u.empty()) bad += fmt("\n    %d wide, ", w) + kind.name + ":" + u;
+                }
+                ++kinds;
+            }
+            for (int g = 0; g < static_cast<int>(ckt::kGroups); ++g) {
+                l.shelfGroup_ = g, frame(a);
+                const std::string u = untidy(a, a.energyLayer_, l.shelf_);
+                if (!u.empty()) bad += fmt("\n    %d wide, shelf:", w) + u;
+            }
+            const std::string u = untidy(a, a.panelLayer_, l.bar_);
+            if (!u.empty()) bad += fmt("\n    %d wide, bar:", w) + u;
+        }
+        l.folded_[0] = true, l.boardTab_ = 0;
+        check(bad.empty(), fmt("%d parts, all their values shown: no words are cut, run out or lie over others", kinds).c_str(), bad.c_str());
+    }
+
     static void map() {
         std::printf("Map of chaos\n");
         ID3D11Device*        dev = nullptr;
@@ -1069,7 +1592,7 @@ int main(int argc, char** argv) {
         {"set-ups", &AppChecks::setupText}, {"csv", &AppChecks::csv},           {"rewind", &AppChecks::rewind},
         {"undo", &AppChecks::undo},         {"poincare", &AppChecks::poincare}, {"settings", &AppChecks::settings},
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
-        {"map", &AppChecks::map},
+        {"lab", &AppChecks::circuitLab},    {"map", &AppChecks::map},
     };
     for (const auto& part : parts)
         if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* name) { return std::strcmp(name, part.name) == 0; })) part.run();

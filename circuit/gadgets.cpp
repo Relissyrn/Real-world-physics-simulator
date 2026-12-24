@@ -1,0 +1,1549 @@
+// =============================================================================
+//  circuit/gadgets.cpp  -  what the programs' libraries do with the pins
+// =============================================================================
+//  gpiozero, RPi.GPIO and spidev of the Raspberry Pi, MicroPython's machine, and
+//  Arduino's functions. Nothing here is a short cut past the circuit: an LED is lit
+//  by a current out of a pin, a button is a level at an input, an analogue value
+//  comes over the four wires of an SPI bus, clock by clock.
+//
+//  A function that has to look at the circuit, or that takes several steps, says
+//  Again and is called once more when the circuit has got there; Fiber::stage and
+//  Fiber::since tell it where it was.
+// =============================================================================
+#include "machine.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+namespace ckt {
+namespace {
+
+constexpr double kLibrary = 2e-5;    // s that a call of gpiozero takes: it is written in Python itself
+constexpr double kSound   = 343.26;  // m/s, as gpiozero reckons
+
+std::string& text(const Value& v) { return static_cast<Str*>(v.o)->s; }
+bool         isText(const Value* v) { return v && v->is(Sort::Str); }
+bool         given(const Value* v) { return v && !v->isNone() && !v->nothing(); }
+bool         isCall(const Value* v) { return v && (v->is(Sort::Func) || v->is(Sort::Native) || v->is(Sort::Bound)); }
+Gadget&      mine(const Call& c) { return *static_cast<Gadget*>(c.self.o); }
+Gadget*      fresh(Call& c, Thing t, const char* name) {
+    Gadget* g = c.m.make<Gadget>(t, name);
+    c.out     = Value::of(static_cast<Object*>(g));
+    return g;
+}
+std::string pinName(const Machine& m, int gpio) {
+    return (m.language == Language::Python ? "GPIO" : m.language == Language::MicroPython ? "GP" : "pin ") + std::to_string(gpio);
+}
+void put(Machine& m, int gpio, bool high, double at) {
+    if (gpio >= 0 && m.pins.output(gpio, high, at)) m.acted(at);
+}
+void listen(Machine& m, int gpio, PinHost::Pull pull, double at) {
+    if (m.pins.input(gpio, pull, at)) m.acted(at);
+}
+
+// Waits until a pin has a level: 1 it has it (at f.clock), 0 not yet: once more, -1 it has not got it by 'end'.
+int comes(Machine& m, Fiber& f, int gpio, bool high, double end) {
+    if (m.pins.seen() < f.clock) return 0;
+    if (m.pins.level(gpio, f.clock) == high) return 1;
+    const double to = std::max(f.clock, std::min({m.pins.seen(), m.limit, end})), t = m.pins.edge(gpio, high, f.clock, to);
+    if (t <= to) return f.clock = std::max(f.clock, t), 1;
+    f.clock = to;
+    return to >= end ? -1 : 0;
+}
+
+// Sends bytes over an SPI bus and receives as many: clock, out (MOSI), in (MISO), select. Every edge is one on a real pin.
+// The answer's bits are in f.bits when it is Done.
+Did transfer(Machine& m, Fiber& f, const int* p, const std::vector<int>& bytes, double period) {
+    const int bits  = 8 * static_cast<int>(bytes.size());
+    auto      bitOf = [&](int k) { return k < bits && ((bytes[static_cast<size_t>(k / 8)] >> (7 - k % 8)) & 1); };
+    if (f.stage == 0) {
+        f.bits.clear();
+        put(m, p[3], false, f.clock);
+        put(m, p[1], bitOf(0), f.clock);
+    } else if ((f.stage - 1) / 2 >= bits) {
+        put(m, p[3], true, f.clock);
+        f.stage = 0;
+        return Did::Done;
+    } else if (f.stage % 2 == 1) {  // the clock rises: both sides read
+        if (m.pins.seen() < f.clock) return Did::Again;
+        f.bits.push_back(m.pins.level(p[2], f.clock) ? 1 : 0);
+        put(m, p[0], true, f.clock);
+    } else {  // it falls: both sides put out their next bit
+        put(m, p[0], false, f.clock);
+        put(m, p[1], bitOf(f.stage / 2), f.clock);
+    }
+    f.clock += 0.5 * period;
+    ++f.stage;
+    return Did::Again;
+}
+int byteOf(const Fiber& f, int k) {
+    int b = 0;
+    for (int i = 0; i < 8; ++i) b = b << 1 | (8 * k + i < static_cast<int>(f.bits.size()) ? f.bits[static_cast<size_t>(8 * k + i)] : 0);
+    return b;
+}
+
+// ---- gpiozero ---------------------------------------------------------------------------------------------------------------------
+// 17, "GPIO17", "BCM17", "BOARD11" or "J8:11"; false: there is none, and the exception is on its way.
+bool pinIn(Call& c, const Value* v, int& gpio) {
+    gpio = -1;
+    if (!given(v)) return c.raise("TypeError", "a pin is missing"), false;
+    std::string said = c.m.show(*v);
+    if (v->whole()) gpio = static_cast<int>(v->i);
+    else if (isText(v)) {
+        std::string s = text(*v);
+        bool        place = false;
+        for (const char* k : {"BOARD", "J8:"})
+            if (s.compare(0, std::strlen(k), k) == 0) s.erase(0, std::strlen(k)), place = true;
+        for (const char* k : {"GPIO", "BCM", "GP"})
+            if (s.compare(0, std::strlen(k), k) == 0) s.erase(0, std::strlen(k));
+        const bool digits = !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
+        gpio = digits ? (place ? c.m.pins.physical(std::atoi(s.c_str())) : std::atoi(s.c_str())) : c.m.pins.named(s);
+    }
+    if (gpio >= 0 && c.m.pins.exists(gpio)) return true;
+    return c.raise("PinInvalidPin", said + " is not a GPIO pin of this computer"), false;
+}
+bool claim(Call& c, int gpio, const char* name, bool shared = false) {
+    for (const auto& [p, what] : c.m.claimed)
+        if (p == gpio && !(shared && what == name)) return c.raise("GPIOPinInUse", "pin " + pinName(c.m, gpio) + " is already in use by the " + what), false;
+    c.m.claimed.emplace_back(gpio, name);
+    return true;
+}
+void unclaim(Machine& m, Gadget& g, double at) {
+    m.stopJobs(&g);
+    for (int& p : g.pins) {
+        if (p < 0) continue;
+        const auto it = std::find_if(m.claimed.begin(), m.claimed.end(), [p](const auto& k) { return k.first == p; });
+        if (it != m.claimed.end()) m.claimed.erase(it);
+        if (std::none_of(m.claimed.begin(), m.claimed.end(), [p](const auto& k) { return k.first == p; })) {
+            m.stopWatches(p);
+            if (m.pins.release(p, at)) m.acted(at);
+        }
+        p = -1;
+    }
+}
+
+// Outputs: num[0..2] are the values of up to three pins (0 to 1), num[4] the frequency; flag[0]: a high pin is "on",
+// flag[1]: with PWM.
+void set(Machine& m, Gadget& g, int k, double value, double at) {
+    g.num[k] = value;
+    if (g.pins[k] < 0) return;
+    const double duty = g.flag[0] ? value : 1.0 - value;
+    if (g.flag[1] ? m.pins.pwm(g.pins[k], g.num[4], duty, at) : m.pins.output(g.pins[k], duty > 0.5, at)) m.acted(at);
+}
+int  channels(const Gadget& g) { return g.thing == Thing::Rgb ? 3 : 1; }
+void setAll(Machine& m, Gadget& g, double share, double at) {
+    for (int k = 0; k < channels(g); ++k) set(m, g, k, share, at);
+}
+bool shareIn(Call& c, const Value* v, double& x) {
+    if (!v || !v->number() || v->real() < 0.0 || v->real() > 1.0) return c.raise("OutputDeviceBadValue", "the value must be from 0 to 1"), false;
+    x = v->real();
+    return true;
+}
+Did zOutput(Call& c, Thing t, const char* name) {
+    int gpio;
+    if (!pinIn(c, c.get(0, "pin"), gpio) || !claim(c, gpio, name)) return Did::Raise;
+    if (!c.m.pins.canOutput(gpio)) return c.raise("PinInvalidPin", pinName(c.m, gpio) + " cannot be an output");
+    c.f.clock += kLibrary;
+    Gadget* g  = fresh(c, t, name);
+    g->pins[0] = gpio;
+    g->flag[0] = c.yes(1, "active_high", true);
+    g->flag[1] = t == Thing::Pwm;
+    g->num[4]  = c.num(3, "frequency", 100.0);
+    if (g->flag[1] && !(g->num[4] > 0.0)) return c.raise("ValueError", "the frequency must be above 0");
+    set(c.m, *g, 0, std::clamp(c.num(2, "initial_value", 0.0), 0.0, 1.0), c.f.clock);
+    return Did::Done;
+}
+Did zOn(Call& c) { return c.f.clock += kLibrary, c.m.stopJobs(&mine(c)), setAll(c.m, mine(c), 1.0, c.f.clock), c.nothing(); }
+Did zOff(Call& c) { return c.f.clock += kLibrary, c.m.stopJobs(&mine(c)), setAll(c.m, mine(c), 0.0, c.f.clock), c.nothing(); }
+Did zToggle(Call& c) {
+    Gadget& g = mine(c);
+    c.f.clock += kLibrary;
+    c.m.stopJobs(&g);
+    for (int k = 0; k < channels(g); ++k) set(c.m, g, k, 1.0 - g.num[k], c.f.clock);
+    return c.nothing();
+}
+Did zClose(Call& c) { return c.f.clock += kLibrary, unclaim(c.m, mine(c), c.f.clock), c.nothing(); }
+Did zEnter(Call& c) { return c.give(c.self); }
+// blink and pulse go on in the background, unless background=False.
+Did blink(Call& c, bool pulse) {
+    Gadget& g = mine(c);
+    if (c.f.stage == 0) {
+        Job j;
+        j.gadget = c.self;
+        if (pulse) j.part[0] = c.num(0, "fade_in_time", 1.0), j.part[2] = c.num(1, "fade_out_time", 1.0);
+        else {
+            j.part[1] = c.num(0, "on_time", 1.0), j.part[3] = c.num(1, "off_time", 1.0);
+            if (g.flag[1]) j.part[0] = c.num(2, "fade_in_time", 0.0), j.part[2] = c.num(3, "fade_out_time", 0.0);
+        }
+        for (double p : j.part)
+            if (!(p >= 0.0)) return c.raise("ValueError", "a time cannot be negative");
+        if (j.part[0] + j.part[1] + j.part[2] + j.part[3] < 1e-4) return c.raise("ValueError", "it cannot blink that fast");
+        const bool    faded = pulse || g.flag[1];
+        const Value*  n     = c.get(pulse ? 2 : faded ? 4 : 2, "n");
+        c.f.clock += kLibrary;
+        j.when = c.f.clock;
+        j.left = given(n) ? static_cast<int>(n->real()) : -1;
+        c.m.stopJobs(&g);
+        if (j.left != 0) c.m.addJob(j);
+        if (c.yes(pulse ? 3 : faded ? 5 : 3, "background", true)) return c.nothing();
+        c.f.stage = 1;
+    }
+    if (c.m.hasJob(&g)) return waits(c.m, c.f, kForever), Did::Again;
+    c.f.stage = 0;
+    return c.nothing();
+}
+Did zBlink(Call& c) { return blink(c, false); }
+Did zPulse(Call& c) { return blink(c, true); }
+
+bool colourIn(Call& c, const Value& v, double* rgb) {
+    std::vector<Value> x;
+    if (!c.m.iterate(v, x)) return false;
+    if (x.size() != 3) return c.raise("ValueError", "a colour needs three values: (red, green, blue)"), false;
+    for (size_t k = 0; k < 3; ++k)
+        if (!shareIn(c, &x[k], rgb[k])) return false;
+    return true;
+}
+Did zRgb(Call& c) {
+    int                      gpio[3];
+    static const char* const kNames[] = {"red", "green", "blue"};
+    for (int k = 0; k < 3; ++k)
+        if (!pinIn(c, c.get(k, kNames[k]), gpio[k]) || !claim(c, gpio[k], "RGBLED")) return Did::Raise;
+    double       start[3] = {};
+    const Value* v        = c.get(4, "initial_value");
+    if (given(v) && !colourIn(c, *v, start)) return Did::Raise;
+    c.f.clock += kLibrary;
+    const bool high = c.yes(3, "active_high", true), pwm = c.yes(5, "pwm", true);
+    Gadget*    g    = fresh(c, Thing::Rgb, "RGBLED");
+    g->flag[0] = high, g->flag[1] = pwm, g->num[4] = 100.0;
+    for (int k = 0; k < 3; ++k) g->pins[k] = gpio[k], set(c.m, *g, k, start[k], c.f.clock);
+    return Did::Done;
+}
+
+// "A4", "C#5", 440 → Hz
+bool toneIn(Call& c, const Value* v, double& hertz) {
+    if (v && v->number()) return hertz = v->real(), true;
+    if (isText(v) && text(*v).size() >= 2) {
+        static const int   kHalf[] = {9, 11, 0, 2, 4, 5, 7};  // A B C D E F G: half tones above C
+        const std::string& s       = text(*v);
+        const int          sign    = s[1] == '#' || s[1] == 's' ? 1 : s[1] == 'b' ? -1 : 0;
+        const std::string  octave  = s.substr(sign ? 2 : 1);
+        if (s[0] >= 'A' && s[0] <= 'G' && octave.size() == 1 && octave[0] >= '0' && octave[0] <= '9') {
+            const int midi = 12 * (octave[0] - '0' + 1) + kHalf[s[0] - 'A'] + sign;
+            hertz          = 440.0 * std::pow(2.0, (midi - 69) / 12.0);
+            return true;
+        }
+    }
+    return c.raise("ValueError", "a tone is a frequency in Hz or a note like \"A4\""), false;
+}
+Did zTone(Call& c) {
+    double h;
+    return toneIn(c, c.get(0, "value"), h) ? c.give(Value::of(h)) : Did::Raise;
+}
+Did zTonal(Call& c) {
+    int gpio;
+    if (!pinIn(c, c.get(0, "pin"), gpio) || !claim(c, gpio, "TonalBuzzer")) return Did::Raise;
+    c.f.clock += kLibrary;
+    const double octaves = c.num(3, "octaves", 1.0);
+    Gadget*      g       = fresh(c, Thing::Tonal, "TonalBuzzer");
+    g->pins[0] = gpio, g->num[1] = std::max(1.0, octaves);
+    put(c.m, gpio, false, c.f.clock);
+    return Did::Done;
+}
+Did zPlay(Call& c) {
+    Gadget& g = mine(c);
+    double  h;
+    c.f.clock += kLibrary;
+    if (c.n > 0 && !given(&c.pos[0])) h = 0.0;
+    else if (!toneIn(c, c.get(0, "tone"), h)) return Did::Raise;
+    const double most = std::pow(2.0, g.num[1]) * 1.001;
+    if (h != 0.0 && (h > 440.0 * most || h < 440.0 / most)) {
+        char b[160];
+        std::snprintf(b, sizeof b, "%.0f Hz is out of this buzzer's range, %.0f to %.0f Hz (octaves=2 gives it more)", h, 440.0 / most * 1.001, 440.0 * most / 1.001);
+        return c.raise("ValueError", b);
+    }
+    g.num[0] = h;
+    if (h > 0.0 ? c.m.pins.pwm(g.pins[0], h, 0.5, c.f.clock) : c.m.pins.output(g.pins[0], false, c.f.clock)) c.m.acted(c.f.clock);
+    return c.nothing();
+}
+Did zHush(Call& c) { return c.f.clock += kLibrary, mine(c).num[0] = 0.0, put(c.m, mine(c).pins[0], false, c.f.clock), c.nothing(); }
+
+// Inputs: flag[0]: the level that counts as active, flag[1]: hold_repeat, flag[2]: is held; num[0]: s without a second
+// change, num[1]: s until it counts as held; call[0..2]: when it becomes active, inactive, held.
+Did zInput(Call& c, Thing t, const char* name) {
+    int gpio;
+    if (!pinIn(c, c.get(0, "pin"), gpio) || !claim(c, gpio, name)) return Did::Raise;
+    const bool   button = t == Thing::Button;
+    const Value *up = c.get(1, "pull_up"), *active = c.get(2, "active_state");
+    const bool   floats = up && up->isNone(), pulled = up ? c.m.truth(*up) : button;
+    if (floats && !given(active)) return c.raise("PinInvalidState", "without a pull resistor (pull_up=None) active_state must be given");
+    c.f.clock += kLibrary;
+    const double bounce = c.num(button ? 3 : 3, "bounce_time", 0.0), hold = c.num(4, "hold_time", 1.0);
+    const bool   high = floats ? c.m.truth(*active) : !pulled, repeat = c.yes(5, "hold_repeat", false);
+    Gadget*      g    = fresh(c, Thing::Button, name);
+    g->pins[0] = gpio, g->flag[0] = high, g->flag[1] = repeat, g->num[0] = bounce, g->num[1] = hold;
+    listen(c.m, gpio, floats ? PinHost::None : pulled ? PinHost::Up : PinHost::Down, c.f.clock);
+    return Did::Done;
+}
+template <bool Active>
+Did zWait(Call& c) {
+    const Gadget& g    = mine(c);
+    const double  most = c.num(0, "timeout", kForever);
+    if (c.f.stage == 0) c.f.stage = 1, c.f.since = c.f.clock;
+    const int r = comes(c.m, c.f, g.pins[0], g.flag[0] == Active, c.f.since + most);
+    if (r == 0) return Did::Again;
+    c.f.stage = 0;
+    c.f.clock += kLibrary;
+    return c.give(Value::of(r > 0));
+}
+void watchButton(Machine& m, Gadget& g) {
+    m.stopWatches(g.pins[0]);
+    if (!given(&g.call[0]) && !given(&g.call[1]) && !given(&g.call[2])) return;
+    Watch w;
+    w.gpio = g.pins[0], w.rising = w.falling = true, w.quiet = g.num[0];
+    w.owner = Value::of(static_cast<Object*>(&g));
+    m.addWatch(w);
+}
+
+Did zMotor(Call& c) {
+    int ahead, back, enable = -1;
+    if (!pinIn(c, c.get(0, "forward"), ahead) || !pinIn(c, c.get(1, "backward"), back) || !claim(c, ahead, "Motor") || !claim(c, back, "Motor")) return Did::Raise;
+    if (given(c.get(2, "enable")) && (!pinIn(c, c.get(2, "enable"), enable) || !claim(c, enable, "Motor"))) return Did::Raise;
+    c.f.clock += kLibrary;
+    const bool pwm = c.yes(3, "pwm", true);
+    Gadget*    g   = fresh(c, Thing::Motor, "Motor");
+    g->pins[0] = ahead, g->pins[1] = back, g->pins[2] = enable;
+    g->flag[0] = true, g->flag[1] = pwm, g->num[4] = 100.0;
+    set(c.m, *g, 0, 0.0, c.f.clock), set(c.m, *g, 1, 0.0, c.f.clock);
+    put(c.m, enable, true, c.f.clock);
+    return Did::Done;
+}
+void drive(Machine& m, Gadget& g, double speed, double at) {
+    const int on = speed >= 0.0 ? 0 : 1;
+    set(m, g, 1 - on, 0.0, at);
+    set(m, g, on, std::fabs(speed), at);
+}
+template <int Way>
+Did zDrive(Call& c) {
+    double speed = 1.0;
+    if (given(c.get(0, "speed")) && !shareIn(c, c.get(0, "speed"), speed)) return Did::Raise;
+    c.f.clock += kLibrary;
+    Gadget& g = mine(c);
+    if (!g.flag[1]) speed = speed > 0.0 ? 1.0 : 0.0;
+    drive(c.m, g, Way == 0 ? 0.0 : Way == 2 ? g.num[1] - g.num[0] : Way * speed, c.f.clock);
+    return c.nothing();
+}
+
+// Servos: num[0]: -1 to 1 (NaN: no pulses), num[1], [2]: the pulse's length at both ends, num[3]: from pulse to pulse (s),
+// num[4], [5]: the angles at both ends.
+void turn(Machine& m, Gadget& g, double value, double at) {
+    g.num[0] = value;
+    const bool heard = std::isnan(value) ? m.pins.output(g.pins[0], false, at)
+                                         : m.pins.pwm(g.pins[0], 1.0 / g.num[3], (g.num[1] + 0.5 * (value + 1.0) * (g.num[2] - g.num[1])) / g.num[3], at);
+    if (heard) m.acted(at);
+}
+Did servo(Call& c, bool angular) {
+    int         gpio;
+    const char* name = angular ? "AngularServo" : "Servo";
+    if (!pinIn(c, c.get(0, "pin"), gpio) || !claim(c, gpio, name)) return Did::Raise;
+    const int    k     = angular ? 4 : 2;
+    const double first = angular ? c.num(2, "min_angle", -90.0) : -1.0, last = angular ? c.num(3, "max_angle", 90.0) : 1.0;
+    const Value* v     = c.get(1, angular ? "initial_angle" : "initial_value");
+    const double least = c.num(k, "min_pulse_width", 1e-3), most = c.num(k + 1, "max_pulse_width", 2e-3), frame = c.num(k + 2, "frame_width", 20e-3);
+    if (!(least < most) || !(most < frame)) return c.raise("ValueError", "min_pulse_width must be less than max_pulse_width, and that less than frame_width");
+    const double at = v && v->isNone() ? std::nan("") : 2.0 * ((v && v->number() ? v->real() : 0.0) - first) / (last - first) - 1.0;
+    if (at < -1.0 || at > 1.0) return c.raise("OutputDeviceBadValue", "the servo cannot turn there");
+    c.f.clock += kLibrary;
+    Gadget* g  = fresh(c, Thing::Servo, name);
+    g->pins[0] = gpio, g->num[1] = least, g->num[2] = most, g->num[3] = frame, g->num[4] = first, g->num[5] = last;
+    turn(c.m, *g, at, c.f.clock);
+    return Did::Done;
+}
+template <int Where>
+Did zTurn(Call& c) { return c.f.clock += kLibrary, turn(c.m, mine(c), Where == 9 ? std::nan("") : Where, c.f.clock), c.nothing(); }
+
+// pins: clock, MOSI, MISO, select; num[0]: the channel, num[1]: volts at full scale, num[2]: ... of a pair
+Did zAdc(Call& c, const char* name, int most) {
+    int          p[4]   = {11, 10, 9, c.whole(-1, "device", 0) == 1 ? 7 : 8};
+    const char*  own[4] = {"clock_pin", "mosi_pin", "miso_pin", "select_pin"};
+    const double ch     = c.num(0, "channel", 0.0), volts = c.num(-1, "max_voltage", 3.3);
+    if (ch < 0.0 || ch >= most) return c.raise("ValueError", "there is no channel " + std::to_string(static_cast<int>(ch)) + " (0 to " + std::to_string(most - 1) + ")");
+    for (int k = 0; k < 4; ++k) {
+        if (const Value* v = c.get(-1, own[k]))
+            if (!pinIn(c, v, p[k])) return Did::Raise;
+        if (!claim(c, p[k], "SPI bus", true)) return Did::Raise;
+    }
+    c.f.clock += kLibrary;
+    Gadget* g = fresh(c, Thing::Adc, name);
+    std::copy(p, p + 4, g->pins);
+    g->num[0] = ch, g->num[1] = volts;
+    g->flag[0] = c.yes(-1, "differential", false);
+    put(c.m, p[0], false, c.f.clock), put(c.m, p[1], false, c.f.clock), put(c.m, p[3], true, c.f.clock);
+    listen(c.m, p[2], PinHost::None, c.f.clock);
+    return Did::Done;
+}
+Did measure(Machine& m, Fiber& f, Gadget& g, int& raw) {
+    const std::vector<int> ask = {1, ((g.flag[0] ? 0 : 8) + static_cast<int>(g.num[0])) << 4, 0};
+    const Did              d   = transfer(m, f, g.pins, ask, 2e-6);
+    if (d == Did::Done) raw = (byteOf(f, 1) & 3) << 8 | byteOf(f, 2), f.clock += kLibrary;
+    return d;
+}
+
+// pins: echo, trigger; num[0]: m at most, num[1]: threshold, num[2]: when it was last asked
+Did zDistance(Call& c) {
+    int echo, trigger;
+    if (!pinIn(c, c.get(0, "echo"), echo) || !pinIn(c, c.get(1, "trigger"), trigger) || !claim(c, echo, "DistanceSensor") || !claim(c, trigger, "DistanceSensor")) return Did::Raise;
+    c.f.clock += kLibrary;
+    const double most = c.num(-1, "max_distance", 1.0), near = c.num(-1, "threshold_distance", 0.3);
+    if (!(most > 0.0)) return c.raise("ValueError", "max_distance must be above 0");
+    Gadget* g  = fresh(c, Thing::Distance, "DistanceSensor");
+    g->pins[0] = echo, g->pins[1] = trigger, g->num[0] = most, g->num[1] = near, g->num[2] = c.f.clock;
+    put(c.m, trigger, false, c.f.clock);
+    listen(c.m, echo, PinHost::None, c.f.clock);
+    return Did::Done;
+}
+Did echo(Machine& m, Fiber& f, Gadget& g, double& metres) {
+    if (f.stage == 0) {  // not before the last one's echoes are gone; then 10 us of trigger
+        if (!waits(m, f, g.num[2] + 0.06)) return Did::Again;
+        g.num[2] = f.clock;
+        put(m, g.pins[1], true, f.clock);
+        f.clock += 1e-5, f.stage = 1;
+        return Did::Again;
+    }
+    if (f.stage == 1) {
+        put(m, g.pins[1], false, f.clock);
+        f.clock += 1e-6, f.stage = 2, f.since = f.clock;
+        return Did::Again;
+    }
+    const int r = comes(m, f, g.pins[0], f.stage == 2, f.since + 0.1);
+    if (r == 0) return Did::Again;
+    if (r > 0 && f.stage == 2) {
+        f.stage = 3, f.since = f.clock;
+        return Did::Again;
+    }
+    metres  = r < 0 ? g.num[0] : std::min(g.num[0], 0.5 * kSound * (f.clock - f.since));
+    f.stage = 0;
+    f.clock += kLibrary;
+    return Did::Done;
+}
+
+// A capacitor is charged through the photoresistor: how long that takes tells how bright it is. num[0]: s at most
+Did zLight(Call& c) {
+    int gpio;
+    if (!pinIn(c, c.get(0, "pin"), gpio) || !claim(c, gpio, "LightSensor")) return Did::Raise;
+    const double most = c.num(2, "charge_time_limit", 0.01);
+    Gadget*      g    = fresh(c, Thing::Input, "LightSensor");
+    g->pins[0] = gpio, g->num[0] = std::max(1e-5, most);
+    return Did::Done;
+}
+Did light(Machine& m, Fiber& f, Gadget& g, double& value) {
+    if (f.stage == 0) {
+        put(m, g.pins[0], false, f.clock);
+        f.clock += g.num[0], f.stage = 1;
+        return Did::Again;
+    }
+    if (f.stage == 1) {
+        listen(m, g.pins[0], PinHost::None, f.clock);
+        f.since = f.clock, f.clock += 1e-7, f.stage = 2;
+        return Did::Again;
+    }
+    const int r = comes(m, f, g.pins[0], true, f.since + g.num[0]);
+    if (r == 0) return Did::Again;
+    value   = r < 0 ? 0.0 : std::clamp(1.0 - (f.clock - f.since) / g.num[0], 0.0, 1.0);
+    f.stage = 0;
+    return Did::Done;
+}
+
+const std::vector<Entry> kGpiozero = {
+    {"LED", [](Call& c) { return zOutput(c, Thing::Output, "LED"); }, 0, 0},
+    {"Buzzer", [](Call& c) { return zOutput(c, Thing::Output, "Buzzer"); }, 0, 0},
+    {"OutputDevice", [](Call& c) { return zOutput(c, Thing::Output, "OutputDevice"); }, 0, 0},
+    {"DigitalOutputDevice", [](Call& c) { return zOutput(c, Thing::Output, "DigitalOutputDevice"); }, 0, 0},
+    {"PWMLED", [](Call& c) { return zOutput(c, Thing::Pwm, "PWMLED"); }, 0, 0},
+    {"PWMOutputDevice", [](Call& c) { return zOutput(c, Thing::Pwm, "PWMOutputDevice"); }, 0, 0},
+    {"RGBLED", zRgb, 0, 0},
+    {"TonalBuzzer", zTonal, 0, 0},
+    {"Tone", zTone, 0, 0},
+    {"Button", [](Call& c) { return zInput(c, Thing::Button, "Button"); }, 0, 0},
+    {"InputDevice", [](Call& c) { return zInput(c, Thing::Input, "InputDevice"); }, 0, 0},
+    {"DigitalInputDevice", [](Call& c) { return zInput(c, Thing::Input, "DigitalInputDevice"); }, 0, 0},
+    {"MotionSensor", [](Call& c) { return zInput(c, Thing::Input, "MotionSensor"); }, 0, 0},
+    {"LineSensor", [](Call& c) { return zInput(c, Thing::Input, "LineSensor"); }, 0, 0},
+    {"LightSensor", zLight, 0, 0},
+    {"Motor", zMotor, 0, 0},
+    {"Servo", [](Call& c) { return servo(c, false); }, 0, 0},
+    {"AngularServo", [](Call& c) { return servo(c, true); }, 0, 0},
+    {"MCP3008", [](Call& c) { return zAdc(c, "MCP3008", 8); }, 0, 0},
+    {"MCP3004", [](Call& c) { return zAdc(c, "MCP3004", 4); }, 0, 0},
+    {"DistanceSensor", zDistance, 0, 0}};
+
+// ---- spidev ----------------------------------------------------------------------------------------------------------------------------
+Did pOpen(Call& c) {
+    Gadget& g  = mine(c);
+    const int own[4] = {11, 10, 9, c.whole(1, nullptr, 0) == 1 ? 7 : 8};
+    if (c.whole(0, nullptr, 0) != 0) return c.raise("OSError", "there is only SPI bus 0 here");
+    std::copy(own, own + 4, g.pins);
+    c.f.clock += kLibrary;
+    put(c.m, own[0], false, c.f.clock), put(c.m, own[1], false, c.f.clock), put(c.m, own[3], true, c.f.clock);
+    listen(c.m, own[2], PinHost::None, c.f.clock);
+    return c.nothing();
+}
+Did pTransfer(Call& c) {
+    Gadget&            g = mine(c);
+    std::vector<Value> v;
+    std::vector<int>   bytes;
+    if (g.pins[0] < 0) return c.raise("OSError", "open(0, 0) must come first");
+    if (c.n < 1 || !c.m.iterate(c.pos[0], v)) return c.n < 1 ? c.raise("TypeError", "a list of bytes is needed") : Did::Raise;
+    for (const Value& x : v) {
+        if (!x.whole() || x.i < 0 || x.i > 255) return c.raise("TypeError", "bytes are whole numbers from 0 to 255");
+        bytes.push_back(static_cast<int>(x.i));
+    }
+    const Did d = transfer(c.m, c.f, g.pins, bytes, 1.0 / std::clamp(g.num[0], 100.0, 4e6));
+    if (d != Did::Done) return d;
+    for (size_t k = 0; k < v.size(); ++k) v[k] = Value::of(byteOf(c.f, static_cast<int>(k)));
+    return c.give(c.m.list(std::move(v)));
+}
+const std::vector<Entry> kSpidev = {{"SpiDev", [](Call& c) { return fresh(c, Thing::Spi, "SpiDev")->num[0] = 500e3, Did::Done; }, 0, 0}};
+
+// ---- RPi.GPIO ------------------------------------------------------------------------------------------------------------------------------
+enum { kBoard = 10, kBcm = 11, kOut = 0, kInput = 1, kPudOff = 20, kPudDown = 21, kPudUp = 22, kRising = 31, kFalling = 32, kBoth = 33 };
+
+bool has(const std::vector<int>& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+void drop(std::vector<int>& v, int x) { v.erase(std::remove(v.begin(), v.end(), x), v.end()); }
+// The GPIO numbers of a channel, or of a list of them.
+bool channelsIn(Call& c, const Value* v, std::vector<int>& gpio) {
+    if (c.m.numbering == 0) return c.raise("RuntimeError", "Please set pin numbering mode using GPIO.setmode(GPIO.BOARD) or GPIO.setmode(GPIO.BCM)"), false;
+    std::vector<Value> all;
+    if (!v) return c.raise("TypeError", "a channel is missing"), false;
+    if (v->is(Sort::List) || v->is(Sort::Tuple)) all = static_cast<List*>(v->o)->v;
+    else all.push_back(*v);
+    for (const Value& x : all) {
+        const int n = x.whole() ? static_cast<int>(x.i) : -1, p = c.m.numbering == 2 ? c.m.pins.physical(n) : n;
+        if (p < 0 || !c.m.pins.exists(p))
+            return c.raise("ValueError", "The channel sent is invalid on a Raspberry Pi: " + c.m.show(x) + (c.m.numbering == 2 ? " (these are places on the header: GPIO.BOARD)" : "")), false;
+        gpio.push_back(p);
+    }
+    return true;
+}
+Did gSetmode(Call& c) {
+    const long long how = c.whole(0, "mode", 0);
+    if (how != kBcm && how != kBoard) return c.raise("ValueError", "An invalid mode was passed to setmode()");
+    const int now = how == kBcm ? 1 : 2;
+    if (c.m.numbering != 0 && c.m.numbering != now) return c.raise("ValueError", "A different mode has already been set!");
+    c.m.numbering = now;
+    c.f.clock += c.m.pace.pin;
+    return c.nothing();
+}
+Did gSetup(Call& c) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    const long long how = c.whole(1, "direction", -1), pull = c.whole(-1, "pull_up_down", kPudOff);
+    const Value*    first = c.get(-1, "initial");
+    if (how != kOut && how != kInput) return c.raise("ValueError", "An invalid direction was passed to setup(): it is GPIO.IN or GPIO.OUT");
+    if (how == kOut && pull != kPudOff) return c.raise("ValueError", "pull_up_down parameter is not valid for outputs");
+    if (how == kInput && first) return c.raise("ValueError", "initial parameter is not valid for inputs");
+    for (int p : gpio) {
+        c.f.clock += c.m.pace.pin;
+        drop(c.m.ins, p), drop(c.m.outs, p);
+        (how == kOut ? c.m.outs : c.m.ins).push_back(p);
+        if (how == kInput) listen(c.m, p, pull == kPudUp ? PinHost::Up : pull == kPudDown ? PinHost::Down : PinHost::None, c.f.clock);
+        else put(c.m, p, first && c.m.truth(*first), c.f.clock);
+    }
+    return c.nothing();
+}
+Did gOutput(Call& c) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    const Value* v = c.get(1, "value");
+    if (!v) return c.raise("TypeError", "output() needs a channel and a value");
+    std::vector<Value> each(gpio.size(), *v);
+    if (v->is(Sort::List) || v->is(Sort::Tuple)) {
+        each = static_cast<List*>(v->o)->v;
+        if (each.size() != gpio.size()) return c.raise("RuntimeError", "Number of channels != number of values");
+    }
+    for (int p : gpio)
+        if (!has(c.m.outs, p)) return c.raise("RuntimeError", "The GPIO channel has not been set up as an OUTPUT");
+    c.f.clock += c.m.pace.pin;
+    for (size_t k = 0; k < gpio.size(); ++k) put(c.m, gpio[k], c.m.truth(each[k]), c.f.clock);
+    return c.nothing();
+}
+Did gInput(Call& c) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    if (gpio.size() != 1 || (!has(c.m.ins, gpio[0]) && !has(c.m.outs, gpio[0]))) return c.raise("RuntimeError", "You must setup() the GPIO channel first");
+    if (c.m.pins.seen() < c.f.clock) return Did::Again;
+    const bool high = c.m.pins.level(gpio[0], c.f.clock);
+    c.f.clock += c.m.pace.pin;
+    return c.give(Value::of(high ? 1 : 0));
+}
+Did gCleanup(Call& c) {
+    std::vector<int> gpio = c.m.ins;
+    gpio.insert(gpio.end(), c.m.outs.begin(), c.m.outs.end());
+    if (c.n > 0) {
+        gpio.clear();
+        if (!channelsIn(c, &c.pos[0], gpio)) return Did::Raise;
+    }
+    c.f.clock += c.m.pace.pin;
+    for (int p : gpio) {
+        c.m.stopWatches(p);
+        drop(c.m.ins, p), drop(c.m.outs, p);
+        if (c.m.pins.release(p, c.f.clock)) c.m.acted(c.f.clock);
+    }
+    if (c.n == 0) c.m.numbering = 0;
+    return c.nothing();
+}
+Did gPwm(Call& c) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    if (gpio.size() != 1 || !has(c.m.outs, gpio[0])) return c.raise("RuntimeError", "You must setup() the GPIO channel as an output first");
+    const double hertz = c.num(1, "frequency", 0.0);
+    if (!(hertz > 0.0)) return c.raise("ValueError", "frequency must be greater than 0.0");
+    Gadget* g  = fresh(c, Thing::GpioPwm, "PWM");
+    g->pins[0] = gpio[0], g->num[4] = hertz;
+    return Did::Done;
+}
+void pwmNow(Call& c, Gadget& g) {
+    c.f.clock += c.m.pace.pin;
+    if (g.flag[0] && c.m.pins.pwm(g.pins[0], g.num[4], g.num[0] / 100.0, c.f.clock)) c.m.acted(c.f.clock);
+}
+Did gStart(Call& c) {
+    const double duty = c.num(0, "dutycycle", -1.0);
+    if (duty < 0.0 || duty > 100.0) return c.raise("ValueError", "dutycycle must have a value from 0.0 to 100.0");
+    Gadget& g = mine(c);
+    g.flag[0] = true, g.num[0] = duty;
+    return pwmNow(c, g), c.nothing();
+}
+Did gDuty(Call& c) {
+    const double duty = c.num(0, "dutycycle", -1.0);
+    if (duty < 0.0 || duty > 100.0) return c.raise("ValueError", "dutycycle must have a value from 0.0 to 100.0");
+    mine(c).num[0] = duty;
+    return pwmNow(c, mine(c)), c.nothing();
+}
+Did gFrequency(Call& c) {
+    const double hertz = c.num(0, "frequency", 0.0);
+    if (!(hertz > 0.0)) return c.raise("ValueError", "frequency must be greater than 0.0");
+    mine(c).num[4] = hertz;
+    return pwmNow(c, mine(c)), c.nothing();
+}
+Did gStop(Call& c) {
+    Gadget& g = mine(c);
+    c.f.clock += c.m.pace.pin;
+    if (g.flag[0]) put(c.m, g.pins[0], false, c.f.clock);
+    g.flag[0] = false;
+    return c.nothing();
+}
+bool edgeIn(Call& c, Watch& w) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return false;
+    if (gpio.size() != 1 || !has(c.m.ins, gpio[0])) return c.raise("RuntimeError", "You must setup() the GPIO channel as an input first"), false;
+    const long long edge = c.whole(1, "edge", 0);
+    if (edge < kRising || edge > kBoth) return c.raise("ValueError", "The edge must be set to RISING, FALLING or BOTH"), false;
+    w.gpio = gpio[0], w.rising = edge != kFalling, w.falling = edge != kRising;
+    w.quiet = c.num(-1, "bouncetime", 0.0) * 1e-3;
+    w.arg   = *c.get(0, "channel");
+    return true;
+}
+Did gDetect(Call& c) {
+    Watch w;
+    if (!edgeIn(c, w)) return Did::Raise;
+    for (const Watch& k : c.m.watches)
+        if (k.gpio == w.gpio) return c.raise("RuntimeError", "Conflicting edge detection already enabled for this GPIO channel");
+    const Value* fn = c.get(2, "callback");
+    if (given(fn) && !isCall(fn)) return c.raise("TypeError", "Parameter must be callable: the name of a function, without brackets");
+    if (given(fn)) w.call = *fn;
+    c.f.clock += c.m.pace.pin;
+    c.m.addWatch(w);
+    return c.nothing();
+}
+Did gAddCallback(Call& c) {
+    std::vector<int> gpio;
+    const Value*     fn = c.get(1, "callback");
+    if (!channelsIn(c, c.get(0, "gpio"), gpio)) return Did::Raise;
+    for (Watch& w : c.m.watches) {
+        if (w.gpio != gpio[0] || !isCall(fn)) continue;
+        if (!given(&w.call)) w.call = *fn;
+        else {
+            Watch two = w;
+            two.call  = *fn;
+            c.m.addWatch(two);
+        }
+        return c.nothing();
+    }
+    return c.raise("RuntimeError", "Add event detection using add_event_detect first before adding a callback");
+}
+Did gRemove(Call& c) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    for (int p : gpio) c.m.stopWatches(p);
+    return c.nothing();
+}
+Did gDetected(Call& c) {
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    c.f.clock += c.m.pace.pin;
+    for (Watch& w : c.m.watches)
+        if (w.gpio == gpio[0]) return c.give(Value::of(std::exchange(w.hits, 0) > 0));
+    return c.give(Value::of(false));
+}
+Did gWait(Call& c) {
+    Watch w;
+    if (!edgeIn(c, w)) return Did::Raise;
+    Fiber& f = c.f;
+    if (f.stage == 0) f.stage = 1, f.since = f.clock;
+    if (c.m.pins.seen() < f.clock) return Did::Again;
+    const Value* limit = c.get(-1, "timeout");
+    const double end   = given(limit) ? f.since + limit->real() * 1e-3 : kForever, to = std::max(f.clock, std::min({c.m.pins.seen(), c.m.limit, end}));
+    double       t     = kForever;
+    if (w.rising) t = std::min(t, c.m.pins.edge(w.gpio, true, f.clock, to));
+    if (w.falling) t = std::min(t, c.m.pins.edge(w.gpio, false, f.clock, to));
+    if (t <= to) f.clock = std::max(f.clock, t) + 5e-5;  // (the system wakes the program up)
+    else f.clock = to;
+    if (t > to && to < end) return Did::Again;
+    f.stage = 0;
+    return c.give(t <= to ? w.arg : Value::none());
+}
+const std::vector<Entry> kGpio = {
+    {"setmode", gSetmode, 0, 0}, {"setup", gSetup, 0, 0}, {"output", gOutput, 0, 0}, {"input", gInput, 0, 0}, {"cleanup", gCleanup, 0, 0}, {"PWM", gPwm, 0, 0},
+    {"setwarnings", [](Call& c) { return c.nothing(); }, 0, 0},
+    {"getmode", [](Call& c) { return c.give(c.m.numbering == 0 ? Value::none() : Value::of(c.m.numbering == 1 ? kBcm : kBoard)); }, 0, 0},
+    {"add_event_detect", gDetect, 0, 0}, {"add_event_callback", gAddCallback, 0, 0}, {"remove_event_detect", gRemove, 0, 0}, {"event_detected", gDetected, 0, 0}, {"wait_for_edge", gWait, 0, 0},
+    {"BCM", nullptr, kBcm, 'i'}, {"BOARD", nullptr, kBoard, 'i'}, {"OUT", nullptr, kOut, 'i'}, {"IN", nullptr, kInput, 'i'}, {"HIGH", nullptr, 1, 'i'}, {"LOW", nullptr, 0, 'i'},
+    {"PUD_OFF", nullptr, kPudOff, 'i'}, {"PUD_DOWN", nullptr, kPudDown, 'i'}, {"PUD_UP", nullptr, kPudUp, 'i'}, {"RISING", nullptr, kRising, 'i'}, {"FALLING", nullptr, kFalling, 'i'},
+    {"BOTH", nullptr, kBoth, 'i'}};
+
+// ---- machine (MicroPython) ---------------------------------------------------------------------------------------------------------------------
+// Pin: flag[0]: it is an output, flag[1]: the level that it puts out.
+bool machinePin(Call& c, const Value* v, int& gpio) {
+    if (v && v->is(Sort::Gadget) && static_cast<Gadget*>(v->o)->thing == Thing::Pin) return gpio = static_cast<Gadget*>(v->o)->pins[0], true;
+    if (!pinIn(c, v, gpio)) return c.raise("ValueError", "invalid pin: " + (v ? c.m.show(*v) : "none")), false;
+    return true;
+}
+bool setPin(Call& c, Gadget& g, int first) {  // mode, pull, value
+    const Value *mode = c.get(first, "mode"), *pull = c.get(first + 1, "pull"), *value = c.get(-1, "value");
+    if (given(value)) g.flag[1] = c.m.truth(*value);
+    if (!given(mode)) return true;
+    c.f.clock += c.m.pace.pin;
+    g.flag[0] = mode->real() == 1.0;
+    if (g.flag[0] && !c.m.pins.canOutput(g.pins[0])) return c.raise("ValueError", pinName(c.m, g.pins[0]) + " is an input only"), false;
+    if (g.flag[0]) put(c.m, g.pins[0], g.flag[1], c.f.clock);
+    else listen(c.m, g.pins[0], given(pull) ? (pull->real() == 1.0 ? PinHost::Up : pull->real() == 2.0 ? PinHost::Down : PinHost::None) : PinHost::None, c.f.clock);
+    return true;
+}
+Did mPin(Call& c) {
+    int gpio;
+    if (!machinePin(c, c.get(0, "id"), gpio)) return Did::Raise;
+    Gadget* g  = fresh(c, Thing::Pin, "Pin");
+    g->pins[0] = gpio;
+    return setPin(c, *g, 1) ? Did::Done : Did::Raise;
+}
+void pinTo(Call& c, bool high) {
+    Gadget& g = mine(c);
+    c.f.clock += c.m.pace.pin;
+    g.flag[1] = high;
+    if (g.flag[0]) put(c.m, g.pins[0], high, c.f.clock);
+}
+Did mValue(Call& c) {
+    Gadget& g = mine(c);
+    if (c.n > 0) return pinTo(c, c.m.truth(c.pos[0])), c.nothing();
+    if (c.m.pins.seen() < c.f.clock) return Did::Again;
+    const bool high = c.m.pins.level(g.pins[0], c.f.clock);
+    c.f.clock += c.m.pace.pin;
+    return c.give(Value::of(high ? 1 : 0));
+}
+Did mOn(Call& c) { return pinTo(c, true), c.nothing(); }
+Did mOff(Call& c) { return pinTo(c, false), c.nothing(); }
+Did mToggle(Call& c) { return pinTo(c, !mine(c).flag[1]), c.nothing(); }
+Did mInit(Call& c) { return setPin(c, mine(c), 0) ? c.nothing() : Did::Raise; }
+Did mIrq(Call& c) {
+    Gadget&      g    = mine(c);
+    const Value* fn   = c.get(0, "handler");
+    const int    when = static_cast<int>(c.whole(1, "trigger", 12));
+    c.f.clock += c.m.pace.pin;
+    c.m.stopWatches(g.pins[0]);
+    if (!given(fn)) return c.nothing();
+    if (!isCall(fn)) return c.raise("TypeError", "handler must be a function, without brackets after its name");
+    Watch w;
+    w.gpio = g.pins[0], w.rising = (when & 8) != 0, w.falling = (when & 4) != 0, w.call = *fn, w.arg = c.self;
+    c.m.addWatch(w);
+    return c.nothing();
+}
+// PWM: num[0]: the share that it is high, num[4]: Hz
+bool pwmPin(Call& c, Gadget& g) {
+    if (!(g.num[4] > 0.0) || g.pins[0] < 0) return true;
+    if (g.num[4] > 62.5e6 || g.num[4] < 1.0) return c.raise("ValueError", g.num[4] < 1.0 ? "freq too small" : "freq too large"), false;
+    if (c.m.pins.pwm(g.pins[0], g.num[4], std::clamp(g.num[0], 0.0, 1.0), c.f.clock)) c.m.acted(c.f.clock);
+    return true;
+}
+bool setPwm(Call& c, Gadget& g, int first) {
+    g.num[4] = c.num(first, "freq", g.num[4]);
+    if (given(c.get(-1, "duty_u16"))) g.num[0] = c.num(-1, "duty_u16", 0.0) / 65535.0;
+    if (given(c.get(-1, "duty"))) g.num[0] = c.num(-1, "duty", 0.0) / 1023.0;
+    if (given(c.get(-1, "duty_ns"))) g.num[0] = c.num(-1, "duty_ns", 0.0) * 1e-9 * g.num[4];
+    c.f.clock += c.m.pace.pin;
+    return pwmPin(c, g);
+}
+Did mPwm(Call& c) {
+    int gpio;
+    if (!machinePin(c, c.get(0, "dest"), gpio)) return Did::Raise;
+    if (!c.m.pins.canPwm(gpio)) return c.raise("ValueError", pinName(c.m, gpio) + " cannot do PWM");
+    Gadget* g  = fresh(c, Thing::PinPwm, "PWM");
+    g->pins[0] = gpio;
+    return setPwm(c, *g, 1) ? Did::Done : Did::Raise;
+}
+template <int Which>  // 0: Hz, 1: of 65535, 2: of 1023, 3: ns
+Did mPwmSet(Call& c) {
+    Gadget& g = mine(c);
+    if (c.n == 0) {
+        const double x = Which == 0 ? g.num[4] : Which == 1 ? g.num[0] * 65535.0 : Which == 2 ? g.num[0] * 1023.0 : g.num[4] > 0.0 ? g.num[0] / g.num[4] * 1e9 : 0.0;
+        return c.give(Value::of(static_cast<long long>(x + 0.5)));
+    }
+    if (!c.pos[0].number()) return c.raise("TypeError", std::string("a number is needed, not ") + c.m.typeName(c.pos[0]));
+    if constexpr (Which != 0) {
+        if (c.pos[0].t == Value::tFloat) return c.raise("TypeError", "can't convert float to int");
+    }
+    const double x = c.pos[0].real();
+    if constexpr (Which == 0) g.num[4] = x;
+    else g.num[0] = Which == 1 ? x / 65535.0 : Which == 2 ? x / 1023.0 : x * 1e-9 * g.num[4];
+    c.f.clock += c.m.pace.pin;
+    return pwmPin(c, g) ? c.nothing() : Did::Raise;
+}
+Did mPwmEnd(Call& c) { return c.f.clock += c.m.pace.pin, put(c.m, mine(c).pins[0], false, c.f.clock), c.nothing(); }
+Did mPwmInit(Call& c) { return setPwm(c, mine(c), 0) ? c.nothing() : Did::Raise; }
+
+// ADC: num[0]: the share of the pins' voltage that is its full scale, num[1]: bits of read(); flag[0]: the thermometer in the chip
+Did mAdc(Call& c) {
+    const Value* v = c.get(0, "pin");
+    int          gpio = -1;
+    bool         inside = false;
+    if (v && v->whole() && v->i < 5 && c.m.pins.exists(26) && !c.m.pins.canAdc(static_cast<int>(v->i))) inside = v->i == 4, gpio = inside ? 26 : 26 + static_cast<int>(v->i);  // Pico: 0 to 3 are channels
+    else if (!machinePin(c, v, gpio)) return Did::Raise;
+    if (!inside && !c.m.pins.canAdc(gpio)) return c.raise("ValueError", pinName(c.m, gpio) + " does not have ADC capabilities");
+    c.f.clock += c.m.pace.pin;
+    const Value* atten = c.get(-1, "atten");
+    static const double kFull[] = {1.0 / 3.3, 1.34 / 3.3, 2.0 / 3.3, 1.0};
+    const bool   esp32 = c.m.pins.canDac(25);
+    Gadget*      g     = fresh(c, Thing::PinAdc, "ADC");
+    g->pins[0] = gpio, g->flag[0] = inside, g->num[1] = 12.0;
+    g->num[0]  = esp32 ? kFull[given(atten) ? std::clamp(static_cast<int>(atten->real()), 0, 3) : 0] : 1.0;
+    if (!inside) listen(c.m, gpio, PinHost::None, c.f.clock);
+    return Did::Done;
+}
+Did sample(Call& c, double& share) {
+    Gadget& g = mine(c);
+    if (c.m.pins.seen() < c.f.clock) return Did::Again;
+    share = g.flag[0] ? 0.706 / 3.3 : std::min(1.0, c.m.pins.share(g.pins[0], c.f.clock) / g.num[0]);  // (the chip is at 27 °C)
+    c.f.clock += c.m.pace.adc;
+    return Did::Done;
+}
+template <int Which>  // 0: 16 bits, 1: its own bits, 2: µV
+Did mRead(Call& c) {
+    double    share;
+    const Did d = sample(c, share);
+    if (d != Did::Done) return d;
+    const int raw = std::min(4095, static_cast<int>(share * 4096.0));
+    if constexpr (Which == 0) return c.give(Value::of(raw << 4 | raw >> 8));
+    if constexpr (Which == 1) return c.give(Value::of(raw >> (12 - static_cast<int>(mine(c).num[1]))));
+    return c.give(Value::of(static_cast<long long>(raw / 4096.0 * mine(c).num[0] * c.m.pace.volts * 1e6)));
+}
+Did mAtten(Call& c) {
+    static const double kFull[] = {1.0 / 3.3, 1.34 / 3.3, 2.0 / 3.3, 1.0};
+    mine(c).num[0] = kFull[std::clamp(static_cast<int>(c.whole(0, "atten", 0)), 0, 3)];
+    return c.nothing();
+}
+Did mWidth(Call& c) { return mine(c).num[1] = static_cast<double>(std::clamp(c.whole(0, "bits", 12), 9ll, 12ll)), c.nothing(); }
+Did mDac(Call& c) {
+    int gpio;
+    if (!machinePin(c, c.get(0, "pin"), gpio)) return Did::Raise;
+    if (!c.m.pins.canDac(gpio)) return c.raise("ValueError", pinName(c.m, gpio) + " has no analogue output");
+    fresh(c, Thing::PinDac, "DAC")->pins[0] = gpio;
+    return Did::Done;
+}
+Did mDacWrite(Call& c) {
+    c.f.clock += 1e-5;
+    const long long v = c.whole(0, "value", -1);
+    if (v < 0 || v > 255) return c.raise("ValueError", "the value must be from 0 to 255");
+    if (c.m.pins.analog(mine(c).pins[0], static_cast<double>(v) / 255.0, c.f.clock)) c.m.acted(c.f.clock);
+    return c.nothing();
+}
+bool startTimer(Call& c, const Value& self) {
+    Gadget&      g  = *static_cast<Gadget*>(self.o);
+    const Value *fn = c.get(-1, "callback"), *hz = c.get(-1, "freq"), *ms = c.get(-1, "period");
+    if (!isCall(fn)) return true;  // (made now, started later)
+    const double s = given(hz) ? 1.0 / hz->real() : given(ms) ? ms->real() * 1e-3 : 0.0;
+    if (!(s >= 1e-5)) return c.raise("ValueError", "period (in ms) or freq (in Hz) is needed"), false;
+    c.m.stopJobs(&g);
+    g.call[0] = *fn;
+    Job j;
+    j.kind = Job::Timer, j.gadget = self, j.part[0] = s, j.when = c.f.clock + s;
+    j.left = c.whole(-1, "mode", 1) == 0 ? 1 : -1;
+    c.m.addJob(j);
+    return true;
+}
+Did mTimer(Call& c) {
+    fresh(c, Thing::Timer, "Timer");
+    const Value self = c.out;
+    return startTimer(c, self) ? Did::Done : Did::Raise;
+}
+Did mTimerInit(Call& c) { return startTimer(c, c.self) ? c.nothing() : Did::Raise; }
+Did mTimerEnd(Call& c) { return c.m.stopJobs(&mine(c)), c.nothing(); }
+// How long a pin stays at a level, in microseconds; 'none' if it does not come, 'cut' if it does not end.
+Did pulse(Call& c, int gpio, bool high, double most, double& us, bool fromEdge) {
+    Fiber& f = c.f;
+    if (f.stage == 0) f.stage = 1, f.since = f.clock;
+    if (f.stage == 1 && fromEdge) {  // Arduino: a pulse that is under way already does not count
+        const int r = comes(c.m, f, gpio, !high, f.since + most);
+        if (r == 0) return Did::Again;
+        if (r < 0) return f.stage = 0, us = -2.0, Did::Done;
+        f.stage = 2;
+    }
+    if (f.stage <= 2) {
+        const int r = comes(c.m, f, gpio, high, f.since + most);
+        if (r == 0) return Did::Again;
+        if (r < 0) return f.stage = 0, us = -2.0, Did::Done;
+        f.stage = 3, f.since = f.clock;
+    }
+    const int r = comes(c.m, f, gpio, !high, f.since + most);
+    if (r == 0) return Did::Again;
+    us      = r < 0 ? -1.0 : (f.clock - f.since) * 1e6;
+    f.stage = 0;
+    return Did::Done;
+}
+Did mPulse(Call& c) {
+    int    gpio;
+    double us;
+    if (!machinePin(c, c.get(0, nullptr), gpio)) return Did::Raise;
+    const Did d = pulse(c, gpio, c.whole(1, nullptr, 1) != 0, c.num(2, nullptr, 1e6) * 1e-6, us, false);
+    return d == Did::Done ? c.give(Value::of(static_cast<long long>(us))) : d;
+}
+Did mNone(Call& c) { return c.raise("NotImplementedError", "this part of 'machine' is not simulated"); }
+const std::vector<Entry> kMachine = {
+    {"Pin", mPin, 0, 0}, {"PWM", mPwm, 0, 0}, {"ADC", mAdc, 0, 0}, {"DAC", mDac, 0, 0}, {"Timer", mTimer, 0, 0}, {"time_pulse_us", mPulse, 0, 0},
+    {"reset", [](Call& c) { return c.raise("SystemExit", ""); }, 0, 0}, {"freq", [](Call& c) { return c.give(Value::of(125000000)); }, 0, 0},
+    {"idle", [](Call& c) { return c.f.clock += 1e-5, c.nothing(); }, 0, 0}, {"SPI", mNone, 0, 0}, {"I2C", mNone, 0, 0}, {"UART", mNone, 0, 0}, {"SoftI2C", mNone, 0, 0}, {"SoftSPI", mNone, 0, 0}};
+
+// ---- Threads, events, locks ---------------------------------------------------------------------------------------------------------------------------
+Did hStart(Call& c) {  // flag[0]: a daemon, flag[1]: a Timer; num[0]: its delay
+    Gadget&            g = mine(c);
+    std::vector<Value> args;
+    if (g.flag[2]) return c.raise("RuntimeError", "threads can only be started once");
+    if (given(&g.call[1])) args = static_cast<List*>(g.call[1].o)->v;
+    if (args.size() > static_cast<size_t>(kMostArguments)) return c.raise("TypeError", "too many arguments");
+    g.flag[2] = true;
+    c.f.clock += 1e-4;
+    Fiber* f  = c.m.spawn(g.call[0], std::move(args), c.f.clock + g.num[0]);
+    f->handle = c.self;
+    f->daemon = g.flag[0] && !g.flag[1];
+    return c.nothing();
+}
+Fiber* running(const Call& c) {
+    for (const auto& f : c.m.fibers)
+        if (!f->done && f->handle.is(Sort::Gadget) && f->handle.o == c.self.o) return f.get();
+    return nullptr;
+}
+Did hJoin(Call& c) {
+    const double most = c.num(0, "timeout", kForever);
+    if (c.f.stage == 0) c.f.stage = 1, c.f.since = c.f.clock;
+    if (running(c) && !waits(c.m, c.f, c.f.since + most)) return Did::Again;
+    c.f.stage = 0;
+    return c.nothing();
+}
+Did hAlive(Call& c) { return c.give(Value::of(running(c) != nullptr)); }
+Did hCancel(Call& c) {
+    if (Fiber* f = running(c)) f->done = true;
+    return c.nothing();
+}
+Did eSet(Call& c) { return mine(c).flag[0] = true, c.nothing(); }
+Did eClear(Call& c) { return mine(c).flag[0] = false, c.nothing(); }
+Did eIsSet(Call& c) { return c.give(Value::of(mine(c).flag[0])); }
+Did eWait(Call& c) {
+    const double most = c.num(0, "timeout", kForever);
+    if (c.f.stage == 0) c.f.stage = 1, c.f.since = c.f.clock;
+    if (!mine(c).flag[0] && !waits(c.m, c.f, c.f.since + most)) return Did::Again;
+    c.f.stage = 0;
+    return c.give(Value::of(mine(c).flag[0]));
+}
+Did kAcquire(Call& c) {
+    if (mine(c).flag[0]) {
+        if (c.n > 0 && !c.m.truth(c.pos[0])) return c.give(Value::of(false));
+        return waits(c.m, c.f, kForever), Did::Again;
+    }
+    return mine(c).flag[0] = true, c.give(Value::of(true));
+}
+Did kRelease(Call& c) { return mine(c).flag[0] = false, c.nothing(); }
+
+// ---- Arduino ---------------------------------------------------------------------------------------------------------------------------------------------
+int aPin(const Call& c, int i) { return static_cast<int>(c.whole(i, nullptr, -1)); }
+bool good(Call& c, int gpio) { return c.m.pins.exists(gpio) || (c.raise("ValueError", "this board has no pin " + std::to_string(gpio)), false); }
+Did aMode(Call& c) {
+    const int p = aPin(c, 0), how = aPin(c, 1);
+    if (!good(c, p)) return Did::Raise;
+    c.f.clock += c.m.pace.pin;
+    drop(c.m.outs, p);
+    if (how == 1) {
+        if (!c.m.pins.canOutput(p)) return c.raise("ValueError", "pin " + std::to_string(p) + " is an input only");
+        c.m.outs.push_back(p);
+        put(c.m, p, has(c.m.ins, p), c.f.clock);  // (what was written before counts now)
+    } else {
+        listen(c.m, p, how == 2 ? PinHost::Up : how == 3 ? PinHost::Down : PinHost::None, c.f.clock);
+    }
+    return c.nothing();
+}
+Did aWrite(Call& c) {
+    const int  p    = aPin(c, 0);
+    const bool high = c.whole(1, nullptr, 0) != 0;
+    if (!good(c, p)) return Did::Raise;
+    c.f.clock += c.m.pace.pin;
+    drop(c.m.ins, p);
+    if (high) c.m.ins.push_back(p);
+    if (has(c.m.outs, p)) put(c.m, p, high, c.f.clock);
+    else if (c.m.pace.intBits == 16) listen(c.m, p, high ? PinHost::Up : PinHost::None, c.f.clock);  // an AVR's input: this switches its pull-up resistor
+    return c.nothing();
+}
+Did aRead(Call& c) {
+    const int p = aPin(c, 0);
+    if (!good(c, p)) return Did::Raise;
+    if (c.m.pins.seen() < c.f.clock) return Did::Again;
+    const bool high = c.m.pins.level(p, c.f.clock);
+    c.f.clock += c.m.pace.pin;
+    return c.give(Value::of(high ? 1 : 0));
+}
+Did aAnalogRead(Call& c) {
+    int p = aPin(c, 0);
+    if (c.m.pace.intBits == 16 && p < 8) p += 14;  // analogRead(0) is A0
+    if (!c.m.pins.exists(p) || !c.m.pins.canAdc(p)) return c.raise("ValueError", "pin " + std::to_string(p) + " cannot measure a voltage");
+    if (c.m.pins.seen() < c.f.clock) return Did::Again;
+    const int full = 1 << c.m.pace.adcBits;
+    const int raw  = std::clamp(static_cast<int>(c.m.pins.share(p, c.f.clock) * full), 0, full - 1);
+    c.f.clock += c.m.pace.adc;
+    return c.give(Value::of(raw));
+}
+Did aAnalogWrite(Call& c) {
+    const int p = aPin(c, 0), full = (1 << c.m.pace.pwmBits) - 1, v = static_cast<int>(std::clamp(c.whole(1, nullptr, 0), 0ll, static_cast<long long>(full)));
+    if (!good(c, p)) return Did::Raise;
+    c.f.clock += 2.0 * c.m.pace.pin;
+    drop(c.m.outs, p), c.m.outs.push_back(p);
+    if (c.m.pins.canDac(p)) {
+        if (c.m.pins.analog(p, v / static_cast<double>(full), c.f.clock)) c.m.acted(c.f.clock);
+    } else if (v == 0 || v == full || !c.m.pins.canPwm(p)) {
+        put(c.m, p, v > full / 2, c.f.clock);
+    } else if (c.m.pins.pwm(p, c.m.pins.ownHertz(p), v / static_cast<double>(full), c.f.clock)) {
+        c.m.acted(c.f.clock);
+    }
+    return c.nothing();
+}
+Did aDacWrite(Call& c) {
+    const int p = aPin(c, 0);
+    if (!c.m.pins.canDac(p)) return c.raise("ValueError", "pin " + std::to_string(p) + " has no analogue output");
+    c.f.clock += 1e-5;
+    if (c.m.pins.analog(p, static_cast<double>(std::clamp(c.whole(1, nullptr, 0), 0ll, 255ll)) / 255.0, c.f.clock)) c.m.acted(c.f.clock);
+    return c.nothing();
+}
+Did aTone(Call& c) {
+    const int    p     = aPin(c, 0);
+    const double hertz = c.num(1, nullptr, 0.0);
+    if (!good(c, p)) return Did::Raise;
+    c.f.clock += 2.0 * c.m.pace.pin;
+    drop(c.m.outs, p), c.m.outs.push_back(p);
+    if (hertz > 0.0 ? c.m.pins.pwm(p, hertz, 0.5, c.f.clock) : c.m.pins.output(p, false, c.f.clock)) c.m.acted(c.f.clock);
+    c.m.jobs.erase(std::remove_if(c.m.jobs.begin(), c.m.jobs.end(), [p](const Job& j) { return j.kind == Job::Silence && j.step == p; }), c.m.jobs.end());
+    if (c.n > 2 && c.whole(2, nullptr, 0) > 0) {
+        Job j;
+        j.kind = Job::Silence, j.step = p, j.when = c.f.clock + c.num(2, nullptr, 0.0) * 1e-3;
+        c.m.addJob(j);
+    }
+    return c.nothing();
+}
+Did aNoTone(Call& c) { return c.f.clock += c.m.pace.pin, put(c.m, aPin(c, 0), false, c.f.clock), c.nothing(); }
+Did aPulseIn(Call& c) {
+    double us;
+    if (!good(c, aPin(c, 0))) return Did::Raise;
+    const Did d = pulse(c, aPin(c, 0), c.whole(1, nullptr, 1) != 0, c.num(2, nullptr, 1e6) * 1e-6, us, true);
+    return d == Did::Done ? c.give(Value::of(static_cast<long long>(std::max(0.0, us)))) : d;
+}
+template <int Unit>
+Did aDelay(Call& c) { return c.f.clock += static_cast<double>(std::max(0ll, c.whole(0, nullptr, 0))) * (Unit == 0 ? 1e-3 : 1e-6), c.nothing(); }
+template <int Unit>
+Did aNow(Call& c) {
+    const double us = (c.f.clock - c.m.began) * 1e6;
+    if constexpr (Unit == 0) return c.give(Value::of(static_cast<long long>(us * 1e-3)));
+    else return c.give(Value::of(static_cast<long long>(c.m.pace.intBits == 16 ? std::floor(us / 4.0) * 4.0 : us)));  // (an Uno counts in steps of 4 us)
+}
+Did aRandom(Call& c) {
+    const long long a = c.n > 1 ? c.whole(0, nullptr, 0) : 0, b = c.n > 1 ? c.whole(1, nullptr, 0) : c.whole(0, nullptr, 0);
+    return c.give(Value::of(b <= a ? a : a + static_cast<long long>(c.m.random() * static_cast<double>(b - a))));
+}
+Did aRandomSeed(Call& c) { return c.m.seed = 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(c.whole(0, nullptr, 0)) * 0xD1342543DE82EF95ull + 1u), c.nothing(); }
+Did aToInterrupt(Call& c) {
+    const int p = aPin(c, 0);
+    return c.give(Value::of(c.m.pace.intBits != 16 ? p : p == 2 ? 0 : p == 3 ? 1 : -1));
+}
+Did aAttach(Call& c) {
+    const int n = aPin(c, 0), how = aPin(c, 2), p = c.m.pace.intBits != 16 ? n : n == 0 ? 2 : n == 1 ? 3 : -1;
+    if (p < 0 || !c.m.pins.exists(p)) return c.raise("ValueError", "this pin cannot interrupt a program (on an Uno only pins 2 and 3 can)");
+    c.f.clock += c.m.pace.pin;
+    c.m.stopWatches(p);
+    Watch w;
+    w.gpio = p, w.rising = how == 1 || how == 3, w.falling = how == 1 || how == 2, w.call = c.pos[1];
+    c.m.addWatch(w);
+    return c.nothing();
+}
+Did aDetach(Call& c) {
+    const int n = aPin(c, 0);
+    return c.m.stopWatches(c.m.pace.intBits != 16 ? n : n == 0 ? 2 : 3), c.nothing();
+}
+// ESP32's PWM: ledcAttach(pin, Hz, bits), ledcWrite(pin, duty)
+Did aLedcAttach(Call& c) {
+    const int p = aPin(c, 0);
+    if (!good(c, p)) return Did::Raise;
+    c.m.globals[static_cast<size_t>(c.m.name(".ledc" + std::to_string(p)))] = c.m.list({Value::of(c.num(1, nullptr, 1000.0)), Value::of(c.whole(2, nullptr, 8))});
+    return c.give(Value::of(1));
+}
+Did aLedcWrite(Call& c) {
+    const int    p = aPin(c, 0);
+    const Value& v = c.m.globals[static_cast<size_t>(c.m.name(".ledc" + std::to_string(p)))];
+    if (!v.is(Sort::List)) return c.raise("ValueError", "ledcAttach(pin, frequency, bits) must come first");
+    const auto&  k    = static_cast<List*>(v.o)->v;
+    const double full = std::pow(2.0, static_cast<double>(k[1].i));
+    c.f.clock += c.m.pace.pin;
+    if (c.m.pins.pwm(p, k[0].f, std::min(1.0, c.num(1, nullptr, 0.0) / full), c.f.clock)) c.m.acted(c.f.clock);
+    return c.give(Value::of(1));
+}
+template <int Bits>
+Did aResolution(Call& c) { return (Bits == 0 ? c.m.pace.adcBits : c.m.pace.pwmBits) = static_cast<int>(std::clamp(c.whole(0, nullptr, 8), 1ll, 16ll)), c.nothing(); }
+
+// Servo.h: num[1], [2]: the pulse at 0 and 180 degrees (us), num[0]: the pulse now
+void aim(Call& c, Gadget& g) {
+    if (g.pins[0] >= 0 && c.m.pins.pwm(g.pins[0], 50.0, g.num[0] / 20000.0, c.f.clock)) c.m.acted(c.f.clock);
+}
+Did vAttach(Call& c) {
+    Gadget& g = mine(c);
+    if (!good(c, aPin(c, 0))) return Did::Raise;
+    c.f.clock += c.m.pace.pin;
+    g.pins[0] = aPin(c, 0), g.num[1] = c.num(1, nullptr, 544.0), g.num[2] = c.num(2, nullptr, 2400.0);
+    if (g.num[0] == 0.0) g.num[0] = 1500.0;
+    return aim(c, g), c.give(Value::of(0));
+}
+Did vWrite(Call& c) {
+    Gadget&      g = mine(c);
+    const double x = c.num(0, nullptr, 0.0);
+    c.f.clock += c.m.pace.pin;
+    g.num[0] = x >= 544.0 ? x : g.num[1] + std::clamp(x, 0.0, 180.0) / 180.0 * (g.num[2] - g.num[1]);
+    return aim(c, g), c.nothing();
+}
+Did vMicros(Call& c) { return c.f.clock += c.m.pace.pin, mine(c).num[0] = c.num(0, nullptr, 1500.0), aim(c, mine(c)), c.nothing(); }
+Did vRead(Call& c) {
+    const Gadget& g = mine(c);
+    return c.give(Value::of(static_cast<long long>((g.num[0] - g.num[1]) / std::max(1.0, g.num[2] - g.num[1]) * 180.0 + 0.5)));
+}
+Did vDetach(Call& c) {
+    Gadget& g = mine(c);
+    c.f.clock += c.m.pace.pin;
+    put(c.m, g.pins[0], false, c.f.clock);
+    g.pins[0] = -1;
+    return c.nothing();
+}
+
+// Serial: 64 characters wait in the chip; whoever prints more has to wait until they are out.
+Did say(Call& c, const std::string& s) {
+    c.m.print(s);
+    const double one = 10.0 / c.m.baud;
+    c.m.sent = std::max(c.m.sent, c.f.clock) + one * static_cast<double>(s.size());
+    c.f.clock = std::max(c.f.clock + 1e-6 * static_cast<double>(s.size()), c.m.sent - 64.0 * one);
+    return c.give(Value::of(static_cast<long long>(s.size())));
+}
+std::string said(Call& c) {
+    if (c.n < 1) return "";
+    const Value& v = c.pos[0];
+    char         b[80];
+    if (v.t == Value::tFloat) {
+        if (std::isnan(v.f)) return "nan";
+        if (std::isinf(v.f)) return "inf";
+        std::snprintf(b, sizeof b, "%.*f", static_cast<int>(std::clamp(c.whole(1, nullptr, 2), 0ll, 20ll)), v.f);
+        return b;
+    }
+    const long long base = c.whole(1, nullptr, 10);
+    if (v.whole() && c.n > 1 && (base == 2 || base == 8 || base == 16)) {
+        bool ok;
+        return c.m.format(Value::of(v.i & 0xFFFFFFFFll), base == 2 ? "b" : base == 8 ? "o" : "X", ok);
+    }
+    return v.t == Value::tBool ? std::string(v.i ? "1" : "0") : c.m.show(v);
+}
+Did yBegin(Call& c) { return c.m.baud = std::clamp(c.num(0, nullptr, 9600.0), 300.0, 4e6), c.nothing(); }
+Did yPrint(Call& c) { return say(c, said(c)); }
+Did yPrintln(Call& c) { return say(c, said(c) + "\r\n"); }
+Did yWrite(Call& c) { return say(c, c.n > 0 && c.pos[0].whole() ? std::string(1, static_cast<char>(c.pos[0].i)) : said(c)); }
+Did yAvailable(Call& c) { return c.f.clock += 1e-6, c.give(Value::of(static_cast<long long>(c.m.typed.size()))); }
+Did yRead(Call& c) {
+    c.f.clock += 1e-6;
+    if (c.m.typed.empty()) return c.give(Value::of(-1));
+    const char k = c.m.typed[0];
+    if (c.f.stage == 0) c.m.typed.erase(0, 1);
+    return c.give(Value::of(static_cast<int>(static_cast<unsigned char>(k))));
+}
+Did yPeek(Call& c) { return c.give(Value::of(c.m.typed.empty() ? -1 : static_cast<int>(static_cast<unsigned char>(c.m.typed[0])))); }
+// Text up to a character, or all of it; a real one waits for a second in case that more comes.
+std::string taken(Call& c, const std::string& until) {
+    const size_t      at = until.empty() ? std::string::npos : c.m.typed.find(until);
+    const std::string s  = c.m.typed.substr(0, at);
+    c.m.typed.erase(0, at == std::string::npos ? at : at + until.size());
+    if (at == std::string::npos) c.f.clock += 1.0;
+    return s;
+}
+Did yReadString(Call& c) { return c.give(c.m.str(taken(c, ""))); }
+Did yReadUntil(Call& c) {
+    const Value* v = c.get(0, nullptr);
+    return c.give(c.m.str(taken(c, isText(v) ? text(*v) : std::string(1, static_cast<char>(v ? v->i : '\n')))));
+}
+template <bool Whole>
+Did yParse(Call& c) {
+    std::string& s = c.m.typed;
+    const size_t a = s.find_first_of("-0123456789");
+    if (a == std::string::npos) return s.clear(), c.f.clock += 1.0, c.give(Whole ? Value::of(0) : Value::of(0.0));
+    size_t b = a + 1;
+    while (b < s.size() && ((s[b] >= '0' && s[b] <= '9') || (!Whole && s[b] == '.'))) ++b;
+    const double x = std::atof(s.substr(a, b - a).c_str());
+    s.erase(0, b);
+    return c.give(Whole ? Value::of(static_cast<long long>(x)) : Value::of(x));
+}
+Did yFlush(Call& c) { return c.f.clock = std::max(c.f.clock, c.m.sent), c.nothing(); }
+Did yPrintf(Call& c) {  // (the ESP32 has it)
+    std::string out;
+    if (!formatC(c.m, text(c.pos[0]), std::vector<Value>(c.pos + 1, c.pos + c.n), out)) return Did::Raise;
+    return say(c, out);
+}
+Did aNothing(Call& c) { return c.nothing(); }
+
+struct Named {
+    const char* name;
+    NativeFn    fn;
+};
+const Named kArduino[] = {
+    {"pinMode", aMode}, {"digitalWrite", aWrite}, {"digitalRead", aRead}, {"analogRead", aAnalogRead}, {"analogWrite", aAnalogWrite}, {"dacWrite", aDacWrite}, {"tone", aTone},
+    {"noTone", aNoTone}, {"pulseIn", aPulseIn}, {"delay", aDelay<0>}, {"delayMicroseconds", aDelay<1>}, {"millis", aNow<0>}, {"micros", aNow<1>}, {"random", aRandom},
+    {"randomSeed", aRandomSeed}, {"digitalPinToInterrupt", aToInterrupt}, {"attachInterrupt", aAttach}, {"detachInterrupt", aDetach}, {"ledcAttach", aLedcAttach}, {"ledcWrite", aLedcWrite},
+    {"analogReadResolution", aResolution<0>}, {"analogWriteResolution", aResolution<1>}, {"noInterrupts", aNothing}, {"interrupts", aNothing}, {"yield", aNothing}, {"analogReference", aNothing}};
+
+// ---- Which method belongs to what ------------------------------------------------------------------------------------------------------------------------------
+const struct {
+    Thing       thing;
+    const char* name;
+    NativeFn    fn;
+} kMethods[] = {
+    {Thing::Output, "on", zOn}, {Thing::Output, "off", zOff}, {Thing::Output, "toggle", zToggle}, {Thing::Output, "blink", zBlink}, {Thing::Output, "beep", zBlink},
+    {Thing::Pwm, "on", zOn}, {Thing::Pwm, "off", zOff}, {Thing::Pwm, "toggle", zToggle}, {Thing::Pwm, "blink", zBlink}, {Thing::Pwm, "pulse", zPulse},
+    {Thing::Rgb, "on", zOn}, {Thing::Rgb, "off", zOff}, {Thing::Rgb, "toggle", zToggle}, {Thing::Rgb, "blink", zBlink}, {Thing::Rgb, "pulse", zPulse},
+    {Thing::Tonal, "play", zPlay}, {Thing::Tonal, "stop", zHush},
+    {Thing::Button, "wait_for_press", zWait<true>}, {Thing::Button, "wait_for_release", zWait<false>}, {Thing::Button, "wait_for_active", zWait<true>},
+    {Thing::Button, "wait_for_inactive", zWait<false>}, {Thing::Button, "wait_for_motion", zWait<true>}, {Thing::Button, "wait_for_no_motion", zWait<false>},
+    {Thing::Button, "wait_for_line", zWait<true>}, {Thing::Button, "wait_for_no_line", zWait<false>},
+    {Thing::Motor, "forward", zDrive<1>}, {Thing::Motor, "backward", zDrive<-1>}, {Thing::Motor, "stop", zDrive<0>}, {Thing::Motor, "reverse", zDrive<2>},
+    {Thing::Servo, "min", zTurn<-1>}, {Thing::Servo, "mid", zTurn<0>}, {Thing::Servo, "max", zTurn<1>}, {Thing::Servo, "detach", zTurn<9>},
+    {Thing::Spi, "open", pOpen}, {Thing::Spi, "xfer", pTransfer}, {Thing::Spi, "xfer2", pTransfer},
+    {Thing::GpioPwm, "start", gStart}, {Thing::GpioPwm, "stop", gStop}, {Thing::GpioPwm, "ChangeDutyCycle", gDuty}, {Thing::GpioPwm, "ChangeFrequency", gFrequency},
+    {Thing::Pin, "value", mValue}, {Thing::Pin, "__call__", mValue}, {Thing::Pin, "on", mOn}, {Thing::Pin, "high", mOn}, {Thing::Pin, "off", mOff}, {Thing::Pin, "low", mOff},
+    {Thing::Pin, "toggle", mToggle}, {Thing::Pin, "init", mInit}, {Thing::Pin, "irq", mIrq},
+    {Thing::PinPwm, "freq", mPwmSet<0>}, {Thing::PinPwm, "duty_u16", mPwmSet<1>}, {Thing::PinPwm, "duty", mPwmSet<2>}, {Thing::PinPwm, "duty_ns", mPwmSet<3>}, {Thing::PinPwm, "deinit", mPwmEnd},
+    {Thing::PinPwm, "init", mPwmInit},
+    {Thing::PinAdc, "read_u16", mRead<0>}, {Thing::PinAdc, "read", mRead<1>}, {Thing::PinAdc, "read_uv", mRead<2>}, {Thing::PinAdc, "atten", mAtten}, {Thing::PinAdc, "width", mWidth},
+    {Thing::PinDac, "write", mDacWrite}, {Thing::Timer, "init", mTimerInit}, {Thing::Timer, "deinit", mTimerEnd},
+    {Thing::Thread, "start", hStart}, {Thing::Thread, "join", hJoin}, {Thing::Thread, "is_alive", hAlive}, {Thing::Thread, "cancel", hCancel},
+    {Thing::Event, "set", eSet}, {Thing::Event, "clear", eClear}, {Thing::Event, "is_set", eIsSet}, {Thing::Event, "wait", eWait},
+    {Thing::Lock, "acquire", kAcquire}, {Thing::Lock, "release", kRelease}, {Thing::Lock, "locked", eIsSet}, {Thing::Lock, "__enter__", kAcquire}, {Thing::Lock, "__exit__", kRelease},
+    {Thing::ArduinoServo, "attach", vAttach}, {Thing::ArduinoServo, "write", vWrite}, {Thing::ArduinoServo, "writeMicroseconds", vMicros}, {Thing::ArduinoServo, "read", vRead},
+    {Thing::ArduinoServo, "detach", vDetach}, {Thing::ArduinoServo, "attached", [](Call& c) { return c.give(Value::of(mine(c).pins[0] >= 0 ? 1 : 0)); }},
+    {Thing::Serial, "begin", yBegin}, {Thing::Serial, "print", yPrint}, {Thing::Serial, "println", yPrintln}, {Thing::Serial, "write", yWrite}, {Thing::Serial, "available", yAvailable},
+    {Thing::Serial, "read", yRead}, {Thing::Serial, "peek", yPeek}, {Thing::Serial, "readString", yReadString}, {Thing::Serial, "readStringUntil", yReadUntil}, {Thing::Serial, "parseInt", yParse<true>},
+    {Thing::Serial, "parseFloat", yParse<false>}, {Thing::Serial, "flush", yFlush}, {Thing::Serial, "printf", yPrintf}, {Thing::Serial, "setTimeout", aNothing}, {Thing::Serial, "end", aNothing}};
+
+bool anyOf(const std::string& s, std::initializer_list<const char*> names) {
+    return std::any_of(names.begin(), names.end(), [&s](const char* n) { return s == n; });
+}
+
+}  // namespace
+
+bool formatC(Machine& m, std::string how, std::vector<Value> values, std::string& out) {
+    bool open = false;
+    for (size_t i = 0; i < how.size(); ++i) {
+        if (how[i] == '%') open = !open;
+        else if (open && (how[i] == 'l' || how[i] == 'h' || how[i] == 'z')) how.erase(i--, 1);  // %ld is %d here
+        else if (open && !std::strchr("-+ #0123456789.", how[i])) {
+            if (m.pace.intBits == 16 && std::strchr("feg", how[i])) how[i] = 's', values.push_back(Value());  // (marked: see below)
+            open = false;
+        }
+    }
+    if (std::any_of(values.begin(), values.end(), [](const Value& v) { return v.nothing(); })) {  // an Uno's printf writes a ? for numbers with decimals
+        values.erase(std::remove_if(values.begin(), values.end(), [](const Value& v) { return v.nothing(); }), values.end());
+        for (Value& v : values)
+            if (v.t == Value::tFloat) v = m.str("?");
+    }
+    Value r;
+    if (!m.binary(kMod, m.str(how), m.list(std::move(values), Sort::Tuple), r)) return false;
+    out = text(r);
+    return true;
+}
+
+const std::vector<Entry>& gpiozeroEntries() { return kGpiozero; }
+const std::vector<Entry>& gpioEntries() { return kGpio; }
+const std::vector<Entry>& machineEntries() { return kMachine; }
+const std::vector<Entry>& spidevEntries() { return kSpidev; }
+
+NativeFn arduinoFunction(const std::string& name) {
+    for (const Named& k : kArduino)
+        if (name == k.name) return k.fn;
+    return nullptr;
+}
+NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
+    for (const auto& k : kMethods)
+        if (k.thing == g.thing && name == k.name) return k.fn;
+    if (g.thing <= Thing::Distance || g.thing == Thing::Spi) {
+        if (name == "close" || name == "__exit__") return zClose;
+        if (name == "__enter__") return zEnter;
+    }
+    return nullptr;
+}
+
+// ---- What can be asked of them -------------------------------------------------------------------------------------------------------------------------------------
+Did gadgetAttribute(Machine& m, Fiber& f, Gadget& g, const std::string& name, Value& out) {
+    auto is = [&name](std::initializer_list<const char*> names) { return anyOf(name, names); };
+    auto give = [&out](Value v) { return out = std::move(v), Did::Done; };
+    auto oops = [&m](const char* cls, const std::string& s) { return m.thrown_ = m.exception(cls, s), Did::Raise; };
+    if (is({"pin"}) && g.thing <= Thing::Servo) return give(m.str(pinName(m, g.pins[0])));
+    if (is({"closed"})) return give(Value::of(g.pins[0] < 0));
+    if (g.thing <= Thing::Distance && g.pins[0] < 0 && gadgetMethod(g, name) == nullptr) return oops("RuntimeError", "this " + std::string(g.name) + " is closed");
+    switch (g.thing) {
+        case Thing::Output: case Thing::Pwm:
+            if (is({"value"})) return give(g.thing == Thing::Pwm ? Value::of(g.num[0]) : Value::of(g.num[0] > 0.5 ? 1 : 0));
+            if (is({"is_lit", "is_active"})) return give(Value::of(g.num[0] > 0.0));
+            if (is({"active_high"})) return give(Value::of(g.flag[0]));
+            if (is({"frequency"}) && g.thing == Thing::Pwm) return give(Value::of(g.num[4]));
+            break;
+        case Thing::Rgb:
+            if (is({"value", "color"})) return give(m.list({Value::of(g.num[0]), Value::of(g.num[1]), Value::of(g.num[2])}, Sort::Tuple));
+            if (is({"is_lit", "is_active"})) return give(Value::of(g.num[0] + g.num[1] + g.num[2] > 0.0));
+            if (is({"red"})) return give(Value::of(g.num[0]));
+            if (is({"green"})) return give(Value::of(g.num[1]));
+            if (is({"blue"})) return give(Value::of(g.num[2]));
+            break;
+        case Thing::Tonal:
+            if (is({"is_active"})) return give(Value::of(g.num[0] > 0.0));
+            if (is({"tone", "value"})) return give(g.num[0] > 0.0 ? Value::of(g.num[0]) : Value::none());
+            break;
+        case Thing::Button: {
+            if (is({"when_pressed", "when_activated", "when_motion", "when_line"})) return give(g.call[0].nothing() ? Value::none() : g.call[0]);
+            if (is({"when_released", "when_deactivated", "when_no_motion", "when_no_line"})) return give(g.call[1].nothing() ? Value::none() : g.call[1]);
+            if (is({"when_held"})) return give(g.call[2].nothing() ? Value::none() : g.call[2]);
+            if (is({"is_held"})) return give(Value::of(g.flag[2]));
+            const bool whole = name == "value";
+            if (!whole && !is({"is_pressed", "is_active", "motion_detected", "line_detected"})) break;
+            if (m.pins.seen() < f.clock) return Did::Again;
+            const bool active = m.pins.level(g.pins[0], f.clock) == g.flag[0];
+            f.clock += kLibrary;
+            return give(whole ? Value::of(active ? 1 : 0) : Value::of(active));
+        }
+        case Thing::Input: {  // LightSensor
+            if (!is({"value", "light_detected"})) break;
+            double    v;
+            const Did d = light(m, f, g, v);
+            return d == Did::Done ? give(name == "value" ? Value::of(v) : Value::of(v > 0.1)) : d;
+        }
+        case Thing::Motor:
+            if (is({"value"})) return give(Value::of(g.num[0] - g.num[1]));
+            if (is({"is_active"})) return give(Value::of(g.num[0] + g.num[1] > 0.0));
+            break;
+        case Thing::Servo: {
+            const bool off = std::isnan(g.num[0]);
+            if (is({"value"})) return give(off ? Value::none() : Value::of(g.num[0]));
+            if (is({"angle"})) return give(off ? Value::none() : Value::of(g.num[4] + 0.5 * (g.num[0] + 1.0) * (g.num[5] - g.num[4])));
+            if (is({"pulse_width"})) return give(off ? Value::none() : Value::of(g.num[1] + 0.5 * (g.num[0] + 1.0) * (g.num[2] - g.num[1])));
+            if (is({"is_active"})) return give(Value::of(!off));
+            break;
+        }
+        case Thing::Adc: {
+            if (is({"channel"})) return give(Value::of(static_cast<int>(g.num[0])));
+            if (is({"max_voltage"})) return give(Value::of(g.num[1]));
+            if (!is({"value", "raw_value", "voltage"})) break;
+            int       raw = 0;
+            const Did d   = measure(m, f, g, raw);
+            if (d != Did::Done) return d;
+            return give(name == "raw_value" ? Value::of(raw) : Value::of(raw / 1023.0 * (name == "voltage" ? g.num[1] : 1.0)));
+        }
+        case Thing::Distance: {
+            if (is({"max_distance"})) return give(Value::of(g.num[0]));
+            if (is({"threshold_distance"})) return give(Value::of(g.num[1]));
+            if (!is({"distance", "value", "in_range"})) break;
+            double    metres = 0.0;
+            const Did d      = echo(m, f, g, metres);
+            if (d != Did::Done) return d;
+            return give(name == "distance" ? Value::of(metres) : name == "value" ? Value::of(metres / g.num[0]) : Value::of(metres <= g.num[1]));
+        }
+        case Thing::Spi:
+            if (is({"max_speed_hz"})) return give(Value::of(static_cast<long long>(g.num[0])));
+            if (is({"mode"})) return give(Value::of(0));
+            break;
+        case Thing::Thread:
+            if (is({"daemon"})) return give(Value::of(g.flag[0]));
+            break;
+        default: break;
+    }
+    return Did::Unknown;
+}
+
+Did gadgetSet(Machine& m, Fiber& f, Gadget& g, const std::string& name, const Value& v) {
+    auto is   = [&name](std::initializer_list<const char*> names) { return anyOf(name, names); };
+    auto oops = [&m](const char* cls, const std::string& s) { return m.thrown_ = m.exception(cls, s), Did::Raise; };
+    auto share = [&](double least, double& x) { return x = v.number() ? v.real() : std::nan(""), x >= least && x <= 1.0; };
+    double x = 0.0;
+    switch (g.thing) {
+        case Thing::Output: case Thing::Pwm:
+            if (is({"value"})) {
+                if (!share(0.0, x)) return oops("OutputDeviceBadValue", "the value must be from 0 to 1");
+                f.clock += kLibrary;
+                m.stopJobs(&g);
+                return set(m, g, 0, g.thing == Thing::Pwm ? x : x > 0.0 ? 1.0 : 0.0, f.clock), Did::Done;
+            }
+            if (is({"frequency"}) && g.thing == Thing::Pwm) {
+                if (!v.number() || !(v.real() > 0.0)) return oops("ValueError", "the frequency must be above 0");
+                f.clock += kLibrary;
+                g.num[4] = v.real();
+                return set(m, g, 0, g.num[0], f.clock), Did::Done;
+            }
+            break;
+        case Thing::Rgb: {
+            const int one = name == "red" ? 0 : name == "green" ? 1 : name == "blue" ? 2 : -1;
+            if (one >= 0) {
+                if (!share(0.0, x)) return oops("OutputDeviceBadValue", "the value must be from 0 to 1");
+                f.clock += kLibrary;
+                m.stopJobs(&g);
+                return set(m, g, one, x, f.clock), Did::Done;
+            }
+            if (is({"color", "value"})) {
+                Call   c{m, f, nullptr, 0, nullptr, Value(), Value()};
+                double rgb[3];
+                if (!colourIn(c, v, rgb)) return Did::Raise;
+                f.clock += kLibrary;
+                m.stopJobs(&g);
+                for (int k = 0; k < 3; ++k) set(m, g, k, rgb[k], f.clock);
+                return Did::Done;
+            }
+            break;
+        }
+        case Thing::Button: {
+            const int which = is({"when_pressed", "when_activated", "when_motion", "when_line"})                 ? 0
+                              : is({"when_released", "when_deactivated", "when_no_motion", "when_no_line"}) ? 1
+                              : is({"when_held"})                                                          ? 2
+                                                                                                           : -1;
+            if (which >= 0) {
+                if (!v.isNone() && !isCall(&v)) return oops("TypeError", "a function is needed here, without brackets after its name");
+                g.call[which] = v;
+                return watchButton(m, g), Did::Done;
+            }
+            if (is({"hold_time"}) && v.number()) return g.num[1] = v.real(), Did::Done;
+            if (is({"hold_repeat"})) return g.flag[1] = m.truth(v), Did::Done;
+            break;
+        }
+        case Thing::Motor:
+            if (is({"value"})) {
+                if (!share(-1.0, x)) return oops("OutputDeviceBadValue", "a motor's value must be from -1 to 1");
+                f.clock += kLibrary;
+                return drive(m, g, x, f.clock), Did::Done;
+            }
+            break;
+        case Thing::Servo: {
+            if (!is({"value", "angle", "pulse_width"})) break;
+            f.clock += kLibrary;
+            if (v.isNone()) return turn(m, g, std::nan(""), f.clock), Did::Done;
+            if (!v.number()) return oops("TypeError", "a number is needed");
+            x = name == "value" ? v.real() : name == "angle" ? 2.0 * (v.real() - g.num[4]) / (g.num[5] - g.num[4]) - 1.0 : 2.0 * (v.real() - g.num[1]) / (g.num[2] - g.num[1]) - 1.0;
+            if (!(x >= -1.0 - 1e-9 && x <= 1.0 + 1e-9)) return oops("OutputDeviceBadValue", "the servo cannot turn that far");
+            return turn(m, g, x, f.clock), Did::Done;
+        }
+        case Thing::Spi:
+            if (is({"max_speed_hz"}) && v.number()) return g.num[0] = v.real(), Did::Done;
+            if (is({"mode"})) return v.whole() && v.i == 0 ? Did::Done : oops("OSError", "only SPI mode 0 is simulated");
+            break;
+        case Thing::Thread:
+            if (is({"daemon"})) return g.flag[0] = m.truth(v), Did::Done;
+            break;
+        default: break;
+    }
+    return Did::Unknown;
+}
+
+std::string gadgetText(const Gadget& g) {
+    std::string s;
+    for (int p : g.pins)
+        if (p >= 0) s += (s.empty() ? " on pin " : ", ") + std::to_string(p);
+    return std::string("<") + g.name + (g.pins[0] >= 0 ? s : "") + ">";
+}
+Value newGadget(Machine& m, const std::string& type) {
+    Gadget* g = type == "Servo" ? m.make<Gadget>(Thing::ArduinoServo, "Servo") : m.make<Gadget>(Thing::Serial, "Serial");
+    return Value::of(static_cast<Object*>(g));
+}
+
+// ---- In the background --------------------------------------------------------------------------------------------------------------------------------------------------
+// A Button was pressed or let go.
+void press(Machine& m, const Watch& w, double at) {
+    Gadget&    g      = *static_cast<Gadget*>(w.owner.o);
+    const bool active = m.pins.level(w.gpio, std::nextafter(at, kForever)) == g.flag[0];
+    m.stopJobs(&g);
+    g.flag[2] = false;
+    if (active && given(&g.call[2])) {
+        Job j;
+        j.kind = Job::Held, j.gadget = w.owner, j.when = at + std::max(1e-3, g.num[1]);
+        m.addJob(j);
+    }
+    const Value call = g.call[active ? 0 : 1];
+    if (!given(&call)) return;
+    std::vector<Value> args;
+    if (m.takes(call) > 0) args.push_back(w.owner);
+    m.spawn(call, std::move(args), at + 1e-4);
+}
+
+double Machine::work(Job& j) {
+    const Value gadget = j.gadget;  // (the list of jobs may change below)
+    Gadget*     g      = gadget.is(Sort::Gadget) ? static_cast<Gadget*>(gadget.o) : nullptr;
+    const double now   = j.when;
+    switch (j.kind) {
+        case Job::Silence:
+            put(*this, j.step, false, now);
+            return kForever;
+        case Job::Timer: {
+            std::vector<Value> args;
+            if (takes(g->call[0]) != 0) args.push_back(gadget);
+            const double next = j.left > 0 && --j.left == 0 ? kForever : now + j.part[0];
+            spawn(g->call[0], std::move(args), now);
+            return next;
+        }
+        case Job::Held: {
+            if (pins.seen() < now) return now - 1.0;  // look first
+            if (pins.level(g->pins[0], now) != g->flag[0]) return kForever;
+            g->flag[2] = true;
+            std::vector<Value> args;
+            if (takes(g->call[2]) > 0) args.push_back(gadget);
+            const double next = g->flag[1] ? now + std::max(1e-3, g->num[1]) : kForever;
+            spawn(g->call[2], std::move(args), now);
+            return next;
+        }
+        case Job::Blink: break;
+    }
+    // It fades in, stays on, fades out and stays off; the fades in 25 steps a second, as gpiozero does.
+    while (true) {
+        const double part = j.part[j.stage];
+        if (j.stage % 2 == 0) {
+            const int n = part > 0.0 ? std::max(1, static_cast<int>(part * 25.0 + 0.5)) : 0;
+            if (j.step < n) {
+                const double share = static_cast<double>(j.step++) / n;
+                setAll(*this, *g, j.stage == 0 ? share : 1.0 - share, now);
+                return now + part / n;
+            }
+        } else if (j.step++ == 0) {
+            setAll(*this, *g, j.stage == 1 ? 1.0 : 0.0, now);
+            if (part > 0.0) return now + part;
+        }
+        j.step  = 0;
+        j.stage = (j.stage + 1) % 4;
+        if (j.stage == 0 && j.left > 0 && --j.left == 0) return kForever;
+    }
+}
+
+}  // namespace ckt

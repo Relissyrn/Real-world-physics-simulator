@@ -114,6 +114,22 @@ inline D2D1_COLOR_F mix(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) {
     return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t);
 }
 
+inline std::string toUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+inline std::wstring fromUtf8(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
+    return w;
+}
+
 inline std::wstring wfmt(const wchar_t* fmt, ...) {
     wchar_t buf[256];
     va_list args;
@@ -581,6 +597,7 @@ enum ButtonId {
     kBtnDropAll,   // its balls: all of them, or one up close
     kBtnDropBall0,
     kBtnDropSlow = kBtnDropBall0 + kDropBalls,
+    kBtnLab,         // the circuit lab
     kBtnBench,       // the hardware bench, and back to the pendulum
     kBtnBenchMode0,  // what its program does (hw::Mode), and the program's switches
     kBtnBenchTune = kBtnBenchMode0 + hw::kModeCount,
@@ -612,6 +629,8 @@ enum FontId {
     kFontSmallCenter,  // 11.5, centred
     kFontBadge,        // 11 bold, centred
     kFontHelp,         // 13.5, wrapping paragraph
+    kFontCode,         // 13, every character as wide as the others: programs
+    kFontPin,          // 9.5, the names of pins in the circuit lab
     kFontCount
 };
 
@@ -766,7 +785,8 @@ struct TextEntry {
 // change seldom, but drawing them is most of a frame's work. So they are drawn as lists of calls to
 // the drawing primitives, and what each list draws is kept in a bitmap: while the next frame's list
 // is the same, the bitmap is shown instead, with only the readouts that change all the time (marked
-// live) drawn over it. Comparing the lists catches any change, whatever made it.
+// live) drawn over it. Comparing the lists catches any change, whatever made it. (Where colours drift
+// all the time, a layer can have some slack in them, and hold its bitmap for a moment.)
 struct DrawCall {
     enum Kind : uint8_t { kRect, kRectEdge, kRound, kRoundEdge, kLine, kDisc, kCircle, kPolyline, kPolygon, kText, kClip, kUnclip };
     Kind                       kind = kRect;
@@ -780,10 +800,15 @@ struct DrawCall {
     D2D1_RECT_F                clip{};  // a live call: what it is clipped to (DIPs)
 };
 
-inline bool operator==(const DrawCall& a, const DrawCall& b) {
+inline bool sameColour(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float slack) {
+    if (slack <= 0.0f) return std::memcmp(&a, &b, sizeof(a)) == 0;
+    return std::fabs(a.r - b.r) <= slack && std::fabs(a.g - b.g) <= slack && std::fabs(a.b - b.b) <= slack && std::fabs(a.a - b.a) <= slack;
+}
+
+inline bool sameCall(const DrawCall& a, const DrawCall& b, float slack) {
     return a.kind == b.kind && a.font == b.font && a.style == b.style &&
            std::memcmp(&a.transform, &b.transform, sizeof(a.transform)) == 0 && std::memcmp(a.v, b.v, sizeof(a.v)) == 0 &&
-           std::memcmp(&a.color, &b.color, sizeof(a.color)) == 0 && std::memcmp(&a.edge, &b.edge, sizeof(a.edge)) == 0 &&
+           sameColour(a.color, b.color, slack) && sameColour(a.edge, b.edge, slack) &&
            a.text == b.text && a.points.size() == b.points.size() &&
            (a.points.empty() || std::memcmp(a.points.data(), b.points.data(), a.points.size() * sizeof(D2D1_POINT_2F)) == 0);
 }
@@ -793,6 +818,10 @@ struct RetainedLayer {
     std::vector<DrawCall> calls;   // the still calls: last frame's, and this frame's as far as recorded
     std::vector<DrawCall> live;    // this frame's live calls
     size_t                count = 0, liveCount = 0;
+    float                 slack   = 0.0f;   // colours that differ by no more than this are the same
+    double                hold    = 0.0;    // s: its bitmap is drawn again no sooner than so long after the last time
+    double                drawnAt = 0.0;    // when that was
+    bool                  stale   = false;  // its bitmap waits for that
     bool                  changed = false;  // this frame's still calls differ from last frame's
     int                   changes = 0;      // frames in a row with a change
     bool                  valid   = false;  // its area of the bitmap (App::retained_) shows its calls

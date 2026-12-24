@@ -1,5 +1,5 @@
 // app/window.cpp - window messages.
-#include "app.hpp"
+#include "lab.hpp"
 
 namespace dpapp {
 
@@ -56,6 +56,10 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == 2 || wp == 4) KillTimer(hwnd, wp);  // (the message itself wakes the main loop, which draws a frame)
         return 0;
     case WM_CHAR:
+        if (labOpen_) {
+            if (!showHelp_) lab_->typed(static_cast<wchar_t>(wp));
+            return 0;
+        }
         typingChar(static_cast<wchar_t>(wp));
         return 0;
     case WM_LBUTTONDOWN:
@@ -120,6 +124,11 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::wstring file(n, L'\0');
         if (n > 0) DragQueryFileW(drop, 0, &file[0], n + 1);
         DragFinish(drop);
+        if (isCircuit(file)) {
+            openCircuit(file);
+            return 0;
+        }
+        openLab(false);
         openDrop(false);  // (a set-up or a policy is for the pendulum, or for the bench)
         if (file.size() > 8 && _wcsicmp(file.c_str() + file.size() - 8, L".dpsetup") == 0) {
             openSetupFile(file);
@@ -182,6 +191,12 @@ void App::onResize() {
 }
 
 void App::computeLayout() {
+    if (labOpen_) {
+        lab_->layout();
+        canvas_   = lab_->sheetRect();  // (where notices stand, and what a GIF shows)
+        relayout_ = false;
+        return;
+    }
     // Edges on whole pixels: the 3D view fills the canvas exactly, and Direct2D draws the rest around it.
     const float s    = dpi_ / 96.0f;
     auto        snap = [s](float v) { return std::round(v * s) / s; };

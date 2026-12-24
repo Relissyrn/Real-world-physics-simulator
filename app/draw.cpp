@@ -146,8 +146,9 @@ void App::polyline(const std::vector<D2D1_POINT_2F>& pts, const D2D1_COLOR_F& c,
     safeRelease(geometry);
 }
 
-void App::polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& edge) {
+void App::polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& edge, float width) {
     if (DrawCall* d = recordCall(DrawCall::kPolygon)) {
+        setFloats(*d, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, width);
         d->points.assign(pts, pts + n);
         d->color = fill;
         d->edge  = edge;
@@ -167,7 +168,7 @@ void App::polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, 
             brush_->SetColor(fill);
             dc_->FillGeometry(geometry, brush_);
             brush_->SetColor(edge);
-            dc_->DrawGeometry(geometry, brush_, 1.0f);
+            dc_->DrawGeometry(geometry, brush_, width);
         }
     }
     safeRelease(geometry);
@@ -237,12 +238,14 @@ float App::textWidth(const std::wstring& s, FontId f) {
 
 // ---- Retained drawing (see RetainedLayer) ----------------------------------------------------------------
 // The calls between beginLayer and endLayer are recorded; endLayer draws them.
-void App::beginLayer(RetainedLayer& l, const D2D1_RECT_F& area) {
+void App::beginLayer(RetainedLayer& l, const D2D1_RECT_F& area, float slack, double hold) {
     const float       s = dpi_ / 96.0f, e = 1e-3f;  // (an edge on a whole pixel stays there, whatever the rounding)
     const D2D1_RECT_F a = D2D1::RectF(std::floor(area.left * s + e) / s, std::floor(area.top * s + e) / s,
                                       std::ceil(area.right * s - e) / s, std::ceil(area.bottom * s - e) / s);
     if (std::memcmp(&a, &l.area, sizeof(a)) != 0) l.valid = false;  // what the bitmap has is elsewhere
-    l.area = a;
+    l.area    = a;
+    l.slack   = slack;
+    l.hold    = hold;
     l.count   = 0;
     l.changed = false;
     l.liveCount = 0;
@@ -279,7 +282,7 @@ void App::commitCall() {
     if (l.count == l.calls.size()) {
         l.calls.push_back(call_);
         l.changed = true;
-    } else if (!(l.calls[l.count] == call_)) {
+    } else if (!sameCall(l.calls[l.count], call_, l.slack)) {
         l.calls[l.count] = call_;
         l.changed        = true;
     }
@@ -299,7 +302,7 @@ void App::play(const DrawCall& d) {
     case DrawCall::kDisc: disc(D2D1::Point2F(d.v[0], d.v[1]), d.v[4], d.color); break;
     case DrawCall::kCircle: circle(D2D1::Point2F(d.v[0], d.v[1]), d.v[4], d.color, d.v[5], d.style); break;
     case DrawCall::kPolyline: polyline(d.points, d.color, d.v[5], d.style); break;
-    case DrawCall::kPolygon: polygon(d.points.data(), static_cast<UINT32>(d.points.size()), d.color, d.edge); break;
+    case DrawCall::kPolygon: polygon(d.points.data(), static_cast<UINT32>(d.points.size()), d.color, d.edge, d.v[5]); break;
     case DrawCall::kText: text(d.text, r, static_cast<FontId>(d.font), d.color); break;
     }
 }
@@ -325,7 +328,7 @@ bool App::prepareRetained() {
         if (have.width == size.width && have.height == size.height && dx == dpi_) return true;
         safeRelease(retained_);
     }
-    for (RetainedLayer* l : {&panelLayer_, &overlayLayer_, &energyLayer_, &phaseLayer_}) l->valid = false;
+    for (RetainedLayer* l : {&panelLayer_, &overlayLayer_, &energyLayer_, &phaseLayer_, &scopeLayer_}) l->valid = false;
     D2D1_BITMAP_PROPERTIES1 bp{};
     bp.pixelFormat   = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
     bp.dpiX          = dpi_;
@@ -345,11 +348,12 @@ void App::endLayer(RetainedLayer& l) {
         l.changed = true;
     }
     l.changes = l.changed ? l.changes + 1 : 0;
-    if (l.changed) l.valid = false;
+    if (l.changed) l.stale = true;
+    if (l.stale && (l.hold <= 0.0 || nowSeconds() >= l.drawnAt + l.hold)) l.valid = false;
     const D2D1::Matrix3x2F identity = D2D1::Matrix3x2F::Identity();
     // A change now and then is drawn into the bitmap; one every frame (a slider being dragged, the
     // view turning) is drawn straight into the window instead, which saves drawing it twice.
-    if (!l.valid && l.changes < 2 && retained_ && l.area.right > l.area.left && l.area.bottom > l.area.top) {
+    if (!l.valid && (l.changes < 2 || l.hold > 0.0) && retained_ && l.area.right > l.area.left && l.area.bottom > l.area.top) {
         PROFILE(++gProfile.layerBitmaps);
         dc_->SetTarget(retained_);
         dc_->SetTransform(identity);
@@ -363,10 +367,11 @@ void App::endLayer(RetainedLayer& l) {
         dc_->SetTransform(identity);
         dc_->PopAxisAlignedClip();
         dc_->SetTarget(target_);
-        l.valid = true;
-        for (RetainedLayer* o : {&panelLayer_, &overlayLayer_, &energyLayer_, &phaseLayer_})  // (focus mode: the
-            if (o != &l && o->area.left < l.area.right && l.area.left < o->area.right &&     //  view has the window)
-                o->area.top < l.area.bottom && l.area.top < o->area.bottom)
+        l.valid = true, l.stale = false;
+        l.drawnAt = l.hold > 0.0 ? nowSeconds() : 0.0;
+        for (RetainedLayer* o : {&panelLayer_, &overlayLayer_, &energyLayer_, &phaseLayer_, &scopeLayer_})
+            if (o != &l && o->area.left < l.area.right && l.area.left < o->area.right &&  // (focus mode: the view has
+                o->area.top < l.area.bottom && l.area.top < o->area.bottom)               //  the window)
                 o->valid = false;
     }
     dc_->SetTransform(identity);

@@ -13,6 +13,10 @@ again.
 And it has a **hardware bench**: drag real motors, servos, drivers, Arduinos, Raspberry Pis, encoders and batteries onto
 the pendulum, wire them up, change any of their values while they run, and see whether they can drive it.
 
+There is a **circuit lab** too: draw a circuit, and it works while you draw it. Its currents obey the laws of
+electricity, its parts have the numbers and the limits of real ones, and Raspberry Pis, Arduinos, a Pico and an ESP32
+run your Python or C++ in it.
+
 It grew out of the prototype `sim1.cpp`, which is left unchanged for reference.
 
 ![The simulator running the prototype's set-up](screenshot.png)
@@ -31,13 +35,17 @@ Drag a ball to put it somewhere else, or release it while moving the mouse to th
 3D view to look at the pendulum from another side.
 
 A set-up file (`.dpsetup`) opens when it is dropped on the window or named on the command line
-(`DoublePendulum.exe "Moon swing.dpsetup"`); see [Saving and sharing](#saving-and-sharing).
+(`DoublePendulum.exe "Moon swing.dpsetup"`), and so does a circuit (`.circuit`); see
+[Saving and sharing](#saving-and-sharing).
 
 Press **`A`** to hand the pendulum to the trained agent (`policy.ckpt`). To train your own, run **`ppo_train.exe`**
 (see [The PPO agent](#the-ppo-agent)).
 
 Press **`W`** for the hardware bench, where real motors, computers and batteries drive the pendulum (see
 [Hardware bench](#hardware-bench)).
+
+Press **`E`** for the circuit lab, where circuits work while you draw them, with a Raspberry Pi in them if you like (see
+[Circuit lab](#circuit-lab)).
 
 Press **`D`** to watch eight balls of different elastic force fall on perfectly smooth asphalt instead (see
 [Ball drop](#ball-drop)).
@@ -46,7 +54,7 @@ Press **`D`** to watch eight balls of different elastic force fall on perfectly 
 
 ```bat
 build.bat            :: builds with g++ (MinGW-w64) if it is on PATH, otherwise with Visual Studio
-build.bat test       :: ...and runs the checks: physics, hardware, PPO agent, the simulator itself
+build.bat test       :: ...and runs the checks: physics, hardware, circuits, PPO agent, the simulator itself
 build.bat strict     :: treats compiler warnings as errors (combine: build.bat msvc strict test)
 build.bat msvc       :: forces Visual Studio; "gcc" forces g++
 ```
@@ -55,26 +63,28 @@ Or by hand:
 
 ```bat
 :: MinGW-w64 g++
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.cpp circuit\*.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static reality_check.cpp -o reality_check.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static drop_test.cpp -o drop_test.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static hardware_tests.cpp -o hardware_tests.exe
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static circuit_tests.cpp circuit\*.cpp -o circuit_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static learning_check.cpp -o learning_check.exe
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp circuit\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 
 :: Visual Studio (Developer Command Prompt)
-cl /std:c++17 /O2 /EHsc /utf-8 /MP pendulum_sim.cpp app\*.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
+cl /std:c++17 /O2 /EHsc /utf-8 /MP pendulum_sim.cpp app\*.cpp circuit\*.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
 cl /std:c++17 /O2 /EHsc ppo_train.cpp /Fe:ppo_train.exe
 cl /std:c++17 /O2 /EHsc physics_tests.cpp /Fe:physics_tests.exe
 cl /std:c++17 /O2 /EHsc rl_tests.cpp /Fe:rl_tests.exe
 cl /std:c++17 /O2 /EHsc reality_check.cpp /Fe:reality_check.exe
 cl /std:c++17 /O2 /EHsc drop_test.cpp /Fe:drop_test.exe
 cl /std:c++17 /O2 /EHsc hardware_tests.cpp /Fe:hardware_tests.exe
+cl /std:c++17 /O2 /EHsc /utf-8 /MP circuit_tests.cpp circuit\*.cpp /Fe:circuit_tests.exe
 cl /std:c++17 /O2 /EHsc learning_check.cpp /Fe:learning_check.exe
-cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp /Fe:app_tests.exe
+cl /std:c++17 /O2 /EHsc /utf-8 /MP app_tests.cpp app\*.cpp circuit\*.cpp /Fe:app_tests.exe
 ```
 
 `-msse2 -mfpmath=sse` matters for **32-bit** g++ (i686). Its default x87 maths keeps some results in 80-bit
@@ -109,6 +119,7 @@ All the programs compile without warnings with g++ 15 (`-Wall -Wextra -Wpedantic
 | `M` | **Map of chaos**: how soon an arm goes over the top, from every pair of starting angles; click it to start there (see [Map of chaos](#map-of-chaos)) |
 | `D` | **Ball drop**: eight balls of different elastic force fall on perfectly smooth asphalt; again: back to the pendulum (see [Ball drop](#ball-drop)) |
 | `W` | **Hardware bench**: drive the pendulum with motors, servos, computers and batteries; again: back to the pendulum (see [Hardware bench](#hardware-bench)) |
+| `E` | **Circuit lab**: draw circuits that work while you draw them, with mini-computers in them; again: back to the pendulum (see [Circuit lab](#circuit-lab)) |
 | `P` | **Poincaré section** in the configuration chart, instead of the path (or click *Poincaré* on its heading; see [Poincaré section](#poincaré-section)) |
 | `Ctrl`+`S` / `Ctrl`+`O` | **Save** the set-up and the moment shown as a `.dpsetup` file / **open** one (or drop it on the window) |
 | `Ctrl`+`E` | **Export** the run's data as CSV: a row every 10 ms, up to the last 10 minutes |
@@ -365,6 +376,89 @@ them right.
 The other keys are the pendulum's. What is simulated, and how close it comes to the data sheets, is in
 [Hardware against its data sheets](#hardware-against-its-data-sheets).
 
+### Circuit lab
+
+`E` (or *Circuit lab* on the panel) opens a workbench for electronics that fills the window: a shelf of parts, a sheet
+to wire them on, instruments under it, and the values of what you pick at the right. The circuit is always switched on.
+Put a part down, draw a wire or turn a knob, and the currents follow at once. The pendulum waits meanwhile, exactly as
+it was left, and `E` or `Esc` goes back to it.
+
+![The circuit lab: a Raspberry Pi 4 asks an A/D converter how warm a thermistor is. The scope shows the clock of its bus and the ten bits of the answer, 1001000110 = 582: 582/1023 of 3.3 V are the 1.88 V at the sensor](screenshot_lab.png)
+
+`G` shows 26 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
+amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, and seven with
+mini-computers. Each says what there is to see in it and what to try. The shelf has 67 kinds of parts, and 133 real
+components to choose for them:
+
+| Shelf | Parts |
+|---|---|
+| Wiring | ground, labels (what has the same name is connected), notes, probes, voltmeters, ammeters |
+| Basics | resistors, capacitors, electrolytics, inductors, transformers, potentiometers, switches, push buttons, thermistors, light sensors, fuses, crystals |
+| Sources | batteries from a coin cell to a car's, a bench supply, mains and signal voltages, a function generator, a current source, solar panels, two ideal amplifiers |
+| Diodes | 1N4148, 1N4007, 1N5408, UF4007, 1N5819, BAT85, six Zener diodes, LEDs in seven colours |
+| Transistors | 2N3904, 2N3906, BC547B, BC557B, 2N2222A, BD139, BD140, TIP31C, TIP32C; the MOSFETs IRLZ44N, 2N7000, AO3400A, IRF540N, AO3401A, IRF9540N, BS250 |
+| Chips | op-amps (LM358, MCP6002, TL072, NE5532, LM741), a comparator, the 555, voltage regulators (7805, 7812, AMS1117-3.3, LM317, LP2950), logic gates and flip-flops (74HC, 74LVC, CD4000), motor drivers (DRV8833, L298N, L293D, TB6612FNG), an A/D converter (MCP3008) |
+| Computers | Raspberry Pi 5, 4 and Zero 2 W, Raspberry Pi Pico, Arduino Uno and Nano, ESP32 |
+| Loads | lamps, DC motors, servos, relays, a buzzer, a loudspeaker, an ultrasonic distance sensor |
+| Fields | coils, two coupled coils, plates and wires, all computed from their shape, and cables that waves run along |
+
+**Drawing.** Drag a part from the shelf onto the sheet, or press `A` and type its name. Drag from a pin to draw a wire.
+Drop a resistor on a wire, and it is in series there. What you move keeps its connections, and its wires find a way
+round the other parts; if something new is joined all the same, a note says what. Values are typed as on a parts list
+(`4.7k`, `4k7`, `100n`, `2M2`), set with a slider, or turned with `Shift` and the wheel over the part. Every change is
+one step to undo.
+
+**Seeing.** The colour of a wire is its voltage, and the dots on it run with its current. LEDs shine, lamps glow, motors
+turn, relays pull. Click a switch to turn it over, and hold a push button down. `V` writes the voltages and currents as
+numbers, and `M` shows the magnetic field of all the currents as if the circuit lay on the table. The part you pick
+shows its readings and how near it is to its limits.
+
+**Measuring.** The instruments under the sheet show whatever you put a probe on, and the voltage, current or power of any
+part:
+
+| Instrument | What it does |
+|---|---|
+| Scope (`1`) | Up to eight traces over time, together or stacked, or against each other (*X against Y*). A repeating signal stands still by itself. Mean, RMS, peak to peak and frequency; drag to measure a time, drag with the right button to look back |
+| Spectrum (`2`) | The frequencies in what the scope shows, and how much a signal is distorted |
+| Response (`3`) | How the circuit follows a source at every frequency: gain and phase |
+| Sweep (`4`) | The settled circuit while one value, or the temperature of the air, is turned from end to end: a transistor's curves, for example |
+| Noise (`5`) | The noise at a trace, from the warmth of the resistors and the grains of the currents, and which parts it comes from |
+
+**Mini-computers.** Pick a computer to see its program, its pins and its supply. A Raspberry Pi runs Python with
+`gpiozero`, `RPi.GPIO` and `spidev`; a Pico and an ESP32 run MicroPython or Arduino's C++; an Uno and a Nano run
+Arduino's C++. The program goes on step by step with the circuit, as fast as it would on the real board, and the line
+it is at is marked. A pin is not a number but a transistor with a resistance and a limit: what a program switches on, a
+current out of that pin has to drive. 5 V on a pin of a Raspberry Pi destroys the pin, and a motor that pulls the
+supply down makes the computer start again. The console under the program shows what it prints and takes what you type,
+and mistakes are told with their line.
+
+**When it goes wrong.** Parts have limits: they get hot, burn out and break through. *Checked for mistakes* on the
+panel says what is wrong and why (an LED without a resistor, a chip without a supply, a coil that is switched off
+without a diode, two outputs joined, a short circuit, 5 V at a 3.3 V pin …), and many of its findings have a button
+that puts them right: it adds the missing part and wires it.
+
+**Keeping it.** `Ctrl`+`S` saves the circuit as a small text file (`.circuit`), and `Ctrl`+`C` copies what is picked as
+text, to paste into another circuit or a message. *More* exports the circuit for SPICE (ngspice, LTspice) and the
+scope's data as CSV. The last circuit is there again the next time.
+
+| Input | Action |
+|---|---|
+| Drag a part from the shelf, or click it and then the sheet | Put it down; `A` or `/` looks for one by name |
+| Drag from a pin; `W` | Draw a wire; let go in the open to go on from click to click |
+| Drag a part or a wire | Move it; with `Shift`, pick several, or draw a frame around them |
+| `R` / `X` | Turn / mirror what is picked or carried; the arrow keys nudge it |
+| Click a value; `Shift` + wheel over a part | Type another / turn its main value (finer with `Ctrl`) |
+| Wheel, drag with the right button, `F` | Zoom, move the sheet, show all of it |
+| Right-click | What can be done with the part or the wire |
+| `Delete` / `Ctrl`+`D` | Take away what is picked / the same once more |
+| `Space` / `S` / `R` with nothing picked | Pause or resume / one small step / switch it on afresh, all cold and uncharged |
+| `+` / `−`, `[` / `]` | Faster / slower time, less / more time on the scope |
+| `C`, `D`, `V`, `M`, `U` | Voltage colours, dots, numbers, the magnetic field, American symbols |
+| `F5`, `Ctrl`+`Enter` | Run the program of the computer picked |
+
+The other keys are the pendulum's, and `H` lists them all. What is simulated, and how it is checked, is in
+[Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity).
+
 ### Saving and sharing
 
 The links on the *Presets* heading save and open set-ups and take pictures; each has a key too.
@@ -497,7 +591,8 @@ says what was undone. What counts as a change is what is changed on purpose:
   Undoing one of these brings back the run as it was: the set-up, the moment, and for the latest six of them its
   time, trail, charts and rewind as well (a few MB each; older ones start again from the moment kept);
 - on the [hardware bench](#hardware-bench), which has a list of its own: a part added, moved, swapped or taken away, a
-  wire, a value, the program, the ring dragged, or a rig opened.
+  wire, a value, the program, the ring dragged, or a rig opened;
+- in the [circuit lab](#circuit-lab), which has its own list too: whatever changes the sheet, a program or a setting.
 
 The view (camera, trail, arrows and the rest), pausing and agent mode are not changes to undo; undoing a preset
 chosen in agent mode brings back the free pendulum.
@@ -512,10 +607,11 @@ When the window closes (or Windows shuts down) the simulator writes a few lines 
 - the theme and the text size;
 - the set-up last used, **from its start**: a preset by its number, or else all of it, as on the clipboard
   (`Ctrl`+`C`), with the time scale. A run left in agent mode keeps the set-up from before it;
-- the hardware bench as it was left, and whether it was open.
+- the hardware bench as it was left, and whether it was open;
+- the circuit lab's view, and whether it was open; its circuit is beside this file, as `last.circuit`.
 
-A `.dpsetup` file or a policy named on the command line still starts the run instead. The file is plain text: delete it to
-start as new, and a line it cannot read is skipped.
+A `.dpsetup` file or a policy named on the command line still starts the run instead; a circuit opens in the lab, in front
+of the last set-up. The file is plain text: delete it to start as new, and a line it cannot read is skipped.
 
 ### Rewind
 
@@ -806,6 +902,119 @@ the [L298N](https://www.ece.nus.edu.sg/ee3032/html/Common/L298datasheet.pdf),
 [moteus](https://mjbots.github.io/moteus/reference/hardware) drivers; the
 [AS5600](https://look.ams-osram.com/m/3ac60b27c91075b5/original/AS5600_FS000133_2-00.pdf) encoder.
 
+### Circuits against the laws of electricity
+
+The [circuit lab](#circuit-lab) runs on `circuit/`:
+
+* **The equations** are Kirchhoff's: the currents into every net add up to zero, and so do the voltages round every
+  loop. The unknowns are the voltages of the nets and whatever else the parts have inside: a coil's current, the
+  voltage across a junction, a motor's speed, a filament's temperature. They are solved together, with Newton's method,
+  since diodes and transistors are not straight lines.
+* **In time** they are solved with an implicit method of second order (TR-BDF2) that keeps every charge. It measures its
+  error at every step and sets the length of the next one by it, between a 400th of the time that the scope shows and a
+  picosecond, and a step ends exactly where something switches.
+* **The parts** follow their own laws, with what real ones add to them: Shockley's equation, and the charge stored in a
+  junction, for diodes; the models of Gummel and Poon for bipolar transistors and of Enz, Krummenacher and Vittoz for
+  MOSFETs; series resistance and leakage for capacitors; a core that fills up and its losses for coils; two travelling
+  waves for a cable; back-EMF and inertia for motors. Chips are described by what their pins do, with the limits in
+  their data sheets.
+* **Heat.** What a part takes and does not store or pass on warms it, and its values move with its temperature. Above
+  what it stands, it burns out.
+* **The mini-computers'** programs are translated into simple instructions, and each takes its time, so a pin changes
+  at the moment its line is reached. A pin has the resistance of its transistors, a pull-up, a threshold with a
+  hysteresis and two protection diodes, and the USB cable, the regulator and the rails with their capacitors are
+  simulated too.
+
+`circuit_tests.exe` checks this in less than a minute; named parts run on their own (`circuit_tests.exe diodes noise`).
+These are the latest results:
+
+| Law | What is checked | Result |
+|---|---|---|
+| Ohm, Kirchhoff | a cube and an endless ladder of resistors | 833.3333 Ω (5/6 of 1 kΩ) and 1.6180350 Ω (the golden ratio, 1.6180340) |
+| Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 0.05 µA, and what all parts take within 0.02 µW (with computers 2 and 0.09), for each ampere and watt where there are more |
+| Conservation of energy | the 142 parts of the 26 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.19 %; the whole circuit within 0.002 % |
+| Q = CU, U = L dI/dt | a capacitor charges; a coil, a capacitor and a resistor ring down | within 0.0003 V of 5 V; 25.01 µJ given = 12.52 µJ of heat + 12.51 µJ in the fields |
+| Faraday's induction | a transformer 10 : 1; a coil with 49 mJ in its field is cut off | 10.0000 : 1, and 8 Ω behind it look like 799.9 Ω; the coil makes a spark at 8 kV, or 11.9 V with a diode |
+| Biot and Savart | the field in the middle of a square of wire, 10 cm wide, at 1 A | 11.3137 µT (exact: 11.3137) |
+| Neumann's integral, Nagaoka's table | two coils in the air; a coil from its shape | within 2·10⁻¹⁴ of the integral; within 0.004 % of the table |
+| Skin effect | 2 mm of copper at 1 MHz | 42.9 mΩ/m instead of 5.5 |
+| Heaviside's telegraph equations | a pulse in a 50 Ω cable | arrives after 50.54 ns; the echo from an open, a short-circuited and a 150 Ω end makes 1 V into 2.000, 0.000 and 1.500 V; a quarter of a wave turns 100 Ω into 25.000 Ω |
+| Gauss | two plates | 88.542 pF, as ε₀A/d; a spark at 3 kV/mm |
+| Shockley | a diode behind a resistor; transistors | 4.351061 mA (exact: 4.351061), −2.06 mV/K; 59.2 mV for ten times the current |
+| Transistors | a differential pair, an amplifier, a MOSFET | within 0.0007 of tanh; gain 40.6 (g·R: 40.7); the square law within 0.00 %, 59.8 mV per tenfold below the threshold |
+| Johnson and Nyquist | the noise of a resistor beside a capacitor | 4.06 nV/√Hz for 1 kΩ, as √(4kTR); 2.029 µV in all, as √(kT/C) |
+| Frequency response | an RC filter; a resonant circuit from 100 Hz to 10 MHz | 0.707106 and −45.0000° at the corner; within 0.0003 of R/(R + jωL + 1/jωC) |
+| Motors | speed, starting current, run-up, load | 9600 rpm, 1.47 A, 28 ms, 5628 rpm at 3 mN·m, as in the formulas |
+| Heat | a lamp, a fuse, a resistor | the cold filament takes 14 times its current; a 1 A fuse melts after 26.6 ms at 3 A; 2.5 W burn a ¼ W resistor in 1.9 s |
+| Programs | Python; Arduino's C++ | the test program prints what CPython 3.11 prints; 31 results by C++'s rules for the Uno's 16-bit `int`; of 17 programs with a mistake, each is told with its line |
+| Ready circuits | 40 values in 26 circuits | as the textbook formulas give them, within the tolerance of each |
+
+The parts are also measured the way their makers do it and compared with the data sheets: 268 numbers of 57 parts. All
+of them keep the sheets' limits, and where a sheet gives a typical value, this is how near they come to it:
+
+| Parts | What is measured | Farthest from a typical value |
+|---|---|---|
+| 12 diodes | forward voltage, leakage, capacitance, recovery time, Zener voltage and resistance | 1 % |
+| 9 bipolar transistors | gain from 10 µA to 3 A, saturation, base voltage, breakdown of the base in reverse, transit frequency, capacitance | 5 % |
+| 7 MOSFETs | on-resistance, threshold, transconductance, capacitances | 26 % (the 2N7000's on-resistance at 4.5 V) |
+| 12 op-amps, comparators, timers and logic families | bandwidth, slew rate, own current, how far the output gets, delays, thresholds | 25 % (the NE555's low output, 75 mV instead of 100) |
+| 10 regulators, motor drivers, a relay | output, dropout, own current, limits, voltage lost, when the relay pulls and lets go | 7 % |
+| 7 mini-computers | what a pin gives under load, pull-ups, thresholds | 7 % |
+
+(`circuit_tests.exe makers` lists all the numbers.)
+
+**How sure this is.** The laws hold as exactly as the tables say, and the parts are as their data sheets describe a
+typical one. No circuit has been compared with a real one on a table, though, and these things are left out:
+
+* A chip's inside: an op-amp or a regulator follows from a few numbers, not from its transistors.
+* What wires do to each other: a net has 0.1 pF to ground, and a wire has a resistance only if *Wires have a
+  resistance* is ticked. `M` shows the field around them, but it does not act back on the circuit. For that there are
+  parts: coils, coupled coils, plates, long wires and cables.
+* Of the computers, everything but their pins, their converters and PWM, and the Raspberry Pi's SPI bus: I²C, UART,
+  Wi-Fi, a camera. The programs know the greater part of their language, not all of it: Python has no sets, no `yield`,
+  no `**kwargs`, no files and no integers beyond 64 bits. What is missing is told with its line. A computer is ready at
+  once, unless you give it its time to start.
+* Some numbers are typical ones for a part of that kind, as no data sheet was at hand or it does not say: the LEDs, the
+  small motors, what a capacitor loses by itself, some of the Pico board's details, and how strong an ESP32's pins are
+  (someone's measurement). Every number can be changed.
+
+Sources: Vishay's [1N4148](https://www.vishay.com/docs/81857/1n4148.pdf), [1N4007](https://www.vishay.com/docs/88503/1n4001.pdf),
+[1N5408](https://www.vishay.com/docs/88516/1n5400.pdf), [UF4007](https://www.vishay.com/docs/88755/uf4001.pdf),
+[1N5819](https://www.vishay.com/docs/88525/1n5817.pdf), [BAT85](https://www.vishay.com/docs/85513/bat85s.pdf),
+[BZX55](https://www.vishay.com/docs/85604/bzx55.pdf) and [1N47xxA](https://www.vishay.com/docs/85816/1n4728a.pdf); onsemi's
+[2N3906](https://www.onsemi.com/pdf/datasheet/2n3906-d.pdf), [2N2222A](https://www.onsemi.com/pdf/datasheet/pzt2222a-d.pdf),
+[BC547B](https://www.onsemi.com/pdf/datasheet/bc546-d.pdf), [BC557B](https://www.onsemi.com/pdf/datasheet/bc556b-d.pdf),
+[BD139](https://www.onsemi.com/pdf/datasheet/bd135-d.pdf), [BD140](https://www.onsemi.com/pdf/datasheet/bd136-d.pdf),
+[TIP31C and TIP32C](https://www.onsemi.com/pdf/datasheet/tip31a-d.pdf) and
+[2N7000](https://www.onsemi.com/pdf/datasheet/nds7002a-d.pdf); the
+[2N3904](https://staff.washington.edu/kd1uj/BEE332/Lab1/NationalInstruments2N3904Datasheet.pdf); Infineon's
+[IRLZ44N](https://www.infineon.com/dgdl/irlz44npbf.pdf?fileId=5546d462533600a40153567217c32725),
+[IRF540N](https://www.infineon.com/dgdl/irf540npbf.pdf?fileId=5546d462533600a4015355e396cb199f) and
+[IRF9540N](https://www.infineon.com/dgdl/irf9540npbf.pdf?fileId=5546d462533600a40153561132ac1dde); Alpha & Omega's [AO3400A](https://www.aosmd.com/pdfs/datasheet/AO3400A.pdf) and
+[AO3401A](https://www.aosmd.com/pdfs/datasheet/AO3401A.pdf); the [BS250](https://www.diodes.com/assets/Datasheets/BS250P.pdf);
+Texas Instruments' [LM358](https://www.ti.com/lit/ds/symlink/lm358.pdf), [TL072](https://www.ti.com/lit/ds/symlink/tl072.pdf),
+[NE5532](https://www.ti.com/lit/ds/symlink/ne5532.pdf), [LM741](https://www.ti.com/lit/ds/symlink/lm741.pdf),
+[LM393](https://www.ti.com/lit/ds/symlink/lm393.pdf), [NE555](https://www.ti.com/lit/ds/symlink/ne555.pdf),
+[TLC555](https://www.ti.com/lit/ds/symlink/tlc555.pdf), [78xx](https://www.ti.com/lit/ds/symlink/lm340.pdf),
+[LM317](https://www.ti.com/lit/ds/symlink/lm317.pdf), [LP2950](https://www.ti.com/lit/ds/symlink/lp2950-n.pdf),
+[LM1117](https://www.ti.com/lit/ds/symlink/lm1117.pdf) (for the AMS1117), [DRV8833](https://www.ti.com/lit/ds/symlink/drv8833.pdf),
+[L293D](https://www.ti.com/lit/ds/symlink/l293d.pdf), [74HC04](https://www.ti.com/lit/ds/symlink/sn74hc04.pdf),
+[74HC14](https://www.ti.com/lit/ds/symlink/sn74hc14.pdf), [74LVC](https://www.ti.com/lit/ds/symlink/sn74lvc1g04.pdf) and
+[CD4011B](https://www.ti.com/lit/ds/symlink/cd4011b.pdf); Microchip's
+[MCP6002](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf),
+[MCP3008](https://ww1.microchip.com/downloads/aemDocuments/documents/MSLD/ProductDocuments/DataSheets/MCP3004-MCP3008-Data-Sheet-DS20001295.pdf)
+and [ATmega328P](https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf);
+the [L298](https://www.st.com/resource/en/datasheet/l298.pdf), the
+[TB6612FNG](https://cdn.sparkfun.com/datasheets/Robotics/TB6612FNG.pdf), the
+[SRD relay](https://www.circuitbasics.com/wp-content/uploads/2015/11/SRD-05VDC-SL-C-Datasheet.pdf), the
+[SG90](https://www.friendlywire.com/projects/ne555-servo-safe/SG90-datasheet.pdf) and
+[MG996R](https://www.electronicoscaldas.com/datasheet/MG996R_Tower-Pro.pdf) servos;
+[Raspberry Pi hardware](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html), the
+[RP2040](https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf), the
+[Arduino Uno](https://docs.arduino.cc/hardware/uno-rev3/) and the
+[ESP32](https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf), its pins as
+[measured in its forum](https://esp32.com/viewtopic.php?p=148584).
+
 ### Checks of the simulator itself
 
 `app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its
@@ -823,13 +1032,14 @@ their own: `app_tests.exe bench rewind`.
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
+| Circuit lab | the 26 ready circuits run and are drawn, and each of their 312 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 151 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
 `smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
-the ball drop, the hardware bench and back, closes it as a user would and checks that it ends cleanly (putting back any
-settings file it had).
+the ball drop, the hardware bench, the circuit lab and back, closes it as a user would and checks that it ends cleanly
+(putting back the settings and the circuit that were there).
 
-`build.bat strict test` builds everything with warnings as errors and runs the four sets of checks. On GitHub,
+`build.bat strict test` builds everything with warnings as errors and runs the five sets of checks. On GitHub,
 the *Checks* workflow (`.github/workflows/checks.yml`) does this with both Visual Studio and g++ on every push and
 pull request, then runs the smoke test.
 
@@ -1302,7 +1512,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
 | `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
 | `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
-| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `lab`, `lab_sheet`, `lab_symbols`, `lab_side`, `lab_panel`, `lab_scope` and `lab_text` (the circuit lab), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
 | `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
@@ -1311,6 +1521,8 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
 | `hw/*.hpp` | The hardware bench's parts and what they do, header-only C++17 with the standard library only: `parts` (the catalogue), `bench` (parts, wires and the program, also as text), `rig` (the bench in numbers), `simulate` (motors, drivers, supplies, the computer's timing), `control` (the program), `review` (what is wrong, and how to fix it) |
 | `hardware_tests.cpp` | The checks of the simulated hardware (see [Hardware against its data sheets](#hardware-against-its-data-sheets)) |
+| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix` and `device` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library` and `gadgets` (their programs), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units` |
+| `circuit_tests.cpp` | The checks of the circuit lab (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
@@ -1322,12 +1534,12 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `policy.onnx`, `policy.json` | The trained agent, exported for other programs (`ppo_train export policy.ckpt`) |
 | `runs/` | The two extra training seeds of the results (`seed2.ckpt`, `seed3.ckpt`), the agent for half-strength motors (`half_motors.ckpt`), the one that copes with heavier balls and delays (`robust.ckpt`), two acrobot runs without the LQR (`acrobot.ckpt`, `acrobot_curriculum.ckpt`) and three with it (`acrobot_lqr.ckpt` and `acrobot_lqr_g995.ckpt` with the region rule, `acrobot_lookahead.ckpt` with the look-ahead), each with its log, and the best acrobot exported (`acrobot_lqr_g995.onnx`, `acrobot_lqr_g995.json`) |
 | `build.bat` | Build script (g++ or Visual Studio) |
-| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `hardware_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
+| `DoublePendulum.exe`, `ppo_train.exe`, `physics_tests.exe`, `hardware_tests.exe`, `circuit_tests.exe`, `rl_tests.exe`, `reality_check.exe`, `drop_test.exe`, `learning_check.exe` | Ready-built programs |
 | `sim1.cpp` | The original prototype, unchanged |
 | `New Text Document.txt` | The Python skeleton of the PPO modules that `rl/` implements |
 
-The physics engine, the simulated hardware and the PPO code have no Windows dependencies, so they can be reused in a
-console program or with any other graphics library.
+The physics engine, the simulated hardware, the circuits and the PPO code have no Windows dependencies, so they can be
+reused in a console program or with any other graphics library.
 
 ### The 3D view
 
@@ -1394,12 +1606,13 @@ simulator uses about 46 % of one core: 7.7 ms per frame, down from 11.1 ms. Agen
 mostly drawing the 3D view. When the simulation is paused and nothing on screen is changing, the program waits for
 input and uses no CPU. In agent mode, the policy's network runs 50 times per simulated second; each run takes a few
 microseconds. The hardware bench costs about as much as the pendulum's view: its simulation, 4000 steps for each second,
-takes about 0.5 ms of a frame.
+takes about 0.5 ms of a frame. The circuit lab costs about as much as well: what stays as it is on its sheet is kept as
+a picture too, the steps of its simulation are only as short as the circuit needs, and a fast circuit runs in slow motion.
 
 A profiling build shows where a frame's time goes:
 
 ```bat
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp app\*.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp app\*.cpp circuit\*.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
 ```
 
 Every 600 frames it adds a report to `dp_profile.txt` in the temp folder. The report gives:

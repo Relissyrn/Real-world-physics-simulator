@@ -4,11 +4,18 @@
 
 namespace dpapp {
 
+class Lab;  // lab.hpp
+
+std::wstring setupsFolder();                // Documents\Double Pendulum
+std::wstring settingsFolder(bool create);   // where the settings are
+extern std::wstring gSettingsHome;          // another folder for them: the checks leave the user's alone
+
 // =============================================================================================
 class App {
     friend struct AppChecks;  // app_tests.cpp
+    friend class Lab;
 public:
-    App() = default;
+    App();
     ~App();
     App(const App&)            = delete;
     App& operator=(const App&) = delete;
@@ -28,6 +35,7 @@ private:
     void    onResize();
     void    computeLayout();
     void    render(double dt);
+    void    present(const std::function<void()>& content);
     bool    animating() const;
 
     // drawing primitives
@@ -41,7 +49,7 @@ private:
     void  disc(D2D1_POINT_2F p, float r, const D2D1_COLOR_F& c);
     void  circle(D2D1_POINT_2F p, float r, const D2D1_COLOR_F& c, float width = 1.0f, ID2D1StrokeStyle* style = nullptr);
     void  polyline(const std::vector<D2D1_POINT_2F>& pts, const D2D1_COLOR_F& c, float width, ID2D1StrokeStyle* style);
-    void  polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& edge);
+    void  polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& edge, float width = 1.0f);
     void  text(const std::wstring& s, const D2D1_RECT_F& r, FontId f, const D2D1_COLOR_F& c);
     float textWidth(const std::wstring& s, FontId f);
     const TextEntry* shapedText(const std::wstring& s, FontId f);
@@ -52,7 +60,7 @@ private:
     std::vector<std::wstring> wrapText(const std::wstring& s, float width, FontId f);
 
     // retained drawing (see RetainedLayer)
-    void        beginLayer(RetainedLayer& l, const D2D1_RECT_F& area);
+    void        beginLayer(RetainedLayer& l, const D2D1_RECT_F& area, float slack = 0.0f, double hold = 0.0);
     void        endLayer(RetainedLayer& l);
     DrawCall*   recordCall(DrawCall::Kind kind);
     void        commitCall();
@@ -273,6 +281,15 @@ private:
         float    x, y;      // m, from the pivot: where it pulls to
     };
     void          openBench(bool on);
+
+    // ---- The circuit lab (lab.cpp): it has the whole window, and what was there before waits
+    void                 openLab(bool on);
+    void                 openCircuit(const std::wstring& path);
+    static bool          isCircuit(const std::wstring& path);  // by its name
+    std::unique_ptr<Lab> lab_;               // made when it is opened for the first time
+    bool                 labOpen_ = false;
+    std::vector<std::pair<std::wstring, std::wstring>> labSettings_;  // until then: its settings
+
     void          swapRuns(RunKept& r);
     void          benchStart(const hw::Bench& b, const dp::Params& p, const dp::State& s, const std::wstring& title,
                              const std::wstring& note);
@@ -528,6 +545,7 @@ private:
     void          endNav(bool apply);
     void          onWheel(float x, float y, double notches, WPARAM keys);
     void          onKey(WPARAM key, LPARAM lp);
+    bool          windowKey(WPARAM key, LPARAM lp);
     void          setFocus(bool on);
     void          setFullscreen(bool on);
     bool          overPanel(float x) const { return !focus_ && x >= panel_.left; }
@@ -584,6 +602,7 @@ private:
     // what is kept from frame to frame, so as not to draw it again
     RetainedLayer              panelLayer_, overlayLayer_;  // the side panel; the labels and controls over the 3D view
     RetainedLayer              energyLayer_, phaseLayer_;   // the charts' insides: grids and labels
+    RetainedLayer              scopeLayer_;                 // the circuit lab's instruments (its sheet and panels take the others)
     ID2D1Bitmap1*              retained_ = nullptr;         // what the layers draw, each in its area: the window's size
     RetainedLayer*             rec_  = nullptr;             // the layer being recorded
     bool                       live_ = false;               // the calls being recorded are live ones

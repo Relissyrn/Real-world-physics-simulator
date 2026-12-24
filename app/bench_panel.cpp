@@ -594,6 +594,12 @@ bool App::benchTip(int item, std::wstring& title, std::wstring& about, std::wstr
                              L"wire them up, change their values, and see whether it works.";
         hint = L"W";
         return true;
+    case kBtnLab:
+        title = L"Circuit lab";
+        about = L"Draw circuits that work while you draw them: resistors, transistors, chips, motors, coils, and mini-computers such as a "
+                L"Raspberry Pi with a program that you write. A scope, a spectrum and more show what they do.";
+        hint = L"E";
+        return true;
     case kBtnBenchTune:
         title = L"Tunes itself";
         about = L"The program works its controllers' gains out from the motors and the arms. Off: set them yourself, starting from what it found.";
