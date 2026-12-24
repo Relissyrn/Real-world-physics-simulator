@@ -41,7 +41,7 @@ bool isKeyword(const std::string& s) {
 
 std::vector<Token> words(const std::string& s, int line, bool expression) {
     std::vector<Token>               out;
-    std::vector<int>                 indents{0};
+    std::vector<int>                 indents{0}, letters{0};  // letters: how many characters those are
     std::vector<std::pair<char, int>> brackets;
     size_t                           i     = 0;
     bool                             fresh = !expression;  // at the beginning of a line
@@ -62,9 +62,16 @@ std::vector<Token> words(const std::string& s, int line, bool expression) {
                 continue;
             }
             if (k < s.size()) {
-                if (width > indents.back()) indents.push_back(width), out.push_back({Tok::Indent, line, ""});
+                const int  n = static_cast<int>(k - i);
+                const auto mixed = [&] {
+                    if ((width < indents.back()) != (n < letters.back()) || (width > indents.back()) != (n > letters.back()))
+                        throw Oops{line, "TabError: tabs and spaces are mixed in the indentation: use only spaces"};
+                };
+                mixed();
+                if (width > indents.back()) indents.push_back(width), letters.push_back(n), out.push_back({Tok::Indent, line, ""});
                 while (width < indents.back()) {
-                    indents.pop_back(), out.push_back({Tok::Dedent, line, ""});
+                    indents.pop_back(), letters.pop_back(), out.push_back({Tok::Dedent, line, ""});
+                    mixed();
                     if (width > indents.back()) throw Oops{line, "this line begins further left than its block, but not where a block before it does"};
                 }
             }
@@ -159,12 +166,6 @@ std::vector<Token> words(const std::string& s, int line, bool expression) {
     return out;
 }
 
-void addUtf8(std::string& s, unsigned long u) {
-    if (u < 0x80) s += static_cast<char>(u);
-    else if (u < 0x800) s += static_cast<char>(0xC0 | (u >> 6)), s += static_cast<char>(0x80 | (u & 63));
-    else if (u < 0x10000) s += static_cast<char>(0xE0 | (u >> 12)), s += static_cast<char>(0x80 | ((u >> 6) & 63)), s += static_cast<char>(0x80 | (u & 63));
-    else s += static_cast<char>(0xF0 | (u >> 18)), s += static_cast<char>(0x80 | ((u >> 12) & 63)), s += static_cast<char>(0x80 | ((u >> 6) & 63)), s += static_cast<char>(0x80 | (u & 63));
-}
 std::string unescape(const std::string& s) {
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
@@ -175,7 +176,7 @@ std::string unescape(const std::string& s) {
         const char c = s[++i];
         const int  hex = c == 'x' ? 2 : c == 'u' ? 4 : c == 'U' ? 8 : 0;
         if (hex) {
-            addUtf8(out, std::strtoul(s.substr(i + 1, static_cast<size_t>(hex)).c_str(), nullptr, 16));
+            out += utf8(std::strtoul(s.substr(i + 1, static_cast<size_t>(hex)).c_str(), nullptr, 16));
             i += static_cast<size_t>(hex);
         } else if (c == 'n') out += '\n';
         else if (c == 't') out += '\t';
@@ -210,13 +211,22 @@ struct Node {
     std::vector<int>         ops;
     bool                     rest = false;       // of a function: *args
     Scope*                   scope = nullptr;    // of a function
+    int                      height = 1;         // of an expression: how far its end is below it
+    std::vector<Ptr>         around;             // of a function or a class: its decorators, the outermost first
 };
+// (A row such as a + b + c ... grows with every link, though nothing in it is nested.)
+Ptr measured(Ptr n) {
+    for (const Ptr& k : n->kids)
+        if (k) n->height = std::max(n->height, k->height + 1);
+    if (n->height > 300) throw Oops{n->line, "this expression is too long: divide it into several lines"};
+    return n;
+}
 Ptr node(Is is, int line, Ptr a = nullptr, Ptr b = nullptr, Ptr c = nullptr) {
-    Ptr n(new Node{is, line, "", 0, Value(), {}, {}, {}, false, nullptr});
+    Ptr n(new Node{is, line, "", 0, Value(), {}, {}, {}, false, nullptr, 1, {}});
     if (a || b || c) n->kids.push_back(std::move(a));
     if (b || c) n->kids.push_back(std::move(b));
     if (c) n->kids.push_back(std::move(c));
-    return n;
+    return measured(std::move(n));
 }
 
 // Gives a name of a comprehension's own a name that nothing else has.
@@ -233,6 +243,18 @@ void targetNames(const Node* n, std::vector<std::string>& names) {
     if (n->is == Is::Tuple || n->is == Is::List || n->is == Is::Spread)
         for (const Ptr& k : n->kids) targetNames(k.get(), names);
 }
+
+// As long as it is there, the text is one level deeper. What reads and translates a program goes down with it, level by level,
+// and has to come up again before its stack ends.
+struct Level {
+    int& n;
+    Level(int& depth, int most, int line) : n(depth) {
+        if (++n > most) throw Oops{line, "this is nested too deeply"};
+    }
+    ~Level() { --n; }
+    Level(const Level&) = delete;
+    Level& operator=(const Level&) = delete;
+};
 
 class Parser {
 public:
@@ -299,21 +321,15 @@ private:
         return b;
     }
     void statement(Node& to) {
-        const int l = now().line;
+        const int   l = now().line;
+        const Level deeper(blocks_, kMostBlocks, l);
         if (now().kind == Tok::Indent) wrong("this line is indented, but the line before it does not begin a block");
-        if (take("@")) {
-            Ptr what = expression();
-            endLine();
+        if (at("@")) {
+            std::vector<Ptr> around;
+            while (take("@")) around.push_back(expression()), endLine();
+            if (!at("def") && !at("class")) throw Oops{l, "after an @ there must be a function or a class"};
             statement(to);
-            Node& f = *to.kids.back();
-            if (f.is != Is::Def && f.is != Is::Class) throw Oops{l, "after an @ there must be a function or a class"};
-            Ptr call = node(Is::Call, l, std::move(what));
-            Ptr of   = node(Is::Name, l);
-            of->text = f.text;
-            call->kids.push_back(std::move(of));
-            Ptr target   = node(Is::Name, l);
-            target->text = f.text;
-            to.kids.push_back(node(Is::Assign, l, std::move(target), std::move(call)));
+            to.kids.back()->around = std::move(around);
             return;
         }
         if (at("if") || at("while")) {
@@ -343,6 +359,7 @@ private:
                 if (!at(")")) base = expression();
                 if (at(",") || at("=")) wrong("a class can only be made from one other class here");
                 need(")", "after the class that this one is made from");
+                if (base && base->is == Is::Name && base->text == "object") base.reset();  // (as every class is)
             }
             n->kids.push_back(std::move(base));
             n->kids.push_back(block("after the name of the class"));
@@ -369,9 +386,11 @@ private:
             return to.kids.push_back(std::move(n));
         }
         if (take("with")) {
-            Ptr  outer;
+            Ptr   outer;
             Node* inner = nullptr;
+            int   n     = 0;
             do {
+                if (++n > 20) wrong("these are too many things for one 'with'");
                 Ptr w = node(Is::With, l);
                 w->kids.push_back(expression());
                 w->kids.push_back(take("as") ? target() : nullptr);
@@ -396,6 +415,7 @@ private:
     }
     Ptr otherwise(bool elifs) {
         const int l = now().line;
+        const Level deeper(blocks_, kMostBlocks, l);
         if (elifs && take("elif")) {
             Ptr c = expression();
             Ptr n = node(Is::If, l, std::move(c), block("after the condition of 'elif'"));
@@ -421,6 +441,7 @@ private:
             if (n.rest) wrong("after *" + n.names.back() + " no other parameter is supported here");
             if (at("**")) wrong("**keywords are not supported here");
             if (take("*")) n.rest = true;
+            if (n.rest && at(",")) wrong("a lone * among the parameters is not supported here");
             n.names.push_back(name());
             for (size_t i = 0; i + 1 < n.names.size(); ++i)
                 if (n.names[i] == n.names.back()) wrong("two parameters have the name '" + n.names[i] + "'");
@@ -517,6 +538,7 @@ private:
             return add(std::move(n));
         }
         if (!at("=")) {
+            if (e->is == Is::Name && e->text == "match" && now().kind != Tok::Line) wrong("'match' is not supported here: use if and elif");
             if (e->is == Is::Name && (now().kind == Tok::Name || now().kind == Tok::Whole || now().kind == Tok::Text)) wrong("two names or values stand side by side: '" + e->text + "' and " + here());
             return add(node(Is::Expr, l, std::move(e)));
         }
@@ -579,9 +601,9 @@ private:
         return all;
     }
     Ptr expression() {
-        if (++depth_ > 120) wrong("this is nested too deeply");
-        const int l = now().line;
-        Ptr       e;
+        const int   l = now().line;
+        const Level deeper(depth_, kMostBrackets, l);
+        Ptr         e;
         if (take("lambda")) {
             e = node(Is::Lambda, l);
             parameters(*e, ":");
@@ -602,8 +624,7 @@ private:
                 e       = std::move(w);
             }
         }
-        --depth_;
-        return e;
+        return measured(std::move(e));
     }
     Ptr either() {
         Ptr a = both();
@@ -623,7 +644,10 @@ private:
     }
     Ptr denied() {
         const int l = now().line;
-        if (take("not")) return node(Is::Not, l, denied());
+        if (take("not")) {
+            const Level deeper(depth_, kMostBrackets, l);
+            return node(Is::Not, l, denied());
+        }
         Ptr a = binary(1);
         Ptr n;
         for (;;) {
@@ -665,6 +689,7 @@ private:
         const int  l = now().line;
         const bool minus = at("-"), plus = at("+"), invert = at("~");
         if (minus || plus || invert) {
+            const Level deeper(depth_, kMostBrackets, l);
             ++i_;
             Ptr a = unary();
             if (minus && a->is == Is::Const && a->value.t == Value::tInt) return a->value = Value::of(-a->value.i), std::move(a);
@@ -673,6 +698,7 @@ private:
         }
         Ptr a = postfix();
         if (at("**")) {
+            const Level deeper(depth_, kMostBrackets, l);
             ++i_;
             a     = node(Is::Binary, l, std::move(a), unary());
             a->op = kPow;
@@ -910,7 +936,7 @@ private:
             shown->kids.push_back(Parser(words(e, l, true), m_, hidden_).alone());
             shown->kids.push_back(nullptr);
             if (s[j] == '!') {
-                shown->op = s[j + 1] == 'r' ? 1 : 0, j += 2;
+                shown->op = s[j + 1] == 'r' || s[j + 1] == 'a' ? 1 : 2, j += 2;
                 if (j >= s.size() || (s[j] != ':' && s[j] != '}')) throw Oops{l, "after ! there must be r or s in this text"};
             } else if (last == 0 && s[j] == '}') {
                 shown->op = 1;
@@ -942,7 +968,8 @@ private:
     Machine&           m_;
     int&               hidden_;
     size_t             i_     = 0;
-    int                depth_ = 0;
+    int                depth_ = 0, blocks_ = 0;
+    static constexpr int kMostBrackets = 120, kMostBlocks = 400;  // (an elif counts as a block: it is the 'else' of the one before)
 };
 
 // ---- Whose is a name? ------------------------------------------------------------------------------------------------------------
@@ -1010,8 +1037,13 @@ private:
             case Is::Class: {
                 setName(n->text, in);
                 look(n->kids[0].get(), in);
+                for (Ptr& k : n->around) look(k.get(), in);
                 for (Ptr& k : n->kids[1]->kids) {  // its own names are its attributes, not variables
                     if (k->is == Is::Def) {
+                        // (Better a clear word than a program that means something else here.)
+                        static const std::set<std::string> kKnown = {"__init__", "__str__", "__repr__", "__enter__", "__exit__"};
+                        if (k->text.size() > 4 && k->text.compare(0, 2, "__") == 0 && k->text.compare(k->text.size() - 2, 2, "__") == 0 && !kKnown.count(k->text))
+                            throw Oops{k->line, "a class with a " + k->text + "() of its own is not supported here"};
                         define(*k, in, false);
                         if (callsSuper(k.get())) k->scope->used.insert(n->text);
                     }
@@ -1033,6 +1065,7 @@ private:
     }
     void define(Node& f, Scope& in, bool named) {
         if (named) setName(f.text, in);
+        for (Ptr& k : f.around) look(k.get(), in);
         for (int i = 0; i < f.op; ++i) look(f.kids[static_cast<size_t>(i)].get(), in);  // the parameters' values belong outside
         scopes_.push_back(std::make_unique<Scope>());
         Scope& s = *scopes_.back();
@@ -1122,7 +1155,11 @@ private:
         }
     }
 
+    void decorated(const Node& n) {  // what is on the stack, once its decorators are done with it
+        for (size_t i = 0; i < n.around.size(); ++i) emit(oCall, 1, -1);
+    }
     void function(const Node& f, const std::string& name) {
+        for (const Ptr& k : f.around) value(*k);
         for (int i = 0; i < f.op; ++i) value(*f.kids[static_cast<size_t>(i)]);
         const int id = static_cast<int>(m_.program.code.size());
         m_.program.code.emplace_back();
@@ -1152,6 +1189,7 @@ private:
         code_ = code, scope_ = scope, line_ = line;
         std::swap(blocks, blocks_);
         emit(oFunc, id, f.op);
+        decorated(f);
     }
 
     // ---- What has to be undone on the way out of loops and tries
@@ -1348,9 +1386,16 @@ private:
         land(t);
         const std::string e = fresh();
         store(e);
-        last(b);
+        int over = -1;
+        if (b.with.empty()) last(b);
+        else {  // __exit__ learns of the exception, and if it gives True, that was the end of it
+            load(b.with), load(e), emit(oAttr, m_.name("__class__")), load(e), constant(Value::none());
+            emit(oCallAttr, 3, m_.name("__exit__"));
+            over = emit(oIfTrue);
+        }
         load(e), emit(oRaise);
         land(end);
+        if (over >= 0) land(over);
     }
     void tryOf(const Node& n) {
         if (n.kids[2]) {
@@ -1397,6 +1442,7 @@ private:
         for (int k : ends) land(k);
     }
     void classOf(const Node& n) {
+        for (const Ptr& k : n.around) value(*k);
         if (n.kids[0]) value(*n.kids[0]);
         else constant(Value::none());
         const std::string of = fresh();
@@ -1425,7 +1471,7 @@ private:
             }
         }
         classes_.pop_back();
-        load(of), store(n.text);
+        load(of), decorated(n), store(n.text);
     }
 
     // ---- Values

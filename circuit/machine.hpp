@@ -11,7 +11,19 @@
 namespace ckt {
 
 constexpr double kForever       = 1e300;
-constexpr int    kMostArguments = 8;  // of a function that is started side by side with the program
+constexpr int    kMostArguments = 8;    // of a function that is started side by side with the program
+constexpr size_t kMostFibers    = 200;  // that run side by side: a real computer has an end to them too
+constexpr size_t kLongestText   = 10000000, kLongestList = 2000000;
+
+// An instruction that cannot be carried out to its end throws this; the program gets it as an exception of its own.
+struct Trouble {
+    const char* cls;
+    std::string text;
+};
+// And this if its memory is full and catching MemoryError has not helped: the program ends.
+struct Full {
+    std::string text;
+};
 
 // ---- Values ---------------------------------------------------------------------------------------------------------
 enum class Sort : unsigned char { Str, List, Tuple, Dict, Func, Native, Bound, Cell, Range, Iter, Class, Instance, Gadget, Module };
@@ -25,6 +37,7 @@ struct Object {
     Machine* home   = nullptr;
     explicit Object(Sort s) : sort(s) {}
     virtual ~Object() = default;
+    virtual size_t bytes() const { return 0; }  // that it holds beside itself
     Object(const Object&) = delete;
     Object& operator=(const Object&) = delete;
 };
@@ -88,8 +101,10 @@ private:
 };
 
 struct Str : Object {
-    std::string s;
+    const std::string s;
+    mutable long long letters = -1;  // how many characters that is, once somebody has asked
     explicit Str(std::string x) : Object(Sort::Str), s(std::move(x)) {}
+    size_t bytes() const override { return s.capacity(); }
 };
 struct List : Object {  // a list, a tuple, or a C++ array
     std::vector<Value> v;
@@ -97,10 +112,13 @@ struct List : Object {  // a list, a tuple, or a C++ array
     bool               queue = false;  // a deque: it can also be used from its left end,
     long long          most  = -1;     // and holds at most so many
     explicit List(Sort s = Sort::List) : Object(s) {}
+    size_t bytes() const override { return v.capacity() * sizeof(Value); }
 };
 struct Dict : Object {
-    std::vector<std::pair<Value, Value>> v;
+    std::vector<std::pair<Value, Value>> v;       // in the order in which they came
+    mutable std::vector<int>             places;  // where a key is in v, plus one, at a place that its hash leads to; empty: not made yet
     Dict() : Object(Sort::Dict) {}
+    size_t bytes() const override { return v.capacity() * sizeof(v[0]) + places.capacity() * sizeof(int); }
 };
 struct Cell : Object {
     Value v;
@@ -110,6 +128,7 @@ struct Func : Object {
     int                code;
     std::vector<Value> defaults, cells;
     explicit Func(int c) : Object(Sort::Func), code(c) {}
+    size_t bytes() const override { return (defaults.capacity() + cells.capacity()) * sizeof(Value); }
 };
 struct Range : Object {
     long long from, to, by;
@@ -126,11 +145,13 @@ struct Class : Object {
     Value                              base;
     std::vector<std::pair<int, Value>> attrs;
     Class() : Object(Sort::Class) {}
+    size_t bytes() const override { return attrs.capacity() * sizeof(attrs[0]); }
 };
 struct Instance : Object {
     Value                              cls;
     std::vector<std::pair<int, Value>> attrs;
     Instance() : Object(Sort::Instance) {}
+    size_t bytes() const override { return attrs.capacity() * sizeof(attrs[0]); }
 };
 
 struct Fiber;
@@ -162,6 +183,7 @@ using NativeFn = Did (*)(Call&);
 struct Native : Object {
     NativeFn    fn;
     const char* name;
+    Sort        of = Sort::Native;  // str.upper and the like: its first argument has to be one of these, and is what it works on
     Native(NativeFn f, const char* n) : Object(Sort::Native), fn(f), name(n) {}
 };
 struct Bound : Object {  // a method, together with whose it is
@@ -227,7 +249,8 @@ struct Code {
 };
 
 // The numbers of C++.
-enum CType : unsigned char { cVoid, cBool, cI8, cU8, cI16, cU16, cI32, cU32, cI64, cU64, cF32, cF64, cString, cChars, cServo, cSerial, cArray };
+// (char is a type of its own: signed on an Uno, unsigned on the others, and written as a letter.)
+enum CType : unsigned char { cVoid, cBool, cSChar, cUChar, cI8, cU8, cI16, cU16, cI32, cU32, cI64, cU64, cF32, cF64, cString, cChars, cServo, cSerial, cArray };
 
 struct Compiled {
     std::vector<Code>             code;       // the first one is the program itself
@@ -296,6 +319,7 @@ public:
     // ---- Objects
     template <class T, class... A>
     T* make(A&&... a) {
+        hold(sizeof(T) + 16);
         T* o     = new T(std::forward<A>(a)...);
         o->home  = this;
         o->after = all_;
@@ -304,14 +328,37 @@ public:
         ++count_;
         return o;
     }
-    void  forget(Object* o);
-    Value str(std::string s) { return Value::of(static_cast<Object*>(make<Str>(std::move(s)))); }
+    void  discard(Object* o);
+    Value str(std::string s) {
+        if (s.size() > kLongestText) throw Trouble{"MemoryError", "the text gets too long"};
+        hold(s.capacity());
+        return Value::of(static_cast<Object*>(make<Str>(std::move(s))));
+    }
     Value list(std::vector<Value> v, Sort s = Sort::List) {
+        if (v.size() > kLongestList) throw Trouble{"MemoryError", "the list gets too long"};
+        hold(v.capacity() * sizeof(Value));
         List* l = make<List>(s);
         l->v    = std::move(v);
         return Value::of(static_cast<Object*>(l));
     }
     long long objects() const { return count_; }
+    // Makes room for more elements of a list.
+    void grow(const List& l, size_t by) {
+        if (l.v.size() + by > kLongestList) throw Trouble{"MemoryError", "the list gets too long"};
+        hold(by * sizeof(Value));
+    }
+
+    // ---- What it costs
+    // So many more bytes are held from now on. Not all of what is made stays: how much the program really holds is looked up
+    // whenever much has been made since the last time. Throws if it is more than one program may hold.
+    void hold(size_t bytes) {
+        worked_ += bytes;
+        if ((taken_ += bytes) > allowed_) weigh(bytes);
+    }
+    // An instruction goes through so many bytes: that takes its time, and it cannot go on for ever.
+    void toil(size_t bytes) const {
+        if ((worked_ += bytes) > 1500000000u) throw Trouble{"RuntimeError", "this takes too long"};
+    }
 
     // ---- Running
     void   start(double t);
@@ -319,7 +366,7 @@ public:
     double clock() const;
     void   interrupt() { stop_ = true; }
     void   acted(double at) { act_ = at < act_ ? at : act_; }
-    Fiber* spawn(const Value& fn, std::vector<Value> args, double at);
+    Fiber* spawn(const Value& fn, std::vector<Value> args, double at);  // null: there are too many already
     // Calls a function of the program from within a built-in one, and waits for its result; false: an exception.
     bool   callNow(Fiber& f, const Value& fn, std::vector<Value> args, Value& result);
     int    takes(const Value& fn) const;                          // how many arguments a function must be given; -1: unknown
@@ -331,17 +378,28 @@ public:
     bool   blame(const char* cls, const Value& what);
 
     // ---- What values are
-    std::string repr(const Value& v, int depth = 0) const;
+    std::string repr(const Value& v, size_t most = 1000000) const;  // (what is longer ends with ...)
     std::string show(const Value& v) const;                       // str()
-    bool        words(Fiber& f, Value v, std::string& text);       // str() too, with the program's own __str__; false: an exception
+    // str() and repr() too, but with the words that the program's own classes have for themselves; false: an exception.
+    bool        words(Fiber& f, Value v, std::string& text, bool quoted = false);
     bool        truth(const Value& v) const;
-    bool        equal(const Value& a, const Value& b) const;
+    bool        equal(const Value& a, const Value& b, int depth = 0) const;
+    size_t      hash(const Value& v, int depth = 0) const;         // throws if it cannot be a key
+    int         find(const Dict& d, const Value& key) const;       // where it is in d.v, or -1
+    void        store(Dict& d, const Value& key, const Value& v);
+    void        remove(Dict& d, int at);
+    size_t      search(const std::string& in, const std::string& what, size_t from = 0) const;  // as std::string::find()
     const char* typeName(const Value& v) const;
-    std::string format(const Value& v, const std::string& spec, bool& ok) const;
+    bool        format(const Value& v, const std::string& spec, std::string& text);  // false: an exception
+    bool        percent(Fiber* f, const std::string& how, const Value& with, Value& result);  // "%d V" % x
+    bool        whole(double x, long long& n);                     // what int(x) makes of it; false: it has no such number
+    bool        item(const Value& of, const Value& at, Value& result);
     bool        length(const Value& v, long long& n) const;
     bool        iterate(const Value& v, std::vector<Value>& out);  // all that it goes through
     bool        subclass(const Value& cls, const Value& of) const;
     bool        attribute(const Value& of, int name, Value& out);
+    bool        setAttribute(Fiber& f, const Value& of, int name, const Value& to, Did& did);
+    Did         attributeOf(Fiber& f, const Value& of, int name, Value& result);  // with the program's own @property
     bool        next(Iter& it, Value& out);
     bool        iterator(const Value& of, Value& out);
     bool        compare(int op, const Value& a, const Value& b, bool& result);     // false: thrown_ says why
@@ -372,19 +430,30 @@ public:
     std::unordered_map<int, Value>      builtins;       // those that were used, by name
     std::uint64_t                       seed = 0x9E3779B97F4A7C15ull;
     double                              random();       // 0 to 1
+    // MicroPython's numbers with decimals have 32 bits on these boards, those of a Raspberry Pi 64.
+    bool   single() const { return language == Language::MicroPython; }
+    double kept(double x) const { return single() ? static_cast<double>(static_cast<float>(x)) : x; }
+    void   keep(Value& v) const {
+        if (v.t == Value::tFloat && single()) v.f = kept(v.f);
+    }
+    long long                           park = 1;       // where the random() of an Uno stands
 
 private:
     enum class Went { On, Stop, Lost };                           // Stop: it cannot go on for now; Lost: an exception nobody caught
+    void   weigh(size_t more);
+    void   takeTime(Fiber& f);                                     // for what the last instruction had to go through
+    void   kill(const std::string& why);
+    void   goOn(double until);
     Went   go(Fiber& f, double until, size_t floor = 0);
+    Went   steps(Fiber& f, double until, size_t floor);
     Went   call(Fiber& f, const Value& callee, const Value* self, int argc, const std::vector<int>* names, int drop);
     Went   enter(Fiber& f, const Value& fn, const Value* self, int argc, const std::vector<int>* names, int drop, bool makes);
     Went   fail(Fiber& f, const char* cls, const std::string& text);
-    bool   item(const Value& of, const Value& at, Value& result);
+    bool   ownWords(const Value& v, int depth = 0) const;
+    Value  given(const Value& v) const;
     bool   setItem(const Value& of, const Value& at, const Value& to);
     bool   slice(const Value& of, const Value& lo, const Value& hi, const Value& by, Value& result);
     bool   contains(const Value& of, const Value& what, bool& result);
-    bool   setAttribute(Fiber& f, const Value& of, int name, const Value& to, Did& did);
-    Did    attributeOf(Fiber& f, const Value& of, int name, Value& result);
     void   finish(Fiber& f);
     double work(Job& j);                                           // (gadgets.cpp) when it goes on; before j.when: it has to look first
     double nextEdge(Watch& w, double from, double to);
@@ -402,6 +471,13 @@ private:
     int                                  numbers_ = 0;             // of jobs and watches
     int                                  calls_   = -1;            // the code that calls something with no argument
     double                               scanned_ = 0.0;           // edges up to here have been seen
+    mutable std::vector<const Object*>   around_;                   // the lists around what is being written just now
+    int                                  within_  = 0;             // so many built-in functions wait for one of the program's
+    double                               since_   = -1.0;          // when the present instruction called the first of them; -1: it has not
+    std::uint64_t                        taken_ = 0, allowed_ = 0; // bytes made since they were weighed, and that may be made until the next time
+    mutable std::uint64_t                worked_ = 0;              // bytes that the present instruction has gone through
+    Object*                              bin_ = nullptr;           // objects that are about to go
+    bool                                 emptying_ = false;
 };
 
 // ---- The compilers (python.cpp, sketch.cpp) and the libraries (library.cpp)
@@ -439,12 +515,25 @@ bool        waits(Machine& m, Fiber& f, double until);
 // Python's operators.
 enum Operator { kAdd, kSub, kMul, kDiv, kFloor, kMod, kPow, kAnd, kOr, kXor, kShl, kShr, kLess, kLessEqual, kGreater, kGreaterEqual, kEqual, kNotEqual };
 
-std::string floatText(double x);   // as Python writes it
+std::string floatText(double x, bool single = false);  // as Python writes it (single: as a number of 32 bits, like MicroPython)
+std::string utf8(unsigned long u);  // the character with this number
 
 // C++'s numbers: a value as another type, and a op b in a type (false: division by zero).
-Value castTo(const Value& v, int type);
+Value castTo(const Value& v, int type, bool from64 = false);  // from64: v is an unsigned long long, which may be above what v.i holds
 bool  arithmetic(int op, int type, Value& a, const Value& b);
-// What printf makes of it; false: thrown_ says why not.
-bool  formatC(Machine& m, std::string how, std::vector<Value> values, std::string& out);
+// What stands behind a % in the text of sprintf(), such as %-8.3f or %05ld.
+struct Slot {
+    bool        left = false, plus = false, space = false, hash = false, zero = false;
+    int         width = 0, precision = -1;  // -2: the next value says it (*)
+    int         size = 0;                   // hh -2, h -1, l 1, ll 2
+    char        type = 0;                   // '%' of %%; 0: the text ends before it
+    std::string written;
+    bool        next(const std::string& how, size_t& at, std::string& plain);  // the next one, and the text before it; false: only text is left
+    bool        broken() const;             // it writes decimals
+    // Why it does not suit such a value ("": it does). of: 's' a text, 'f' one with decimals, 'i' a whole one of so many bits (0: unknown).
+    std::string against(char of, int bits, int intBits) const;
+};
+bool  formatC(Machine& m, const std::string& how, const std::vector<Value>& values, std::string& out);  // sprintf(); false: an exception
+std::string inBase(long long v, long long base, int bits, bool capitals);
 
 }  // namespace ckt

@@ -22,6 +22,7 @@ bool settled(const Sheet& s, Live& l, std::string& error) {
     l.window(t.option("window", 0.02));
     l.update(t);
     if (!l.engine() || l.engine()->count() == 0) return error = "There is nothing on the sheet to measure.", false;
+    if (l.engine()->tooLarge()) return error = l.error(), false;
     if (!l.engine()->rest()) return error = "No operating point was found: the circuit does not settle.", false;
     return true;
 }
@@ -181,7 +182,7 @@ Chart noise(const Sheet& s, int id, double from, double to, int points, double& 
     for (double v : part) sum += v;
     for (size_t k = 0; k < part.size(); ++k)
         if (sum > 0.0 && part[k] > 0.0 && l.engine()->device(static_cast<int>(k)).part > 0) shares.push_back({l.engine()->device(static_cast<int>(k)).part, part[k] / sum});
-    std::sort(shares.begin(), shares.end(), [](const Share& p, const Share& q) { return p.part2 > q.part2; });
+    std::stable_sort(shares.begin(), shares.end(), [](const Share& p, const Share& q) { return p.part2 > q.part2; });
     total = std::sqrt(total);
     return c;
 }

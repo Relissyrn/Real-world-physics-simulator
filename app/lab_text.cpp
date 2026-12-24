@@ -8,6 +8,7 @@ namespace {
 
 constexpr int    kTab      = 4;    // spaces
 constexpr size_t kUndoMost = 200;
+constexpr size_t kLongest = 200000, kLongestLine = 4000;  // characters of a program (more a computer does not take), and of a single line
 
 int kindOfChar(wchar_t c) { return c == L' ' || c == L'\t' ? 0 : iswalnum(c) || c == L'_' ? 1 : 2; }
 
@@ -114,7 +115,14 @@ void TextEdit::cut() {
     caret_ = anchor_ = a;
 }
 
-void TextEdit::put(const std::wstring& text) {
+size_t TextEdit::size() const {
+    size_t n = lines_.size() - 1;
+    for (const std::wstring& l : lines_) n += l.size();
+    return n;
+}
+
+bool TextEdit::put(const std::wstring& text) {
+    if (!text.empty() && size() + text.size() > (one_ ? kLongestLine : kLongest)) return false;
     keep();
     cut();
     TextEdit piece(one_);
@@ -128,6 +136,7 @@ void TextEdit::put(const std::wstring& text) {
     caret_.col = width(caret_.line);
     lines_[static_cast<size_t>(caret_.line)] += rest;
     anchor_ = caret_;
+    return true;
 }
 
 void TextEdit::type(wchar_t c) {
@@ -137,12 +146,14 @@ void TextEdit::type(wchar_t c) {
         int                in     = spacesBefore(before);
         const size_t       last   = before.find_last_not_of(L' ');
         if (last != std::wstring::npos && (before[last] == L':' || before[last] == L'{')) in += kTab;
-        return put(L'\n' + std::wstring(static_cast<size_t>(in), L' '));
+        put(L'\n' + std::wstring(static_cast<size_t>(in), L' '));
+        return;
     }
     if (c == L'\t') {
         if (one_) return;
         if (from().line != to().line) return indent(false);
-        return put(std::wstring(static_cast<size_t>(kTab - from().col % kTab), L' '));
+        put(std::wstring(static_cast<size_t>(kTab - from().col % kTab), L' '));
+        return;
     }
     if (c < 32 || c == 127) return;
     const std::wstring& line = lines_[static_cast<size_t>(caret_.line)];

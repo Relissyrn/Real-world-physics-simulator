@@ -324,25 +324,38 @@ void App::drawMap() {
 }
 
 void App::showNotice(const std::wstring& text, bool bad) {
+    const double lasts = 4.0 + 0.05 * std::max(0.0, static_cast<double>(text.size()) - 60.0);  // as long as reading it takes
     notice_      = text;
     noticeBad_   = bad;
-    noticeUntil_ = nowSeconds() + 4.0;
-    if (hwnd_) SetTimer(hwnd_, 4, 4100, nullptr);  // to take it away while nothing else moves
+    noticeUntil_ = nowSeconds() + lasts;
+    if (hwnd_) SetTimer(hwnd_, 4, static_cast<UINT>(1000.0 * lasts) + 100, nullptr);  // to take it away while nothing else moves
 }
 
 // The notice: a small card at the top of the 3D view, under where the paused badge shows.
 void App::drawNotice() {
     if (notice_.empty() || nowSeconds() >= noticeUntil_) return;
-    const float w  = std::min(textWidth(notice_, kFontSmall) + 32.0f, canvas_.right - canvas_.left - 40.0f);
+    const float room = canvas_.right - canvas_.left - 72.0f;
+    std::vector<std::wstring> lines{notice_};
+    float wide = textWidth(notice_, kFontSmall), least = wide;
+    if (wide > room)  // in two lines, best with a sentence in each
+        for (size_t k = notice_.find(L' ', 1); k != std::wstring::npos; k = notice_.find(L' ', k + 1)) {
+            const std::wstring a = notice_.substr(0, k), b = notice_.substr(k + 1);
+            const float        l = std::max(textWidth(a, kFontSmall), textWidth(b, kFontSmall)), bad = l < room && a.back() == L'.' ? l - 150.0f : l;
+            if (bad < least) least = bad, wide = l, lines = {a, b};
+        }
+    const float w = std::min(wide, room) + 32.0f, h = 14.0f + 18.0f * static_cast<float>(lines.size());
     float       cx = 0.5f * (canvas_.left + canvas_.right);
     if (const float beside = scopeRect().right; benchOpen_ && beside > 0.0f && w < canvas_.right - 134.0f - beside)
         cx = 0.5f * (beside + canvas_.right - 134.0f);  // on the hardware bench, clear of the texts at the left
     const float       top = canvas_.top + 56.0f;
-    const D2D1_RECT_F b = D2D1::RectF(cx - 0.5f * w, top, cx + 0.5f * w, top + 32.0f);
+    const D2D1_RECT_F b = D2D1::RectF(cx - 0.5f * w, top, cx + 0.5f * w, top + h);
     const uint32_t    c = noticeBad_ ? theme::kWarn : theme::kGood;
     fillRound(b, 8.0f, hex(theme::kSurface, 0.96f));
     strokeRound(b, 8.0f, hex(c, 0.7f));
-    text(notice_, D2D1::RectF(b.left + 12.0f, b.top, b.right - 12.0f, b.bottom), kFontSmallCenter, hex(theme::kText));
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const float y = b.top + 7.0f + 18.0f * static_cast<float>(i);
+        text(lines[i], D2D1::RectF(b.left + 12.0f, y, b.right - 12.0f, y + 18.0f), kFontSmallCenter, hex(theme::kText));
+    }
 }
 
 

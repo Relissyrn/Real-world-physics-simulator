@@ -559,6 +559,7 @@ void Lab::drawWireInfo(const ckt::Wire& w, float& y) {
     y += 8.0f;
     float x = sideX_;
     chip(x, y, {wSide, 7, 0}, L"Voltage on the scope", false, [this, at = w.pts[w.pts.size() / 2]] {
+        if (!roomForOne()) return;
         before(L"a probe");
         ckt::Part p = ckt::makePart(ckt::Is::Probe, at);
         p.trace     = ckt::kTraceVolts;
@@ -816,7 +817,7 @@ bool Lab::codeKey(WPARAM k, bool shift, bool ctrl) {
                 if (!code_.chosen()) code_.row(code_.caret().line);  // nothing selected: the whole line
                 if (setClipboardText(a_.hwnd_, code_.selection()) && k == 'X') code_.put(L""), codeChanged();
                 return true;
-            case 'V': return code_.put(clipboardText(a_.hwnd_)), codeChanged(), true;
+            case 'V': return putText(code_), codeChanged(), true;
             case 'Z': return (shift ? code_.redo() : code_.undo()), codeChanged(), true;
             case 'Y': return code_.redo(), codeChanged(), true;
             case VK_OEM_2: return code_.comment(mark), codeChanged(), true;

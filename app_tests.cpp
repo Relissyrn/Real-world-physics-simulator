@@ -1160,9 +1160,96 @@ struct AppChecks {
             check(drawable(a, 1440, 900), "there is something to draw on");
             if (a.dc_) labOn(a, home);
         }
-        for (const wchar_t* name : {L"\\last.circuit", L"\\one.circuit", L"\\bad.circuit"}) DeleteFileW((home + name).c_str());
+        labLarge(home);
+        for (const wchar_t* name : {L"\\last.circuit", L"\\one.circuit", L"\\bad.circuit", L"\\unreadable.circuit"}) DeleteFileW((home + name).c_str());
         RemoveDirectoryW(home.c_str());
         gSettingsHome = homeWas;
+    }
+
+    static void writeBytes(const std::wstring& path, const std::string& bytes) {
+        const HANDLE f    = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD        done = 0;
+        if (f != INVALID_HANDLE_VALUE) WriteFile(f, bytes.data(), static_cast<DWORD>(bytes.size()), &done, nullptr), CloseHandle(f);
+    }
+
+    // Copies of everything, sheets that are full, circuits that are too large, and a last circuit that cannot be read.
+    static void labLarge(const std::wstring& home) {
+        const std::string damaged = "circuit lab 1\npart nonsense X1 0,0\n";
+        writeBytes(home + L"\\last.circuit", damaged);
+        App a;
+        if (!drawable(a, 1280, 800)) return check(false, "something to draw on for the large circuits");
+        a.openLab(true);
+        Lab&        l = *a.lab_;
+        std::string kept(200, '\0');
+        const HANDLE f    = CreateFileW((home + L"\\unreadable.circuit").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD        size = 0;
+        if (f != INVALID_HANDLE_VALUE) ReadFile(f, &kept[0], static_cast<DWORD>(kept.size()), &size, nullptr), CloseHandle(f);
+        kept.resize(size);
+        check(part(a, "PI1") && kept == damaged && GetFileAttributesW((home + L"\\last.circuit").c_str()) == INVALID_FILE_ATTRIBUTES && a.noticeBad_,
+              "a last circuit that cannot be read is kept under another name, and it is said");
+
+        const auto all = [&l] {
+            l.picked_.clear();
+            for (const ckt::Part& p : l.sheet_.parts) l.picked_.insert(p.id);
+            for (const ckt::Wire& w : l.sheet_.wires) l.picked_.insert(w.id);
+        };
+        std::string bad;
+        for (const char* key : {"counter", "mains", "pi"}) {
+            openExample(a, key);
+            const std::string was   = text(a);
+            const size_t      parts = l.sheet_.parts.size(), wires = l.sheet_.wires.size();
+            const int         nets  = l.sheet_.nets().count;
+            all(), l.twin();
+            for (int i = 0; i < 60; ++i) frame(a, 1.0 / 60.0, i > 57);
+            const ckt::Rect b = l.sheet_.bounds();
+            const Point     p = l.toWindow(static_cast<float>(b.x0), static_cast<float>(b.y0)), q = l.toWindow(static_cast<float>(b.x1), static_cast<float>(b.y1));
+            const bool      seen  = p.x >= l.area_.left && p.y >= l.area_.top && q.x <= l.area_.right && q.y <= l.area_.bottom;
+            const bool      twice = l.sheet_.parts.size() == 2 * parts && l.sheet_.wires.size() == 2 * wires && l.sheet_.nets().count == 2 * nets && joined(l.sheet_, 0, parts) == joined(l.sheet_, parts);
+            l.undoRedo(false);
+            if (!seen || !twice || text(a) != was) bad += std::string(" ") + key + (twice ? "" : ": not twice the same") + (seen ? ";" : ", not to be seen;");
+        }
+        check(bad.empty(), "a copy of everything stands beside it, is a circuit like it, and is to be seen", bad.c_str());
+
+        // A sheet that is full takes nothing more, and nothing is done by halves. It can be saved, and opened again.
+        const auto many = [](ckt::Is is, int n, int row, int step) {
+            ckt::Sheet s;
+            for (int i = 0; i < n; ++i) s.add(ckt::makePart(is, {(i % row) * step - row * step / 2, (i / row) * step - n / row * step / 2}));
+            return s;
+        };
+        const int most = static_cast<int>(ckt::Sheet::kMostParts);
+        l.load(many(ckt::Is::Resistor, most / 2 + 1, 40, 8), L"many parts");
+        std::string  was   = text(a);
+        const size_t steps = l.undo_.size();
+        all(), l.twin();
+        const bool refused = text(a) == was && l.undo_.size() == steps && a.noticeBad_;
+        l.load(many(ckt::Is::Resistor, most, 60, 8), L"as many as there can be");
+        was = text(a);
+        l.carry(ckt::Is::Led, false), l.place(400.0f, 300.0f);
+        ckt::Sheet  back;
+        std::string why;
+        check(refused && text(a) == was && !l.carried_.on && back.load(was, why) && back.save() == was,
+              fmt("a sheet takes %d parts: more are refused as a whole, and it can be saved and opened again", most).c_str(), why.c_str());
+
+        // More than can be simulated: it is said in words, there is no use in starting again, and a step back it goes on.
+        openExample(a, "led");
+        l.load(many(ckt::Is::Pi5, 1200, 40, 40), L"many computers");
+        frame(a, 1.0 / 60.0);
+        Point      at{};
+        const bool said = l.live_.error().find("too large") != std::string::npos && !widget(a, Lab::wMistake, 0, 0, at);
+        int        told = 0;
+        for (const ckt::Finding& found : ckt::review(l.live_)) told += found.level == ckt::Finding::Problem;
+        l.undoRedo(false);
+        const double t = l.live_.time();
+        for (int i = 0; i < 5; ++i) frame(a, 1.0 / 60.0);
+        check(said && told == 1 && l.live_.error().empty() && l.live_.time() > t && part(a, "D1"),
+              "1200 Raspberry Pis are too many to simulate: it says so, and nothing else, and after a step back all goes on", fmt("%d problems. %s", told, l.live_.error().c_str()).c_str());
+
+        // Texts that are too long are not taken.
+        TextEdit line(true), page;
+        line.set(L"a"), page.set(L"b");
+        const bool too = line.put(std::wstring(5000, L'x')) || page.put(std::wstring(200000, L'x'));
+        check(!too && line.text() == L"a" && page.text() == L"b" && page.put(std::wstring(199999, L'x')) && line.put(L" name"), "a line of 5000 characters and a program of 200001 are refused");
+        a.openLab(false);
     }
 
     static void labOn(App& a, const std::wstring& home) {

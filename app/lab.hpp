@@ -69,6 +69,7 @@ private:
         std::wstring  what;
         std::set<int> picked;
         int           run;  // which circuit it was (another one starts afresh)
+        size_t        bytes = 0;
     };
     void before(const std::wstring& what, const std::string& group = "");  // call it, then change sheet_, then changed()
     void changed();
@@ -267,6 +268,9 @@ private:
     void      zoom(float x, float y, float factor);
     void      tellJoined(const ckt::Sheet& was);  // after something was moved: which nets have become one
     void      show(int part);                    // moves the sheet if the part is out of sight
+    void      reveal();                          // the same for what is picked, when it has just been added
+    bool      roomForOne();                      // says so if the sheet is full
+    void      putText(TextEdit& to);             // the clipboard's
     Under     under(float x, float y) const;
     void      pick(int id, bool more);
     void      erasePicked();
@@ -311,7 +315,6 @@ private:
     void      drawMistake();                     // why the simulation cannot go on
     void      readField();                       // the magnetic field of the currents
     void      drawField();
-    double    clash(const ckt::Rect& r, int part, bool& over) const;  // how much of the drawing is where words would stand
     std::wstring tagText(const ckt::Part& p, int live);
     void      look();                            // the nets of the sheet as it is drawn now
     std::wstring underText(const Under& u);

@@ -266,12 +266,14 @@ void strongerCapacitor(double volts, Finding& f) {
 }
 
 void running(const Map& m, Writer& w) {
-    const Live& l = m.l;
+    const Live& l     = m.l;
+    const bool  never = !l.error().empty() && l.time() <= 0.0;  // nothing has been worked out: all voltages are 0
     if (!l.error().empty()) {
         const int   i    = l.errorPart() ? m.s.part(l.errorPart()) : -1;
         std::string text = i >= 0 ? m.part(i).name + ": " : l.errorNet() > 0 && l.errorNet() <= m.n.count ? "At " + m.n.names[static_cast<size_t>(l.errorNet())] + ": " : "";
-        const bool ends = !l.engine() || !l.engine()->endless();
-        w.add(Finding::Problem, l.errorPart(), text + l.error(), ends ? "Look for parts that contradict each other here, such as two sources in parallel."
+        const bool ends = !l.engine() || !l.engine()->endless(), large = l.engine() && (l.engine()->tooLarge() || l.engine()->tooDense());
+        w.add(Finding::Problem, l.errorPart(), text + l.error(), large ? "Draw only a part of it, or put sources where the rest was."
+                                                               : ends ? "Look for parts that contradict each other here, such as two sources in parallel."
                                                                       : "An ideal amplifier feeds itself: it knows no supply that would stop it. An op-amp stops at its supplies.");
     }
     for (size_t k = 0; k < m.s.parts.size(); ++k) {
@@ -334,6 +336,7 @@ void running(const Map& m, Writer& w) {
             Finding&          f = w.add(Finding::Problem, p.id, "The program of " + p.name + " has a mistake" + (e.line > 0 ? " in line " + std::to_string(e.line) : std::string()) + ": " + e.text, "It stopped there.");
             f.line = e.line;
         }
+        if (never) continue;
         const int five = [&] {
             for (size_t q = 0; q < b.pins.size(); ++q)
                 if (b.pins[q].foot == Foot::Five) return static_cast<int>(q);

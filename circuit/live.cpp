@@ -807,11 +807,12 @@ double Live::run(double seconds, double budget) {
             if (device_[i] >= 0) books_.source[static_cast<size_t>(device_[i])] = givesEnergy(sheet_.parts[i].is);
     }
     eye_.begin(*engine_), books_.begin(*engine_);
+    const int often = engine_->unknowns() > 200 ? 1 : 8;  // (a look at the clock is nothing beside a step of a large circuit)
     for (int n = 1; engine_->time() < until; ++n) {
         if (!engine_->step(until)) break;
         sample();
         eye_.add(*engine_), books_.add(*engine_);
-        if (n % 8 == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count() > budget) break;
+        if (n % often == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count() > budget) break;
     }
     eye_.end(), books_.end(*engine_, window_);
     return engine_->time() - from;

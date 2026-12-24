@@ -6,7 +6,7 @@ namespace dpapp {
 namespace {
 
 constexpr double kBudget   = 0.010;  // s: the simulation may compute this long for each frame
-constexpr size_t kUndoMost = 200;
+constexpr size_t kUndoMost = 200, kUndoBytes = 250u << 20;
 constexpr double kReview   = 0.5;    // s between two looks at what is wrong
 
 constexpr wchar_t kFileKinds[] = L"Circuits (*.circuit)\0*.circuit\0All files\0*.*\0";
@@ -16,7 +16,7 @@ bool readFile(const std::wstring& path, std::string& bytes) {
     if (!f) return false;
     char   buf[4096];
     size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && bytes.size() < (4u << 20)) bytes.append(buf, n);
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && bytes.size() < (64u << 20)) bytes.append(buf, n);  // (more than a circuit can have)
     fclose(f);
     return true;
 }
@@ -115,8 +115,10 @@ void Lab::before(const std::wstring& what, const std::string& group) {
     group_  = group;
     groupT_ = now;
     if (goesOn) return;
-    undo_.push_back({sheet_, what, picked_, run_});
-    if (undo_.size() > kUndoMost) undo_.erase(undo_.begin());
+    undo_.push_back({sheet_, what, picked_, run_, sheet_.bytes() + 40 * picked_.size()});
+    size_t held = 0;
+    for (const Before& b : undo_) held += b.bytes;
+    while (undo_.size() > kUndoMost || (held > kUndoBytes && undo_.size() > 1)) held -= undo_.front().bytes, undo_.erase(undo_.begin());
     redo_.clear();
 }
 
@@ -143,7 +145,7 @@ void Lab::undoRedo(bool redo) {
     endEdit(false);
     Before b = std::move(from.back());
     from.pop_back();
-    to.push_back({sheet_, b.what, picked_, run_});
+    to.push_back({sheet_, b.what, picked_, run_, sheet_.bytes() + 40 * picked_.size()});
     const bool other = b.run != run_;
     sheet_  = std::move(b.sheet);
     picked_ = std::move(b.picked);
@@ -426,6 +428,10 @@ void Lab::copyPicked(bool cutToo) {
     if (cutToo) erasePicked();
 }
 
+void Lab::putText(TextEdit& to) {
+    if (!to.put(clipboardText(a_.hwnd_))) a_.showNotice(L"What is in the clipboard is too long for this", true);
+}
+
 void Lab::paste() {
     const std::string text = toUtf8(clipboardText(a_.hwnd_));
     ckt::Sheet        piece;
@@ -448,6 +454,7 @@ void Lab::paste() {
     }
     picked_ = ids;
     changed();
+    reveal();
 }
 
 // ---- Settings ----------------------------------------------------------------------------------------------------------------
@@ -491,9 +498,13 @@ void Lab::leave() {
 void Lab::bringCircuit() {
     std::string        bytes, error;
     ckt::Sheet         s;
-    const std::wstring folder = settingsFolder(false);
-    if (!folder.empty() && readFile(folder + L"\\last.circuit", bytes) && s.load(bytes, error) && !s.parts.empty()) return load(std::move(s), L"");
+    const std::wstring folder = settingsFolder(false), last = folder + L"\\last.circuit";
+    if (!folder.empty() && readFile(last, bytes) && s.load(bytes, error) && !s.parts.empty()) return load(std::move(s), L"");
     load(ckt::exampleNamed("pi")->make(), L"");
+    if (error.empty()) return;
+    // One that cannot be read (it may be from a later version) must not be written over on the way out.
+    if (MoveFileExW(last.c_str(), (folder + L"\\unreadable.circuit").c_str(), MOVEFILE_REPLACE_EXISTING))
+        a_.showNotice(L"The last circuit could not be opened (" + fromUtf8(error) + L"). It is kept: %APPDATA%\\Double Pendulum\\unreadable.circuit", true);
 }
 
 // ---- The mouse -----------------------------------------------------------------------------------------------------------------
@@ -710,7 +721,7 @@ bool Lab::key(WPARAM k, LPARAM lp) {
         } else if (ctrl && k == 'A') t.all();
         else if (ctrl && k == 'Z') t.undo();
         else if (ctrl && k == 'Y') t.redo();
-        else if (ctrl && k == 'V') t.put(clipboardText(a_.hwnd_));
+        else if (ctrl && k == 'V') putText(t);
         else if (ctrl && (k == 'C' || k == 'X')) {
             if (t.chosen() && setClipboardText(a_.hwnd_, t.selection()) && k == 'X') t.put(L"");
         } else t.key(static_cast<unsigned>(k), shift, ctrl, 1);

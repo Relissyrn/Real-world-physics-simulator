@@ -15,8 +15,7 @@ namespace ckt {
 
 namespace {
 
-constexpr int    kFar       = 2000;  // no part lies further out than this
-constexpr size_t kMostParts = 3000;
+constexpr int kFar = 2000;  // no part lies further out than this
 
 // A place in a part's own coordinates, seen from the sheet; 'x' and 'y' need not be whole.
 void turned(const Part& p, double x, double y, double& sx, double& sy) {
@@ -131,6 +130,12 @@ bool Sheet::rename(int id, const std::string& name) {
     if (i < 0 || s.empty() || (other >= 0 && other != i)) return false;
     parts[static_cast<size_t>(i)].name = s;
     return true;
+}
+size_t Sheet::bytes() const {
+    size_t n = 0;
+    for (const Part& p : parts) n += sizeof(Part) + 60 + p.v.size() * sizeof(p.v[0]) + p.text.size();
+    for (const Wire& w : wires) n += sizeof(Wire) + 20 + w.pts.size() * sizeof(Spot);
+    return n;
 }
 void Sheet::erase(const std::set<int>& ids) {
     parts.erase(std::remove_if(parts.begin(), parts.end(), [&](const Part& p) { return ids.count(p.id) != 0; }), parts.end());
@@ -938,7 +943,7 @@ bool Sheet::load(const std::string& text, std::string& error) {
         error = "line " + std::to_string(n) + ": " + what;
         return false;
     };
-    if (text.size() > 8000000) return error = "this file is too large for a circuit", false;
+    if (text.size() > 2 * kMostBytes) return error = "this file is too large for a circuit", false;
     while (std::getline(in, line)) {
         ++n;
         while (!line.empty() && line.back() == '\r') line.pop_back();
@@ -979,7 +984,7 @@ bool Sheet::load(const std::string& text, std::string& error) {
             Spot        at;
             if (!k) return fail("there is no part '" + key + "'");
             if (!readSpot(place, at)) return fail("'" + place + "' is not a place");
-            if (s.parts.size() >= kMostParts) return fail("too many parts");
+            if (s.full()) return fail("too many parts: " + std::to_string(kMostParts) + " are the most");
             Part p = makePart(k->is, at);
             p.name = name;
             p.model.clear();
@@ -1017,7 +1022,7 @@ bool Sheet::load(const std::string& text, std::string& error) {
                 if (!readSpot(word, at)) return fail("'" + word + "' is not a place");
                 w.pts.push_back(at);
             }
-            if (s.wires.size() > 4 * kMostParts) return fail("too many wires");
+            if (s.wires.size() > 3 * kMostWires) return fail("too many wires");
             s.join(w.pts);
             last = -1;
         }
@@ -1029,10 +1034,17 @@ bool Sheet::load(const std::string& text, std::string& error) {
     return true;
 }
 
+// Whether it lies on the sheet when it is moved like this.
+static bool within(const Rect& b, int dx, int dy) { return std::min(b.x0 + dx, b.y0 + dy) >= -kFar && std::max(b.x1 + dx, b.y1 + dy) <= kFar; }
+
 Spot Sheet::room(const Sheet& piece, Spot wish) const {
     auto taken = [](const Sheet& s) {  // the parts with their pins, and the stretches of the wires
         std::vector<Rect> all;
-        for (const Part& p : s.parts) all.push_back(s.bounds({p.id}));
+        for (const Part& p : s.parts) {
+            const Rect   r    = s.bounds({p.id});
+            const double more = isBoard(p.is) ? 1.2 : 0.0;  // (its name and its cable stand outside)
+            all.push_back({r.x0 - more, r.y0 - more, r.x1 + more, r.y1 + more});
+        }
         for (const Wire& w : s.wires)
             for (size_t i = 0; i + 1 < w.pts.size(); ++i) {
                 Rect r{static_cast<double>(w.pts[i].x), static_cast<double>(w.pts[i].y), static_cast<double>(w.pts[i].x), static_cast<double>(w.pts[i].y)};
@@ -1042,29 +1054,47 @@ Spot Sheet::room(const Sheet& piece, Spot wish) const {
         return all;
     };
     const std::vector<Rect> here = taken(*this), there = taken(piece);
+    long long               looks = 0;  // (among thousands of parts the search has to come to an end)
     auto free = [&](int dx, int dy) {
         for (const Rect& a : there)
             for (const Rect& c : here)
-                if (c.meets({a.x0 + dx - 0.4, a.y0 + dy - 0.4, a.x1 + dx + 0.4, a.y1 + dy + 0.4})) return false;
+                if (++looks, c.meets({a.x0 + dx - 0.4, a.y0 + dy - 0.4, a.x1 + dx + 0.4, a.y1 + dy + 0.4})) return false;
         return true;
     };
     Spot   best  = wish;
     double least = 1e9;
-    for (int ring = 0; ring <= 30 && ring < least; ++ring)  // squares around the wish, the nearest first
+    for (int ring = 0; ring <= 30 && ring < least && looks < 40000000; ++ring)  // squares around the wish, the nearest first
         for (int y = -ring; y <= ring; ++y)
             for (int x = -ring; x <= ring; x += std::abs(y) == ring || ring == 0 ? 1 : 2 * ring) {
-                const double off = std::hypot(x, y);
-                if (off < least && free(wish.x + x, wish.y + y)) least = off, best = {wish.x + x, wish.y + y};
+                const Spot   to{wish.x + x, wish.y + y};
+                const double off = std::hypot(x, y) - (to.x == 0 || to.y == 0 ? 3.5 : 0.0);  // (level with where it was, if that is as good)
+                if (off < least && free(to.x, to.y)) least = off, best = to;
             }
+    if (least < 1e9) return best;
+    // There is none near: beside everything, on the side that is nearest. (A copy of all of it then stands level with the original.)
+    const Rect a = bounds(), b = piece.bounds();
+    auto       level = [](int w) { return std::abs(w) <= 3 ? 0 : w; };
+    const int  x = level(wish.x), y = level(wish.y);
+    for (const Spot& s : {Spot{static_cast<int>(std::ceil(a.x1 - b.x0)) + 3, y}, Spot{x, static_cast<int>(std::ceil(a.y1 - b.y0)) + 3},
+                          Spot{static_cast<int>(std::floor(a.x0 - b.x1)) - 3, y}, Spot{x, static_cast<int>(std::floor(a.y0 - b.y1)) - 3}}) {
+        const double off = std::hypot(s.x - wish.x, s.y - wish.y);
+        if (off < least && within(b, s.x, s.y)) least = off, best = s;
+    }
     return best;
 }
 
 bool Sheet::paste(const std::string& text, int dx, int dy, std::set<int>& ids, std::string& error) {
     Sheet s;
+    error.clear();
     if (!s.load(text, error)) return false;
+    // (All this before anything is changed: half of a circuit would be worse than none.)
+    if (parts.size() + s.parts.size() > kMostParts) error = "A sheet takes " + std::to_string(kMostParts) + " parts at most: with these it would have " + std::to_string(parts.size() + s.parts.size());
+    else if (wires.size() + s.wires.size() > kMostWires) error = "A sheet takes " + std::to_string(kMostWires) + " wires at most";
+    else if (save().size() + text.size() > kMostBytes) error = "The programs and notes on this sheet would get too long";
+    else if (!within(s.bounds(), dx, dy)) error = "There is no room for this on the sheet";
+    if (!error.empty()) return false;
     ids.clear();
     for (Part p : s.parts) {
-        if (parts.size() >= kMostParts) return error = "too many parts", false;
         p.at.x += dx, p.at.y += dy;
         ids.insert(parts[static_cast<size_t>(add(std::move(p)))].id);
     }

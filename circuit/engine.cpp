@@ -30,9 +30,7 @@ void Engine::clear() {
     curved_ = false;
     t_ = h_ = next_ = 0.0;
     jump_ = true;
-    error_.clear();
-    errorNet_ = 0;
-    errorDevice_ = -1;
+    forgive();
 }
 
 int Engine::add(std::unique_ptr<Device> device, const std::vector<int>& nets) {
@@ -88,19 +86,22 @@ bool Engine::build(int nets) {
     leak_.assign(nets + 1, kLeak);
     for (int i = 1; i <= nets; ++i)
         if (root(i) == i) leak_[i] = 1.0;
-    lu_.clear(n_);
+    lu_.clear(tooLarge() ? 0 : n_);
+    acLu_.clear(lu_.size());
     diagonal_.assign(nets + 1, 0);
-    for (int i = 1; i <= nets; ++i) diagonal_[i] = lu_.slot(i, i);
-    for (auto& d : devices_) {
-        Plan p(lu_, rows_.data() + d->base);
-        d->plan(p);
+    if (!tooLarge()) {
+        for (int i = 1; i <= nets; ++i) diagonal_[i] = lu_.slot(i, i);
+        for (auto& d : devices_) {
+            Plan p(lu_, rows_.data() + d->base);
+            d->plan(p);
+        }
+        for (int s = 1; s < lu_.slots(); ++s) acLu_.slot(lu_.slotRow(s), lu_.slotCol(s));
     }
-    acLu_.clear(n_);
-    for (int s = 1; s < lu_.slots(); ++s) acLu_.slot(lu_.slotRow(s), lu_.slotCol(s));
     for (std::vector<double>* v : {&g_, &c_, &j_}) v->assign(lu_.slots(), 0.0);
     for (std::vector<double>* v : {&x_, &xm_, &x1_, &xBefore_, &r_, &size_, &blur_, &peak_}) v->assign(n_ + 1, 0.0);
     for (std::vector<double>* v : {&f0_, &q0_, &fm_, &qm_, &f1_, &q1_, &star_, &amps_}) v->assign(locals_, 0.0);
-    return true;
+    forgive();
+    return !tooLarge();
 }
 
 // Every device's currents and charges at x, and how they change with it.
@@ -163,8 +164,15 @@ bool Engine::balanced() {
     return within(1e-15);
 }
 
+void Engine::forgive() {
+    error_.clear();
+    if (tooLarge()) error_ = "This circuit is too large to simulate: it has " + std::to_string(n_) + " unknown voltages and currents, and " + std::to_string(kMostUnknowns) + " are the most.";
+    errorNet_    = 0;
+    errorDevice_ = -1;
+}
+
 void Engine::fail(const std::string& what) {
-    error_       = what;
+    error_       = lu_.dense() ? "This circuit is too closely connected to simulate: too many of its nets touch each other." : what;
     endless_     = false;
     const int u  = lu_.stuck();
     errorNet_    = u <= nets_ ? u : 0;
@@ -444,9 +452,7 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
     t_ = t;
     h_ = next_ = 0.0;
     jump_ = true;
-    error_.clear();
-    errorNet_    = 0;
-    errorDevice_ = -1;
+    forgive();
     steps_ = rounds_ = 0;
     spark_  = 0;
     source_ = 1.0;
@@ -462,6 +468,9 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
         for (int k = 0; k < m; ++k) row[k] = k + 1;
         if (i < static_cast<int>(from.size()) && static_cast<int>(from[i].size()) == m) std::copy(from[i].begin(), from[i].end(), x.begin() + 1);
         else d.rest(x.data() + 1);
+        for (int k = 0; k < m; ++k)
+            if (rows_[d.base + k] > 0 && x[k + 1] != 0.0) x_[rows_[d.base + k]] = x[k + 1];  // a first guess
+        if (tooLarge()) continue;
         Load l;
         l.x   = x.data();
         l.row = row.data();
@@ -477,12 +486,10 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
             d.load(l);
             if (!l.limited) break;
         }
-        for (int k = 0; k < m; ++k)
-            if (rows_[d.base + k] > 0 && x[k + 1] != 0.0) x_[rows_[d.base + k]] = x[k + 1];  // a first guess
     }
     if (!from.empty())
         for (int i = 1; i <= nets_; ++i) q0_[air_ + i - 1] = kStray * x_[i];
-    return true;
+    return !tooLarge();
 }
 
 // Junctions remember where the last round of Newton's method was, to go up their curves in bearable steps. After a try that
@@ -495,19 +502,17 @@ void Engine::recall() {
 }
 
 void Engine::refresh() {
+    forgive();
+    if (tooLarge()) return;
     recall();
     f0_   = f1_;
     q0_   = q1_;
     jump_ = true;
-    error_.clear();
-    errorNet_    = 0;
-    errorDevice_ = -1;
 }
 
 bool Engine::rest() {
-    error_.clear();
-    errorNet_    = 0;
-    errorDevice_ = -1;
+    forgive();
+    if (tooLarge()) return false;
     x1_ = x_;
     // Chips that are either on or off may find that the voltages ask for the other: then once more.
     for (int round = 0; round < 40; ++round) {
@@ -563,6 +568,7 @@ double Engine::residual() const {
 
 // ---- Small signals ------------------------------------------------------------------------------------------
 bool Engine::matrixAt(double w) {
+    if (tooLarge()) return false;
     load(x_, t_, true);
     std::vector<std::complex<double>> y(g_.size());
     for (size_t s = 0; s < y.size(); ++s) y[s] = {g_[s], w * c_[s]};
@@ -590,6 +596,7 @@ bool Engine::response(int device, double w, std::vector<std::complex<double>>& x
 }
 
 std::complex<double> Engine::response(int device, int terminal, double w, const std::vector<std::complex<double>>& x) {
+    if (tooLarge()) return 0.0;
     // This device's part of the equations alone.
     Device&             d = *devices_[device];
     std::vector<double> g(g_.size(), 0.0), c(c_.size(), 0.0), f(d.pins + d.unknowns(), 0.0), q(f);
@@ -622,6 +629,7 @@ std::complex<double> Engine::response(int device, int terminal, double w, const 
         if (lu_.slotRow(s) == r) sum += y[static_cast<size_t>(s)] * x[static_cast<size_t>(lu_.slotCol(s))];
     return sum;
 }
+
 bool Engine::noise(int netA, int netB, double w, double& density, std::vector<double>* shares) {
     density = 0.0;
     if (!matrixAt(w)) return false;

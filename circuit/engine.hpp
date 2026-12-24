@@ -54,7 +54,7 @@ public:
     void clear();
     // Adds a device with its terminals on these nets; 0 is ground.
     int  add(std::unique_ptr<Device> device, const std::vector<int>& nets);
-    bool build(int nets);          // the nets are 1 ... nets
+    bool build(int nets);          // the nets are 1 ... nets; false: tooLarge()
 
     // ---- Running
     Accuracy accuracy;
@@ -71,6 +71,11 @@ public:
     double             lastStep() const { return h_; }
     int                nets() const { return nets_; }
     int                unknowns() const { return n_; }
+    // More than this and every change of the circuit would take many seconds. The engine then only keeps the voltages that it
+    // was given, for the one that comes after it, and error() says why it does not run.
+    static constexpr int kMostUnknowns = 50000;
+    bool               tooLarge() const { return n_ > kMostUnknowns; }
+    bool               tooDense() const { return lu_.dense(); }  // nearly every net touches every other one: the same, found out later
     double             volts(int net) const { return x_[net]; }
     double             amps(int device, int terminal) const { return amps_[devices_[device]->base + terminal]; }  // flowing in
     double             watts(int device) const;                                                                     // taken in
@@ -125,6 +130,7 @@ private:
     double errorOf(double h);
     bool matrixAt(double w);
     void fail(const std::string& what);
+    void forgive();                    // no error any more, if it was one that can go away
     View view(double t1, double tm, const std::vector<double>& xm, const std::vector<double>& x1) const;
 
     std::vector<std::unique_ptr<Device>> devices_;

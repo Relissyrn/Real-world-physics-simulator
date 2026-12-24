@@ -22,10 +22,11 @@ class Lu {
 public:
     // The unknowns are 1 ... n; 0 is ground, whose row and column are left out: slot 0 takes what is written there.
     void clear(int n) {
-        n_ = n;
+        n_     = n;
+        dense_ = false;
         row_.assign(1, 0);
         col_.assign(1, 0);
-        where_.assign((n + 1) * (n + 1), 0);
+        there_.assign(static_cast<size_t>(n) + 1, {});
         planned_ = false;
     }
     int size() const { return n_; }
@@ -36,13 +37,13 @@ public:
     // The place of an entry in the list of values.
     int slot(int row, int col) {
         if (row == 0 || col == 0) return 0;
-        int& s = where_[row * (n_ + 1) + col];
-        if (s == 0) {
-            s = slots();
-            row_.push_back(row);
-            col_.push_back(col);
-            planned_ = false;
-        }
+        for (const Entry& e : there_[row])
+            if (e.at == col) return e.slot;
+        const int s = slots();
+        there_[row].push_back({col, s});
+        row_.push_back(row);
+        col_.push_back(col);
+        planned_ = false;
         return s;
     }
 
@@ -50,9 +51,10 @@ public:
     // equations have no single solution: stuck() is then an unknown that they leave open.
     bool factor(const std::vector<T>& a) {
         if (planned_ && eliminate(a)) return true;
-        return plan(a) && eliminate(a);
+        return !dense_ && plan(a) && eliminate(a);
     }
     int  stuck() const { return stuck_; }
+    bool dense() const { return dense_; }  // there are so many entries that it has given up
     void replan() { planned_ = false; }
 
     // x: the right-hand side by row, 1 ... n, on the way in, the unknowns on the way out.
@@ -91,6 +93,10 @@ public:
     }
 
 private:
+    static constexpr size_t kMostProducts = size_t(1) << 25;  // (of ints: 128 MB. Three thousand resistors at random need a seventh of it)
+    struct Entry {
+        int at, slot;  // the column, in a list by rows; the row, in one by columns
+    };
     struct Step {
         int    pivot, row, col;
         int    l0, l1, u0, u1;  // the entries below the pivot, and those to its right
@@ -127,25 +133,49 @@ private:
     // Picks the pivots with these numbers.
     bool plan(const std::vector<T>& a) {
         planned_ = false;
-        auto             at = [this](std::vector<int>& m, int r, int c) -> int& { return m[r * (n_ + 1) + c]; };
-        std::vector<int> slotOf = where_;                          // of each entry, those that fill in included
-        std::vector<T>   w(a.begin(), a.end());
-        std::vector<std::vector<int>> rows(n_ + 1), cols(n_ + 1);  // the entries that are still there
+        std::vector<T>                  w(a.begin(), a.end());     // those that fill in are added at its end
+        std::vector<std::vector<Entry>> rows(n_ + 1), cols(n_ + 1);  // the entries that are still there
         for (int s = 1; s < slots(); ++s) {
-            rows[row_[s]].push_back(col_[s]);
-            cols[col_[s]].push_back(row_[s]);
+            rows[row_[s]].push_back({col_[s], s});
+            cols[col_[s]].push_back({row_[s], s});
         }
         // A row in amps and a row in volts cannot be compared as they are: each by its own largest entry.
         std::vector<double> scale(n_ + 1, 0.0);
         for (int r = 1; r <= n_; ++r) {
-            for (int c : rows[r]) scale[r] = std::max(scale[r], std::abs(w[at(slotOf, r, c)]));
+            for (const Entry& e : rows[r]) scale[r] = std::max(scale[r], std::abs(w[e.slot]));
             if (!(scale[r] > 0.0)) {
                 stuck_ = r;
                 return false;
             }
             scale[r] = 1.0 / scale[r];
         }
-        std::vector<char> done(n_ + 1, 0);  // columns
+        // Of a column's entries that are at least a hundredth of its largest, the one with the fewest others in its row and
+        // column; of equals, the largest.
+        struct Best {
+            double cost = 0.0, size = 0.0;
+            int    row = 0, slot = 0;  // 0: there is nothing left in this column
+        };
+        std::vector<Best> best(n_ + 1);
+        auto better = [](const Best& p, const Best& q) { return p.cost < q.cost || (p.cost == q.cost && p.size > q.size); };
+        auto look   = [&](int c) {
+            double largest = 0.0;
+            for (const Entry& e : cols[c]) largest = std::max(largest, std::abs(w[e.slot]) * scale[e.at]);
+            best[c] = Best{1e300, 0.0, 0, 0};
+            if (!(largest > 1e-20)) return;
+            for (const Entry& e : cols[c]) {
+                const Best b{(rows[e.at].size() - 1.0) * (cols[c].size() - 1.0), std::abs(w[e.slot]) * scale[e.at], e.at, e.slot};
+                if (b.size >= 0.01 * largest && better(b, best[c])) best[c] = b;
+            }
+        };
+        std::vector<int> left(n_), place(n_ + 1, 0), touched;  // the columns that are left; the slots of the row at hand, by column
+        std::vector<char> marked(n_ + 1, 0);
+        for (int c = 1; c <= n_; ++c) left[c - 1] = c, look(c);
+        auto touch = [&](int c) {
+            if (!marked[c]) marked[c] = 1, touched.push_back(c);
+        };
+        auto drop = [](std::vector<Entry>& from, int at) {
+            from.erase(std::find_if(from.begin(), from.end(), [at](const Entry& e) { return e.at == at; }));
+        };
         steps_.clear();
         lSlot_.clear();
         lRow_.clear();
@@ -153,72 +183,67 @@ private:
         uCol_.clear();
         target_.clear();
         for (int k = 0; k < n_; ++k) {
-            // Of the entries at least a hundredth of the largest in their column, the one with the fewest others in its
-            // row and column; of equals, the largest.
-            double bestCost = 1e300, bestSize = 0.0;
-            int    pr = 0, pc = 0, empty = 0;
-            for (int c = 1; c <= n_; ++c) {
-                if (done[c]) continue;
-                double largest = 0.0;
-                for (int r : cols[c]) largest = std::max(largest, std::abs(w[at(slotOf, r, c)]) * scale[r]);
-                if (!(largest > 1e-20)) {
-                    empty = c;
-                    continue;
-                }
-                for (int r : cols[c]) {
-                    const double size = std::abs(w[at(slotOf, r, c)]) * scale[r];
-                    if (size < 0.01 * largest) continue;
-                    const double cost = (rows[r].size() - 1.0) * (cols[c].size() - 1.0);
-                    if (cost < bestCost || (cost == bestCost && size > bestSize)) {
-                        bestCost = cost;
-                        bestSize = size;
-                        pr       = r;
-                        pc       = c;
-                    }
-                }
+            Best p{1e300, 0.0, 0, 0};
+            int  pc = 0, empty = 0;
+            for (int c : left) {
+                if (best[c].row == 0) empty = c;
+                else if (better(best[c], p)) p = best[c], pc = c;
             }
-            if (pr == 0) {
+            if (pc == 0) {
                 stuck_ = empty;
                 return false;
             }
-            Step s{};
-            s.pivot       = at(slotOf, pr, pc);
+            const int pr = p.row;
+            Step      s{};
+            s.pivot       = p.slot;
             s.row         = pr;
             s.col         = pc;
             s.l0          = static_cast<int>(lSlot_.size());
             s.u0          = static_cast<int>(uSlot_.size());
             const T pivot = w[s.pivot];
             s.least       = std::abs(pivot) * 1e-9;
-            done[pc]      = 1;
-            for (int c : rows[pr]) {
-                cols[c].erase(std::find(cols[c].begin(), cols[c].end(), pr));
-                if (c == pc) continue;
-                uSlot_.push_back(at(slotOf, pr, c));
-                uCol_.push_back(c);
+            left.erase(std::lower_bound(left.begin(), left.end(), pc));
+            for (const Entry& e : rows[pr]) {
+                drop(cols[e.at], pr);
+                if (e.at == pc) continue;
+                uSlot_.push_back(e.slot);
+                uCol_.push_back(e.at);
+                touch(e.at);
             }
             s.u1 = static_cast<int>(uSlot_.size());
-            for (int r : cols[pc]) {
-                const int ls = at(slotOf, r, pc);
-                lSlot_.push_back(ls);
+            if (target_.size() + cols[pc].size() * static_cast<size_t>(s.u1 - s.u0) > kMostProducts) {
+                dense_ = true;
+                stuck_ = 0;
+                std::vector<int>().swap(target_);
+                return false;
+            }
+            for (const Entry& e : cols[pc]) {
+                const int r = e.at;
+                lSlot_.push_back(e.slot);
                 lRow_.push_back(r);
-                rows[r].erase(std::find(rows[r].begin(), rows[r].end(), pc));
-                const T l = w[ls] / pivot;
+                drop(rows[r], pc);
+                for (const Entry& q : rows[r]) place[q.at] = q.slot;
+                const T l = w[e.slot] / pivot;
                 for (int j = s.u0; j < s.u1; ++j) {
-                    int& t = at(slotOf, r, uCol_[j]);
+                    int& t = place[uCol_[j]];
                     if (t == 0) {  // fills in
                         t = static_cast<int>(w.size());
                         w.push_back(T(0));
-                        rows[r].push_back(uCol_[j]);
-                        cols[uCol_[j]].push_back(r);
+                        rows[r].push_back({uCol_[j], t});
+                        cols[uCol_[j]].push_back({r, t});
                     }
                     w[t] -= l * w[uSlot_[j]];
                     target_.push_back(t);
                 }
+                for (const Entry& q : rows[r]) place[q.at] = 0, touch(q.at);
             }
             s.l1 = static_cast<int>(lSlot_.size());
             cols[pc].clear();
             rows[pr].clear();
             steps_.push_back(s);
+            // Only these can have another best entry now: something has changed in them, or in a row that they share.
+            for (int c : touched) marked[c] = 0, look(c);
+            touched.clear();
         }
         w_.assign(w.size(), T(0));
         inverse_.assign(n_, T(0));
@@ -228,9 +253,9 @@ private:
     }
 
     int                    n_ = 0, stuck_ = 0;
-    bool                   planned_ = false;
+    bool                   planned_ = false, dense_ = false;
     std::vector<int>       row_, col_;  // of each slot
-    std::vector<int>       where_;      // the slot of each entry
+    std::vector<std::vector<Entry>> there_;  // the entries of each row
     std::vector<Step>      steps_;
     std::vector<int>       lSlot_, lRow_, uSlot_, uCol_, target_;
     std::vector<T>         w_, inverse_;

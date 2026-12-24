@@ -48,6 +48,10 @@ public:
     std::string       title, about;
     std::vector<Part> parts;
     std::vector<Wire> wires;
+    // So much fits on a sheet: whatever can be made can also be saved, and opened again.
+    static constexpr size_t kMostParts = 3000, kMostWires = 30000, kMostBytes = 16000000;
+    bool        full() const { return parts.size() >= kMostParts; }
+    size_t      bytes() const;                   // of memory that a copy of it takes, about
 
     // ---- Parts and wires
     int         add(Part p);                     // gives it an id and, if it has none that is free, a name; returns its place in 'parts'
@@ -89,7 +93,7 @@ public:
     bool        load(const std::string& text, std::string& error);
     // The shift nearest to 'wish' that puts another sheet where nothing of this one is.
     Spot        room(const Sheet& piece, Spot wish) const;
-    // Adds what 'text' holds, moved by (dx, dy); 'ids' gets the new parts and wires.
+    // Adds what 'text' holds, moved by (dx, dy); 'ids' gets the new parts and wires. False: there is no room, and nothing has changed.
     bool        paste(const std::string& text, int dx, int dy, std::set<int>& ids, std::string& error);
 
 private:

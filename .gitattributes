@@ -1,4 +1,4 @@
-# Store every file exactly as it is: no line-ending conversion (most files use LF; sim1.cpp keeps its CRLF).
+# Store every file exactly as it is: no line-ending conversion (most files use LF; sim1.cpp keeps its CRLF, and build.bat needs its).
 * -text
 
 # Binary files
