@@ -43,6 +43,7 @@ public:
     virtual bool chosen() const { return false; }            // its chip select is down
     virtual bool shifts() const { return false; }            // it takes in what others are told, too, and does nothing with it yet
     virtual int  swaps(int byte, double t) { return (void)byte, (void)t, 0xff; }
+    virtual bool replies() const { return false; }           // a computer wants to know what comes out
     // ---- A wire that only goes there: a serial port's bytes, the colours of a string of LEDs
     virtual void hears(int byte, double t) { (void)byte, (void)t; }
     virtual std::string puzzled() const { return {}; }       // why nothing comes of what a computer sends
@@ -66,11 +67,12 @@ public:
         double    at;
         int       byte;              // what it has understood, or, with 0x100, what it has sent; with 0x200: it was called
         const void* line;            // which of its wires: for those that have several
+        int         back, driven;    // of SPI: what it has put out meanwhile, and which bits of that it really had on the wire
     };
     std::deque<Note> notes;
-    void note(Listener* who, double at, int byte, const void* line = nullptr) {
+    void note(Listener* who, double at, int byte, const void* line = nullptr, int back = 0, int driven = 0) {
         who->told = at;
-        notes.push_back({who, at, byte, line});
+        notes.push_back({who, at, byte, line, back, driven});
         if (notes.size() > 4096) notes.pop_front();
     }
     bool here(const Listener* who) const {

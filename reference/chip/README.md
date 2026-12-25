@@ -1,0 +1,28 @@
+# Programs for the chip of an Uno
+
+`circuit_tests.exe chip` runs these three as machine code on the simulated ATmega328P. It has them inside
+(`circuit_tests_software.hpp`), so no compiler is needed for the checks. These are their sources:
+
+* `alu.S`: every instruction that calculates, with every operand that it can have: a sum over all results and flags.
+* `times.S`: what the other instructions do, and how many clock cycles each of them takes.
+* `ports.cpp`, with `start.S` as its beginning: timers, converter, serial port, SPI, I²C, interrupts, EEPROM, watchdog and
+  sleep, each by its registers, wired up in a circuit.
+
+What they have to give is not taken from the simulator. It is worked out in the checks by the formulas of Microchip's *AVR
+Instruction Set Manual* and of the data sheet of the ATmega328P.
+
+To make them anew after a change, with the compiler that comes with the Arduino IDE (avr-gcc 7.3.0, in
+`%LOCALAPPDATA%\Arduino15\packages\arduino\tools\avr-gcc\7.3.0-atmel3.6.1-arduino7\bin`):
+
+```
+avr-gcc -mmcu=atmega328p -nostdlib -nostartfiles -Wl,--no-relax alu.S -o alu.elf
+avr-gcc -mmcu=atmega328p -nostdlib -nostartfiles -Wl,--no-relax times.S -o times.elf
+avr-g++ -mmcu=atmega328p -Os -std=gnu++11 -fno-exceptions -fno-threadsafe-statics -c ports.cpp -o ports.o
+avr-gcc -mmcu=atmega328p -c start.S -o start.o
+avr-gcc -mmcu=atmega328p -nostartfiles -Wl,--gc-sections -Wl,-u,__vectors -o ports.elf start.o ports.o
+avr-objcopy -O ihex -R .eeprom ports.elf ports.hex
+```
+
+and `avr-objcopy` in the same way for the other two. The texts of the `.hex` files are `kAluCode`, `kTimesCode` and
+`kPortsCode` in `circuit_tests_software.hpp`. They run in the simulator by themselves too: open one with `Ctrl+O`, or
+drop it onto an Uno.

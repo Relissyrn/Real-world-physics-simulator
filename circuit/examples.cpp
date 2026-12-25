@@ -1174,7 +1174,7 @@ void loop() {
 }  // namespace
 
 const std::vector<Example>& examples() {
-    static const std::vector<Example> all = {
+    static std::vector<Example> all = {
         {"led", "First steps", "An LED and its resistor", "Ohm's law, and why an LED needs a resistor", led},
         {"divider", "First steps", "A voltage divider", "A potentiometer, a voltmeter and a load", divider},
         {"lowpass", "First steps", "An RC low-pass", "Charging, time constant, corner frequency", lowPass},
@@ -1214,7 +1214,8 @@ const std::vector<Example>& examples() {
         {"gps", "Lights, displays, talks", "Raspberry Pi: where am I?", "A receiver for satellites, and eight digits", speedometer},
         {"talk", "Lights, displays, talks", "Raspberry Pi and Arduino", "Two computers on a serial line", serialLine},
     };
-    return all;
+    static const bool whole = (all.insert(all.end(), softwareExamples().begin(), softwareExamples().end()), true);
+    return static_cast<void>(whole), all;
 }
 const Example* exampleNamed(const std::string& key) {
     for (const Example& e : examples())

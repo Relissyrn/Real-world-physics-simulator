@@ -184,6 +184,59 @@ void testAnew() {
     result(bad.empty(), "Boards that start again", bad.empty() ? "ESP.restart(), rp2040.reboot(), machine.reset() and the watchdogs of the Uno and the Pico: at the right moment, with free pins and fresh variables" : bad.substr(1));
 }
 
+// Boards with nothing at their GND: their pins are measured from their own ground, and without a common one no current flows between two.
+void testAlone() {
+    struct Try {
+        Is          is;
+        const char *up, *down;  // two of its pins
+        const char* program;
+        double      volts;
+    };
+    static const Try kAll[] = {{Is::Uno, "13", "12", "void setup() { pinMode(13, OUTPUT); pinMode(12, OUTPUT); digitalWrite(13, HIGH); }\nvoid loop() {}\n", 5.0},
+                               {Is::Nano, "D13", "D12", "void setup() { pinMode(13, OUTPUT); pinMode(12, OUTPUT); digitalWrite(13, HIGH); }\nvoid loop() {}\n", 5.0},
+                               {Is::Esp32, "D18", "D19", "from machine import Pin\nPin(18, Pin.OUT).value(1)\nPin(19, Pin.OUT).value(0)\n", 3.3},
+                               {Is::Pico, "GP15", "GP14", "from machine import Pin\nPin(15, Pin.OUT).value(1)\nPin(14, Pin.OUT).value(0)\n", 3.3},
+                               {Is::Pi4, "GPIO17", "GPIO27", "from gpiozero import LED\na, b = LED(17), LED(27)\na.on()\ninput()\n", 3.3}};
+    std::string bad;
+    for (const Try& t : kAll) {
+        Part p = makePart(t.is);
+        p.name = "PC1", p.text = t.program;
+        const int up = p.kind().pin(t.up), down = p.kind().pin(t.down);
+        for (const bool beside : {false, true}) {  // alone on the sheet; beside a circuit with a ground of its own
+            Sheet s;
+            s.add(p), s.add(makePart(Is::Probe, p.pin(up))), s.add(makePart(Is::Probe, p.pin(down)));
+            if (beside) s.add(makePart(Is::Battery, {60, 0})), s.add(makePart(Is::Ground, s.parts.back().pin(1)));
+            Live l;
+            l.update(s), l.run(t.is == Is::Pi4 ? 0.3 : 0.02, kPatience);
+            const double high = l.volts(0, up), low = l.volts(0, down);
+            if (std::fabs(high - t.volts) > 0.05 * t.volts || std::fabs(low) > 0.01) bad += say(" %s%s: %.3f V and %.3f V;", p.kind().key, beside ? " beside another circuit" : "", high, low);
+        }
+        Sheet     s;  // a resistor from pin to pin, and nothing else
+        const int one = s.add(p), ohms = s.add(makePart(Is::Resistor, {40, 0}));
+        s.join({p.pin(up), s.parts[static_cast<size_t>(ohms)].pin(0)}), s.join({p.pin(down), s.parts[static_cast<size_t>(ohms)].pin(1)});
+        Live l;
+        l.update(s), l.run(t.is == Is::Pi4 ? 0.3 : 0.02, kPatience);
+        const double amps = l.through(ohms), want = t.volts / 1000.0;
+        if (std::fabs(std::fabs(amps) - want) > 0.1 * want || std::fabs(l.volts(one, down)) > 0.3) bad += say(" %s: %.2f mA from pin to pin, one of them at %.3f V;", p.kind().key, amps * 1e3, l.volts(one, down));
+    }
+    {   // One Uno holds the wire high, the other one low.
+        Part a = makePart(Is::Uno), b = makePart(Is::Uno, {60, 0});
+        a.name = "PC1", a.text = "void setup() { pinMode(13, OUTPUT); digitalWrite(13, HIGH); }\nvoid loop() {}\n";
+        b.name = "PC2", b.text = "void setup() { pinMode(13, OUTPUT); }\nvoid loop() {}\n";
+        const int k = a.kind().pin("13");
+        for (const bool common : {false, true}) {
+            Sheet s;
+            s.add(a), s.add(b), s.join({a.pin(k), b.pin(k)});
+            if (common) s.join({a.pin(a.kind().pin("GND")), b.pin(b.kind().pin("GND"))});
+            Live l;
+            l.update(s), l.run(0.02, kPatience);
+            const double amps = std::fabs(l.amps(0, k));
+            if (common ? amps < 0.03 : amps > 1e-6) bad += say(" two boards %s: %.6f A;", common ? "with a common ground" : "without a common ground", amps);
+        }
+    }
+    result(bad.empty(), "Boards with nothing at their GND", bad.empty() ? "five boards alone, beside another circuit and with a resistor from pin to pin are measured from their own ground; two that share only a signal wire have no way back for its current" : bad.substr(1));
+}
+
 // The numbers of rand(), the converter's other ranges, and words that belong to another board.
 void testBoardWords() {
     std::string bad;

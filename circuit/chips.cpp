@@ -546,11 +546,17 @@ class Converter : public Device, public Listener {
 public:
     Converter() { curved = true; }
     void set(const Part& p) override { offset_ = p.get("offset"); }
-    void join(Hub& hub) override { hub.all.push_back(this); }
+    void join(Hub& hub) override { hub_ = &hub, hub.all.push_back(this); }
     bool ready() const override { return awake_; }
     char speaks() const override { return 'S'; }
     bool chosen() const override { return select_; }
-    bool atOnce(size_t) const override { return false; }  // (it measures when it is asked, not at the end of a block)
+    bool replies() const override { return true; }
+    int  swaps(int byte, double t) override {  // eight clocks that end here
+        const double each = (t - byteAt_) / 8.0;
+        for (int k = 7; k >= 0; --k) rises((byte >> k & 1) != 0, t - (static_cast<double>(k) + 0.5) * each), falls();
+        byteAt_ = t, turned_ = true;
+        return back_;
+    }
     void plan(Plan& p) override {
         for (int k = 0; k < 8; ++k) ch_[k] = p.pair(k, Agnd);
         ref_ = p.pair(Ref, Agnd), supply_ = p.pair(Vdd, Dgnd), grounds_ = p.pair(Agnd, Dgnd);
@@ -576,41 +582,73 @@ public:
         heat_ = 0.0;
         for (int k = 0; k <= Dgnd; ++k) heat_ += v.v(k) * amps[k];
         awake_ = vdd > 2.5;
-        const bool wasClock = clock_, wasSelect = select_, drove = drives_, had = bit_;
+        Past& now = past_[newest_ = (newest_ + 1) % kPast];
+        for (int k = 0; k < 8; ++k) now.v[k] = v.v(k, Agnd);
+        now.t = v.t1, now.ref = v.v(Ref, Agnd);
+        const bool wasClock = clock_, wasSelect = select_, drove = drives_, had = bit_, turned = std::exchange(turned_, false);
         clock_  = v.v(Clk, Dgnd) > half + (clock_ ? -0.2 : 0.2);
         select_ = v.v(Cs, Dgnd) < half + (select_ ? 0.2 : -0.2);
-        if (!select_ || !awake_) count_ = -1, drives_ = false, word_ = 0;
-        else if (!wasSelect) count_ = -1, word_ = 0;
-        if (select_ && awake_ && clock_ && !wasClock) {  // rising: takes a bit in
-            const bool in = v.v(Din, Dgnd) > half;
-            if (count_ < 0) {
-                if (in) count_ = 0;  // the start bit
-            } else if (count_ < 4) {
-                word_ = word_ * 2 + (in ? 1 : 0);
-                if (++count_ == 4) sample(v);
-            } else {
-                ++count_;
+        if (!select_ || !awake_) count_ = -1, drives_ = false, word_ = bits_ = 0;
+        else if (!wasSelect) count_ = -1, word_ = bits_ = 0, byteAt_ = v.t1;
+        if (select_ && awake_ && clock_ && !wasClock) {
+            rises(v.v(Din, Dgnd) > half, v.t1);
+            if (bits_ % 8 == 0) {
+                byteAt_ = v.t1;
+                if (hub_) hub_->note(this, v.t1, in_, nullptr, back_, driven_);
             }
         }
-        if (select_ && awake_ && !clock_ && wasClock && count_ >= 5) {  // falling: puts the next bit out: a zero, then ten bits
-            const int out = count_ - 6;  // -1: the zero before the first bit
-            drives_ = true;
-            bit_    = out >= 0 && out < 10 && ((value_ >> (9 - out)) & 1);
-        }
-        return drives_ != drove || bit_ != had;
+        if (select_ && awake_ && !clock_ && wasClock) falls();
+        return drives_ != drove || bit_ != had || turned;
     }
     double heat() const override { return heat_; }
     double seen(Seen s) const override { return s == kLevel ? value_ : 0.0; }
     double answered() const override { return told; }
 
 private:
-    void sample(const View& v) {
-        told = v.t1;
-        const int    ch = word_ & 7;
-        const bool   single = (word_ & 8) != 0;
-        const double in = single ? v.v(ch, Agnd) : v.v(ch, ch ^ 1), ref = std::max(0.05, v.v(Ref, Agnd));
+    // The clock rises: the computer looks at DOUT, and a bit goes in.
+    void rises(bool in, double t) {
+        ++bits_, in_ = (in_ << 1 | (in ? 1 : 0)) & 0xff;
+        back_ = (back_ << 1 | (drives_ && bit_ ? 1 : 0)) & 0xff, driven_ = (driven_ << 1 | (drives_ ? 1 : 0)) & 0xff;
+        if (count_ < 0) {
+            if (in) count_ = 0;  // the start bit
+        } else if (count_ < 4) {
+            word_ = word_ * 2 + (in ? 1 : 0);
+            if (++count_ == 4) sample(t);
+        } else {
+            ++count_;
+        }
+    }
+    // It falls: the next bit is put out. A zero, then ten bits.
+    void falls() {
+        if (count_ < 5) return;
+        const int out = count_ - 6;  // -1: the zero before the first bit
+        drives_ = true;
+        bit_    = out >= 0 && out < 10 && ((value_ >> (9 - out)) & 1);
+    }
+    // Over the wires that is just now. If the bytes were handed over it was a little earlier: between two moments that it remembers.
+    void sample(double t) {
+        told = t;
+        const Past *b = &past_[newest_], *a = b;
+        for (int k = 1; k < kPast && b->t > t; ++k) {
+            a = &past_[(newest_ + kPast - k) % kPast];
+            if (a->t <= t || a->t > b->t) break;
+            b = a;
+        }
+        const double way = a->t < b->t ? std::clamp((t - a->t) / (b->t - a->t), 0.0, 1.0) : 1.0;
+        const auto   at  = [&](int k) { return a->v[k] + (b->v[k] - a->v[k]) * way; };
+        const int    ch  = word_ & 7;
+        const double in = (word_ & 8) != 0 ? at(ch) : at(ch) - at(ch ^ 1), ref = std::max(0.05, a->ref + (b->ref - a->ref) * way);
         value_ = std::clamp(static_cast<int>(std::floor(in / ref * 1024.0 + offset_)), 0, 1023);
     }
+    struct Past {
+        double t = -1.0, ref = 0.0, v[8] = {};
+    };
+    static constexpr int kPast = 32;
+    Past     past_[kPast];
+    int      newest_ = 0, bits_ = 0, in_ = 0, back_ = 0, driven_ = 0;
+    double   byteAt_ = 0.0;
+    bool     turned_ = false;  // the short cut has changed what it does with DOUT
+    Hub*     hub_    = nullptr;
     double   offset_ = 0.0, heat_ = 0.0;
     bool     awake_ = false, clock_ = false, select_ = false, drives_ = false, bit_ = false;
     int      count_ = -1, word_ = 0, value_ = 0;

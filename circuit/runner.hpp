@@ -1,0 +1,46 @@
+// =============================================================================
+//  circuit/runner.hpp  -  whatever runs a program
+// =============================================================================
+//  The lab's own virtual machine (machine.hpp) is one, and an emulated chip that
+//  carries out real machine code (avr.hpp) is another. A computer does not care: it
+//  hands over its pins, and the runner goes on step by step beside the circuit.
+// =============================================================================
+#pragma once
+
+#include "script.hpp"
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ckt {
+
+class Runner {
+public:
+    virtual ~Runner() = default;
+    virtual void   start(double t) = 0;
+    virtual double run(double until) = 0;   // when it did something that the circuit has to know, or 1e300
+    virtual double clock() const = 0;       // 1e300 when it is over
+    virtual bool   ahead() const { return false; }  // it goes on although what it has done has not happened yet
+    virtual void   begins() {}              // the lab computes one more picture
+    virtual bool   behind() const { return false; }  // it runs outside the lab, and has not come further than clock() yet
+    virtual void   interrupt() = 0;
+    virtual void   type(const std::string& text) = 0;
+    virtual bool   ended() const = 0;
+    virtual int    at() const = 0;          // the line
+    virtual const ScriptError& wrong() const = 0;
+    virtual const std::string& said() const = 0;
+    virtual long long          saidInAll() const = 0;
+    virtual void               goesOn(const std::string& was, long long inAll) = 0;
+    virtual std::vector<std::pair<std::string, std::string>> knows() const = 0;  // its variables, or whatever else there is to look at
+};
+
+// ---- Machine code -------------------------------------------------------------------------------------------------------------
+bool                    looksLikeHex(const std::string& text);  // the text of an Intel HEX file, as compilers write it
+std::unique_ptr<Runner> makeAvr(const std::string& hex, PinHost& pins, ScriptError& error);  // the chip of an Uno: avr.cpp
+// What a compiler has written, as such a text: with notes on the lines of the source file and on its variables (elf.cpp).
+bool looksLikeElf(const std::string& file);
+bool codeOfElf(const std::string& file, const std::string& sourceName, std::string& code, std::string& wrong);
+
+}  // namespace ckt

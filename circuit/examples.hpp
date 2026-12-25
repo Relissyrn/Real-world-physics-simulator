@@ -17,6 +17,7 @@ struct Example {
     Sheet (*make)();
 };
 const std::vector<Example>& examples();
+const std::vector<Example>& softwareExamples();  // the last group of them
 const Example*              exampleNamed(const std::string& key);
 
 // Draws a sheet from code. What it cannot find (a pin, a value) is collected in 'trouble'.

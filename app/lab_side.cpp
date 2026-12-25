@@ -3,6 +3,7 @@
 #include "lab.hpp"
 
 #include "../circuit/modules.hpp"
+#include "../circuit/runner.hpp"
 
 namespace dpapp {
 
@@ -113,6 +114,7 @@ void Lab::setField(int id, int field, double v) {
     const ckt::Field& f = p.kind().fields[static_cast<size_t>(field)];
     if (f.scale == ckt::sWhole || f.scale == ckt::sChoice) v = std::round(v);
     if (p.v[static_cast<size_t>(field)] == v) return;
+    if (std::strcmp(f.key, "chip") == 0) return ckt::boardOf(p.is).fixed > 0.0 ? realPython(id, v > 0.5) : machineCode(id, v > 0.5);
     before(fromUtf8(p.name + (p.name.empty() ? "" : ", ") + f.label), "value " + std::to_string(id) + ":" + std::to_string(field));
     p.v[static_cast<size_t>(field)] = v;
     for (const ckt::Model& m : p.kind().models)  // it is no longer the component that it was, if this is one of that one's values
@@ -790,17 +792,25 @@ void Lab::watchCode() {
         codeFor_ = 0, codeFocus_ = false;
         return;
     }
-    if (codeFor_ != p->id || codeWas_ != p->text) {
+    if (codeFor_ != p->id) writtenFile_.clear();
+    if (codeFor_ != p->id || !p->files.find(codeFile_)) codeFile_.clear();
+    const std::string* const file = shownFile(*p);
+    const std::string&       text = file ? *file : p->text;
+    if (file && !isText(*file)) codeFocus_ = false;
+    else if (codeFor_ != p->id || codeWas_ != text) {
         const bool         same = codeFor_ == p->id;
         const TextEdit::At at   = code_.caret();
-        code_.set(fromUtf8(p->text));
-        codeFor_ = p->id, codeWas_ = p->text;
+        code_.set(fromUtf8(text));
+        codeFor_ = p->id, codeWas_ = text;
         if (same) code_.go(at);
         else codeScroll_ = codeSide_ = 0.0f, consoleScroll_ = 0.0f, codeFocus_ = false;
     }
     if (codeVersion_ == code_.version()) return;
     codeVersion_                    = code_.version();
-    const ckt::Language    language = ckt::languageOf(*p);
+    // Its colours are those of its language.
+    const auto             ends     = [this](const char* e) { return codeFile_.size() > std::strlen(e) && codeFile_.compare(codeFile_.size() - std::strlen(e), std::string::npos, e) == 0; };
+    const bool             python   = ends(".py"), cpp = ends(".h") || ends(".hpp") || ends(".c") || ends(".cpp") || ends(".ino");
+    const ckt::Language    language = cpp ? ckt::Language::Arduino : python && ckt::languageOf(*p) == ckt::Language::Arduino ? ckt::Language::Python : ckt::languageOf(*p);
     int                    state    = 0;
     std::vector<ckt::Ink>  ink;
     codeInks_.resize(code_.lines().size());
@@ -808,7 +818,8 @@ void Lab::watchCode() {
     for (size_t i = 0; i < code_.lines().size(); ++i) {
         const std::wstring& w = code_.lines()[i];
         const std::string   s = toUtf8(w);
-        ckt::colourLine(s, language, state, ink);
+        ink.clear();
+        if (codeFile_.empty() || python || cpp) ckt::colourLine(s, language, state, ink);
         ink.resize(s.size(), ckt::Ink::Plain);
         std::vector<ckt::Ink>& out = codeInks_[i];
         out.assign(w.size(), ckt::Ink::Plain);
@@ -827,9 +838,11 @@ void Lab::codeChanged() {
     if (i < 0) return;
     std::string t = toUtf8(code_.text());
     if (t != codeWas_) {
-        before(L"the program", "code" + std::to_string(codeFor_));
+        before(codeFile_.empty() ? std::wstring(L"the program") : fromUtf8(codeFile_), "code" + std::to_string(codeFor_) + codeFile_);
         codeWas_ = t;
-        sheet_.parts[static_cast<size_t>(i)].text = std::move(t);
+        ckt::Part& p = sheet_.parts[static_cast<size_t>(i)];
+        if (codeFile_.empty()) p.text = std::move(t);
+        else p.files.put(codeFile_, std::move(t));
         values();
     }
     caretSince_ = now_;
@@ -878,23 +891,14 @@ bool Lab::codeKey(WPARAM k, bool shift, bool ctrl) {
     return true;  // (letters come as characters; none of them means anything else while one writes)
 }
 
-void Lab::runProgram(int id) {
-    if (sheet_.part(id) < 0) return;
-    live_.update(sheet_);
-    live_.program(id);
-    consoleScroll_ = 0.0f;
-    paused_        = false;
-    reviewAt_      = 0.0;
-}
-
 void Lab::drawProgram(const ckt::Part& p, int live, float& y) {
     watchCode();
     const int             id = p.id;
     const ckt::Computer*  c  = live >= 0 ? static_cast<const ckt::Live&>(live_).computer(live) : nullptr;
     const ckt::Board&     b  = ckt::boardOf(p.is);
-    const bool            changed = live_.edited(id), over_ = c && c->program().over();
+    const bool            changed = live_.edited(id), over_ = c && c->program().over(), waits = asks(p);
     float                 x = sideX_;
-    button(boxOf(x, y, 78.0f, 28.0f), {wCode, 1, 0}, changed ? L"Run it" : L"Run again", changed, [this, id] { runProgram(id); }, L"Starts the program, as it is written now, from its first line.", L"F5 or Ctrl+Enter");
+    button(boxOf(x, y, 78.0f, 28.0f), {wCode, 1, 0}, changed || waits ? L"Run it" : L"Run again", changed || waits, [this, id] { runProgram(id); }, L"Starts the program, as it is written now, from its first line.", L"F5 or Ctrl+Enter");
     x += 84.0f;
     button(boxOf(x, y, 54.0f, 28.0f), {wCode, 2, 0}, L"Stop", false, [this, live] {
         if (ckt::Computer* k = live_.computer(live)) k->interrupt();
@@ -917,10 +921,30 @@ void Lab::drawProgram(const ckt::Part& p, int live, float& y) {
                 runProgram(id);
             }, i ? L"The program is written in Arduino\u2019s C++." : L"The program is written in MicroPython.") + 4.0f;
     }
+    const bool chipped = p.is == ckt::Is::Uno || p.is == ckt::Is::Nano, works = builder_.works(id);
+    if (chipped && ckt::looksLikeHex(p.text)) {
+        x += chip(x, y + 3.0f, {wCode, 3, 2}, L"Machine code", true, nullptr, L"This is a .hex file: machine code for an ATmega328P. The simulated chip carries it out, instruction by instruction.") + 4.0f;
+    } else if (chipped) {
+        for (int i = 0; i < 2; ++i)
+            x += chip(x, y + 3.0f, {wCode, 3, i}, i ? L"Machine code" : L"Interpreted", ckt::runsCode(p) == (i == 1), [this, id, i] { machineCode(id, i == 1); },
+                      i ? L"The Arduino IDE\u2019s own compiler translates the sketch, with the libraries that you have installed. The simulated ATmega328P then carries out the machine code, instruction by instruction, as a real board does."
+                        : L"The lab reads the sketch itself: it starts at once, and knows the usual libraries.") + 4.0f;
+    }
+    if (b.fixed > 0.0) {
+        const std::wstring real = L"The Python that is installed on your computer runs the program, with every package that you have there: NumPy, OpenCV, PyTorch ... Its pins, buses and sensors are still those of this circuit, "
+                                  L"and what it computes takes as long as this Raspberry Pi would need.\n" + (PythonDoor::python().empty() ? L"There is none here yet. It is free, from python.org." : PythonDoor::python());
+        for (int i = 0; i < 2; ++i)
+            x += chip(x, y + 3.0f, {wCode, 3, i}, i ? L"Real Python" : L"Lab\u2019s Python", ckt::runsOutside(p) == (i == 1), [this, id, i] { realPython(id, i == 1); },
+                      i ? real.c_str() : L"The lab has a Python of its own: it starts at once, and knows the usual modules for sensors and displays.") + 4.0f;
+    }
     // What it is at, at the right.
     std::wstring says;
     uint32_t     tone = theme::kMuted;
-    if (c) {
+    const auto   refused = refused_.find(id);
+    if (works) says = std::wstring(L"compiling").append(1 + static_cast<size_t>(now_ * 3.0) % 3, L'.'), tone = theme::kAccent;
+    else if (refused != refused_.end()) says = refused->second.line > 0 ? L"the compiler found a mistake" : L"not compiled", tone = theme::kBad;
+    else if (waits) says = L"waits for you", tone = theme::kWarn;
+    else if (c) {
         if (c->burnt) says = L"destroyed", tone = theme::kBad;
         else if (!c->on()) says = L"no power", tone = theme::kWarn;
         else if (!c->translated()) says = L"has a mistake", tone = theme::kBad;
@@ -929,20 +953,42 @@ void Lab::drawProgram(const ckt::Part& p, int live, float& y) {
         else says = L"running", tone = theme::kGood;
         if (changed && c->on()) says += L"  \u00B7  not yet as written", tone = theme::kWarn;
     }
-    write(cut(says, std::max(0.0f, sideX_ + sideW_ - x - 4.0f), kFontSmall), {x, y, sideX_ + sideW_, y + 28.0f}, kFontSmallRight, hex(tone));
+    // (Beside the buttons, or else a row further down.)
+    const bool here = widthOf(says, kFontSmall) < sideX_ + sideW_ - x - 4.0f;
+    if (here) write(says, {x, y, sideX_ + sideW_, y + 28.0f}, kFontSmallRight, hex(tone));
     y += 35.0f;
+    x = drawFiles(p, y);
+    if (!here) write(cut(says, std::max(0.0f, sideX_ + sideW_ - x - 4.0f), kFontSmall), {x, y - 29.0f, sideX_ + sideW_, y - 7.0f}, kFontSmallRight, hex(tone));
+    if (waits) {
+        const std::vector<std::wstring> ask = a_.wrapText(L"This program is to run in your computer\u2019s own Python, and with your rights: it could read, change or delete your files, and use the internet. "
+                                                          L"Press \u201CRun it\u201D if you know what it does.", sideW_ - 20.0f, kFontSmall);
+        const Box r = boxOf(sideX_, y, sideW_, 10.0f + 16.0f * static_cast<float>(ask.size()));
+        fill(r, hex(theme::kWarn, 0.13f));
+        for (size_t i = 0; i < ask.size(); ++i) write(ask[i], boxOf(r.left + 10.0f, r.top + 5.0f + 16.0f * static_cast<float>(i), sideW_, 16.0f), kFontSmall, hex(theme::kText));
+        y = r.bottom + 7.0f;
+    }
 
     const float bottom = side_.bottom - 12.0f, most = std::max(80.0f, bottom - y - 160.0f);
     consoleH_ = std::clamp(consoleH_, 80.0f, most);
     const float middle = bottom - consoleH_;
     // The mistake, under the program.
-    const std::wstring mistake = c && !c->mistake().text.empty() ? wfmt(L"Line %d: ", c->mistake().line) + fromUtf8(c->mistake().text) : L"";
+    std::wstring mistake = works || waits ? L"" : refused != refused_.end() ? refused->second.why : c ? fromUtf8(c->mistake().text) : L"";
+    int          wrongAt = refused != refused_.end() ? refused->second.line : c ? c->mistake().line : 0;
+    std::string  wrongIn;
+    if (!mistake.empty() && wrongAt > 0) mistake.insert(0, wfmt(L"Line %d: ", wrongAt));
+    else if (const size_t k = mistake.find(L", line "); k != std::wstring::npos && p.files.find(toUtf8(mistake.substr(0, k)))) wrongIn = toUtf8(mistake.substr(0, k)), wrongAt = _wtoi(mistake.c_str() + k + 7);
     const std::vector<std::wstring> lines = mistake.empty() ? std::vector<std::wstring>() : a_.wrapText(mistake, sideW_ - 20.0f, kFontSmall);
     const float                     mh = lines.empty() ? 0.0f : 10.0f + 16.0f * static_cast<float>(lines.size());
-    drawCode({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, p, live);
+    const std::string* const file = shownFile(p);
+    const std::string*       written = nullptr;
+    if (c && !writtenFile_.empty())
+        if (const auto it = c->disk().written.find(writtenFile_); it != c->disk().written.end()) written = it->second.get();
+    if (written) drawWritten({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, p, writtenFile_, *written, c->disk().changes);
+    else if (file && !isText(*file)) drawData({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, codeFile_, *file);
+    else drawCode({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, p, live);
     if (!lines.empty()) {
         const Box r = {sideX_, middle - 9.0f - mh, sideX_ + sideW_, middle - 9.0f};
-        hot(r, {wCode, 4, 0}, [this, at = c->mistake().line] { codeFocus_ = true, code_.row(std::max(0, at - 1)), showCaret(); }).tip = L"Click to go to that line.";
+        if (wrongAt > 0) hot(r, {wCode, 4, 0}, [this, wrongAt, wrongIn] { showFile(wrongIn, wrongAt - 1); }).tip = L"Click to go to that line.";
         fill(r, hex(theme::kBad, 0.13f));
         for (size_t i = 0; i < lines.size(); ++i) write(lines[i], boxOf(r.left + 10.0f, r.top + 5.0f + 16.0f * static_cast<float>(i), sideW_, 16.0f), kFontSmall, hex(theme::kText));
     }
@@ -985,7 +1031,10 @@ void Lab::drawCode(const Box& r, const ckt::Part& p, int live) {
     h.wheel = [this](double notches, bool side) { (side ? codeSide_ : codeScroll_) -= static_cast<float>(notches) * 3.0f * kLine; };
     clip({r.left + 1.0f, r.top + 1.0f, r.right - 1.0f, r.bottom - 1.0f});
     const bool same = !live_.edited(p.id);
-    const int  at   = c && same && c->on() && c->translated() && !c->program().over() ? c->program().line() : 0, bad = c && same && !c->mistake().text.empty() ? c->mistake().line : 0;
+    const int  at   = c && same && codeFile_.empty() && c->on() && c->translated() && !c->program().over() ? c->program().line() : 0;
+    const auto refused = refused_.find(p.id);
+    const bool main    = codeFile_.empty();
+    const int  bad     = !main ? 0 : refused != refused_.end() ? (refused->second.text == p.text ? refused->second.line : 0) : c && same && !c->mistake().text.empty() ? c->mistake().line : 0;
     const TextEdit::At from = code_.from(), to = code_.to();
     const bool light = theme::light;
     const uint32_t inks[6] = {theme::kText, light ? 0xCF222Eu : 0xFF7B72u, light ? 0x0550AEu : 0x79C0FFu, light ? 0x0A5C36u : 0x9BE28Au,
@@ -1034,13 +1083,14 @@ void Lab::drawConsole(const Box& r, const ckt::Part& p, int live) {
     if (c && (consoleFor_ != p.id || consoleSeen_ != c->program().printedInAll() || consoleWide_ != wide)) {
         consoleFor_ = p.id, consoleSeen_ = c->program().printedInAll(), consoleWide_ = wide;
         consoleLines_.assign(1, std::wstring());
-        for (wchar_t ch : fromUtf8(c->program().printed())) {
-            if (ch == L'\n') consoleLines_.emplace_back();
-            else if (ch == L'\t') consoleLines_.back() += L"    ";
-            else if (ch >= 32) {
-                if (consoleLines_.back().size() >= wide) consoleLines_.emplace_back();
-                consoleLines_.back() += ch;
+        for (const char32_t ch : c->program().screen()) {
+            if (ch == U'\n') {
+                consoleLines_.emplace_back();
+                continue;
             }
+            if (consoleLines_.back().size() >= wide) consoleLines_.emplace_back();
+            if (ch >= 0x10000) consoleLines_.back() += static_cast<wchar_t>(0xD7C0 + (ch >> 10));
+            consoleLines_.back() += static_cast<wchar_t>(ch >= 0x10000 ? 0xDC00 + (ch & 0x3FF) : ch);
         }
         if (consoleLines_.size() > 1 && consoleLines_.back().empty()) consoleLines_.pop_back();
     }

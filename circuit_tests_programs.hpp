@@ -4153,4 +4153,987 @@ void loop() {}
 4 255|
 5a % b|
 )_"},
+    // ---- Python's standard library, and what else belongs to a real computer (their output too was made by CPython 3.11)
+    // ---- regular expressions
+    {"regular expressions", ckt::Language::Python, 32,
+    R"_(import re
+def show(p, s, f=0):
+    out = []
+    for name in ("match", "search", "fullmatch"):
+        m = getattr(re, name)(p, s, f)
+        out.append(None if m is None else (m.group(), m.groups(), m.span(), m.lastindex))
+    print(repr(p), repr(s), out)
+    print("   ", re.findall(p, s, f), re.split(p, s, 0, f), re.sub(p, "<\\g<0>>", s, 0, f))
+tests = [
+ (r"a", "banana"), (r"a*", "baaac"), (r"(a|ab)(c|bcd)(d*)", "abcd"), (r"\d+", "T=23.5, H=40"), (r"(\w+)=(\d+)", "a=1 bb=22 c=x"),
+ (r"^\s*(\w+)\s*:\s*(.*?)\s*$", "  name :  value here  "), (r"(?P<k>\w)(?P=k)", "book keeper"), (r"(.)\1", "aabbc"), (r"[^,]+", "a,b,,c"),
+ (r"[a-c\d_-]+", "x-a1_b-z"), (r"\bcat\b", "cat concat cat."), (r"\Bat", "at cat"), (r"(?i)hello", "Say HeLLo"), (r"a{2,3}", "aaaaaaa"), (r"a{2,3}?", "aaaaaaa"),
+ (r"a{,2}", "aaa"), (r"x{2", "x{2"), (r"(?:ab)+", "ababab x ab"), (r"(ab)+", "ababab x ab"), (r"(?=.*\d)[a-z\d]+", "abc 12ab"), (r"(?<=\$)\d+", "cost $15 and 20"),
+ (r"(?<!\$)\b\d+", "cost $15 and 20"), (r"foo(?!bar)", "foobar foobaz"), (r"(a)|(b)", "ab"), (r"(a)?b", "b ab"), (r"((a)|b)*", "abba"), (r"\.", "1.2.3"),
+ (r"[\]x]", "a]x"), (r"[]x]", "a]x"), (r"\x41\u0042", "AB"), (r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", "ip 192.168.0.17 ok"),
+ (r"<.+>", "<a><b>"), (r"<.+?>", "<a><b>"), (r"(?:(\d+)|(\w+))\s", "12 ab cd "), (r"$", "abc\n"), (r"\Z", "abc\n"), (r".*", "ab\ncd"), (r"", "abc"),
+ (r"é+", "caféé ok"), (r"\w+", "naïve café"), (r"(x*)*", "xx"), (r"(x+x+)+y", "xxxxxxxy"), (r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", "a -1.5e3 +7 .5"),
+]
+for p, s in tests: show(p, s)
+show("^a.*b$", "a1b\nxx\na2b", re.M)
+show("a.b", "a\nb", re.S)
+show("(?x) a  b # words\n c", "abc")
+show("[A-Z]+", "abC", re.I)
+print(re.sub(r"(\w+) (\w+)", r"\2 \1", "hello world and more"), re.subn("a", "b", "aaa", 2), re.sub("x", lambda m: m.group().upper() * 2, "axbx"))
+m = re.match(r"(?P<year>\d{4})-(?P<month>\d\d)", "2026-12-25")
+print(m.groupdict(), m["year"], m.start("month"), m.end(2), m.span(1), m.expand(r"\g<month>/\1"), m.lastgroup, m)
+print(re.compile(r"\d+").pattern, re.compile("a", re.I | re.M), re.escape("a.b*c d-e_f"), re.split(r"(,)\s*", "a, b,c"), re.split(r"\s+", " a b "))
+p = re.compile(rb"(\w+)")
+print(p.findall(b"ab cd"), p.sub(rb"[\1]", b"ab cd"), p.search(b"..xy", 1).span(), p.match(b"ab").group(1))
+for bad in ("(", ")", "[a", "*a", "a**", "(?P<n>a)(?P<n>b)", "\\", "(?z)", "a{3,2}", "(?<=a+)b", r"\q", "(?P=x)", r"\3"):
+    try:
+        re.compile(bad)
+        print("fine", bad)
+    except re.error as e:
+        print(repr(bad), e)
+it = re.finditer(r"\w", "abc")
+print([x.group() for x in it], re.search("b", "abc").string, re.findall(r"(\w)(\d)", "a1b2"), re.fullmatch("a|ab", "ab"))
+)_",
+    R"_('a' 'banana' [None, ('a', (), (1, 2), None), None]
+    ['a', 'a', 'a'] ['b', 'n', 'n', ''] b<a>n<a>n<a>
+'a*' 'baaac' [('', (), (0, 0), None), ('', (), (0, 0), None), None]
+    ['', 'aaa', '', ''] ['', 'b', '', 'c', ''] <>b<aaa><>c<>
+'(a|ab)(c|bcd)(d*)' 'abcd' [('abcd', ('a', 'bcd', ''), (0, 4), 3), ('abcd', ('a', 'bcd', ''), (0, 4), 3), ('abcd', ('a', 'bcd', ''), (0, 4), 3)]
+    [('a', 'bcd', '')] ['', 'a', 'bcd', '', ''] <abcd>
+'\\d+' 'T=23.5, H=40' [None, ('23', (), (2, 4), None), None]
+    ['23', '5', '40'] ['T=', '.', ', H=', ''] T=<23>.<5>, H=<40>
+'(\\w+)=(\\d+)' 'a=1 bb=22 c=x' [('a=1', ('a', '1'), (0, 3), 2), ('a=1', ('a', '1'), (0, 3), 2), None]
+    [('a', '1'), ('bb', '22')] ['', 'a', '1', ' ', 'bb', '22', ' c=x'] <a=1> <bb=22> c=x
+'^\\s*(\\w+)\\s*:\\s*(.*?)\\s*$' '  name :  value here  ' [('  name :  value here  ', ('name', 'value here'), (0, 22), 2), ('  name :  value here  ', ('name', 'value here'), (0, 22), 2), ('  name :  value here  ', ('name', 'value here'), (0, 22), 2)]
+    [('name', 'value here')] ['', 'name', 'value here', ''] <  name :  value here  >
+'(?P<k>\\w)(?P=k)' 'book keeper' [None, ('oo', ('o',), (1, 3), 1), None]
+    ['o', 'e'] ['b', 'o', 'k k', 'e', 'per'] b<oo>k k<ee>per
+'(.)\\1' 'aabbc' [('aa', ('a',), (0, 2), 1), ('aa', ('a',), (0, 2), 1), None]
+    ['a', 'b'] ['', 'a', '', 'b', 'c'] <aa><bb>c
+'[^,]+' 'a,b,,c' [('a', (), (0, 1), None), ('a', (), (0, 1), None), None]
+    ['a', 'b', 'c'] ['', ',', ',,', ''] <a>,<b>,,<c>
+'[a-c\\d_-]+' 'x-a1_b-z' [None, ('-a1_b-', (), (1, 7), None), None]
+    ['-a1_b-'] ['x', 'z'] x<-a1_b->z
+'\\bcat\\b' 'cat concat cat.' [('cat', (), (0, 3), None), ('cat', (), (0, 3), None), None]
+    ['cat', 'cat'] ['', ' concat ', '.'] <cat> concat <cat>.
+'\\Bat' 'at cat' [None, ('at', (), (4, 6), None), None]
+    ['at'] ['at c', ''] at c<at>
+'(?i)hello' 'Say HeLLo' [None, ('HeLLo', (), (4, 9), None), None]
+    ['HeLLo'] ['Say ', ''] Say <HeLLo>
+'a{2,3}' 'aaaaaaa' [('aaa', (), (0, 3), None), ('aaa', (), (0, 3), None), None]
+    ['aaa', 'aaa'] ['', '', 'a'] <aaa><aaa>a
+'a{2,3}?' 'aaaaaaa' [('aa', (), (0, 2), None), ('aa', (), (0, 2), None), None]
+    ['aa', 'aa', 'aa'] ['', '', '', 'a'] <aa><aa><aa>a
+'a{,2}' 'aaa' [('aa', (), (0, 2), None), ('aa', (), (0, 2), None), None]
+    ['aa', 'a', ''] ['', '', '', ''] <aa><a><>
+'x{2' 'x{2' [('x{2', (), (0, 3), None), ('x{2', (), (0, 3), None), ('x{2', (), (0, 3), None)]
+    ['x{2'] ['', ''] <x{2>
+'(?:ab)+' 'ababab x ab' [('ababab', (), (0, 6), None), ('ababab', (), (0, 6), None), None]
+    ['ababab', 'ab'] ['', ' x ', ''] <ababab> x <ab>
+'(ab)+' 'ababab x ab' [('ababab', ('ab',), (0, 6), 1), ('ababab', ('ab',), (0, 6), 1), None]
+    ['ab', 'ab'] ['', 'ab', ' x ', 'ab', ''] <ababab> x <ab>
+'(?=.*\\d)[a-z\\d]+' 'abc 12ab' [('abc', (), (0, 3), None), ('abc', (), (0, 3), None), None]
+    ['abc', '12ab'] ['', ' ', ''] <abc> <12ab>
+'(?<=\\$)\\d+' 'cost $15 and 20' [None, ('15', (), (6, 8), None), None]
+    ['15'] ['cost $', ' and 20'] cost $<15> and 20
+'(?<!\\$)\\b\\d+' 'cost $15 and 20' [None, ('20', (), (13, 15), None), None]
+    ['20'] ['cost $15 and ', ''] cost $15 and <20>
+'foo(?!bar)' 'foobar foobaz' [None, ('foo', (), (7, 10), None), None]
+    ['foo'] ['foobar ', 'baz'] foobar <foo>baz
+'(a)|(b)' 'ab' [('a', ('a', None), (0, 1), 1), ('a', ('a', None), (0, 1), 1), None]
+    [('a', ''), ('', 'b')] ['', 'a', None, '', None, 'b', ''] <a><b>
+'(a)?b' 'b ab' [('b', (None,), (0, 1), None), ('b', (None,), (0, 1), None), None]
+    ['', 'a'] ['', None, ' ', 'a', ''] <b> <ab>
+'((a)|b)*' 'abba' [('abba', ('a', 'a'), (0, 4), 1), ('abba', ('a', 'a'), (0, 4), 1), ('abba', ('a', 'a'), (0, 4), 1)]
+    [('a', 'a'), ('', '')] ['', 'a', 'a', '', None, None, ''] <abba><>
+'\\.' '1.2.3' [None, ('.', (), (1, 2), None), None]
+    ['.', '.'] ['1', '2', '3'] 1<.>2<.>3
+'[\\]x]' 'a]x' [None, (']', (), (1, 2), None), None]
+    [']', 'x'] ['a', '', ''] a<]><x>
+'[]x]' 'a]x' [None, (']', (), (1, 2), None), None]
+    [']', 'x'] ['a', '', ''] a<]><x>
+'\\x41\\u0042' 'AB' [('AB', (), (0, 2), None), ('AB', (), (0, 2), None), ('AB', (), (0, 2), None)]
+    ['AB'] ['', ''] <AB>
+'(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})' 'ip 192.168.0.17 ok' [None, ('192.168.0.17', ('192', '168', '0', '17'), (3, 15), 4), None]
+    [('192', '168', '0', '17')] ['ip ', '192', '168', '0', '17', ' ok'] ip <192.168.0.17> ok
+'<.+>' '<a><b>' [('<a><b>', (), (0, 6), None), ('<a><b>', (), (0, 6), None), ('<a><b>', (), (0, 6), None)]
+    ['<a><b>'] ['', ''] <<a><b>>
+'<.+?>' '<a><b>' [('<a>', (), (0, 3), None), ('<a>', (), (0, 3), None), ('<a><b>', (), (0, 6), None)]
+    ['<a>', '<b>'] ['', '', ''] <<a>><<b>>
+'(?:(\\d+)|(\\w+))\\s' '12 ab cd ' [('12 ', ('12', None), (0, 3), 1), ('12 ', ('12', None), (0, 3), 1), None]
+    [('12', ''), ('', 'ab'), ('', 'cd')] ['', '12', None, '', None, 'ab', '', None, 'cd', ''] <12 ><ab ><cd >
+'$' 'abc\n' [None, ('', (), (3, 3), None), None]
+    ['', ''] ['abc', '\n', ''] abc<>
+<>
+'\\Z' 'abc\n' [None, ('', (), (4, 4), None), None]
+    [''] ['abc\n', ''] abc
+<>
+'.*' 'ab\ncd' [('ab', (), (0, 2), None), ('ab', (), (0, 2), None), None]
+    ['ab', '', 'cd', ''] ['', '', '\n', '', ''] <ab><>
+<cd><>
+'' 'abc' [('', (), (0, 0), None), ('', (), (0, 0), None), None]
+    ['', '', '', ''] ['', 'a', 'b', 'c', ''] <>a<>b<>c<>
+'é+' 'caféé ok' [None, ('éé', (), (3, 5), None), None]
+    ['éé'] ['caf', ' ok'] caf<éé> ok
+'\\w+' 'naïve café' [('naïve', (), (0, 5), None), ('naïve', (), (0, 5), None), None]
+    ['naïve', 'café'] ['', ' ', ''] <naïve> <café>
+'(x*)*' 'xx' [('xx', ('',), (0, 2), 1), ('xx', ('',), (0, 2), 1), ('xx', ('',), (0, 2), 1)]
+    ['', ''] ['', '', '', '', ''] <xx><>
+'(x+x+)+y' 'xxxxxxxy' [('xxxxxxxy', ('xxxxxxx',), (0, 8), 1), ('xxxxxxxy', ('xxxxxxx',), (0, 8), 1), ('xxxxxxxy', ('xxxxxxx',), (0, 8), 1)]
+    ['xxxxxxx'] ['', 'xxxxxxx', ''] <xxxxxxxy>
+'[+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?' 'a -1.5e3 +7 .5' [None, ('-1.5e3', (), (2, 8), None), None]
+    ['-1.5e3', '+7', '5'] ['a ', ' ', ' .', ''] a <-1.5e3> <+7> .<5>
+'^a.*b$' 'a1b\nxx\na2b' [('a1b', (), (0, 3), None), ('a1b', (), (0, 3), None), None]
+    ['a1b', 'a2b'] ['', '\nxx\n', ''] <a1b>
+xx
+<a2b>
+'a.b' 'a\nb' [('a\nb', (), (0, 3), None), ('a\nb', (), (0, 3), None), ('a\nb', (), (0, 3), None)]
+    ['a\nb'] ['', ''] <a
+b>
+'(?x) a  b # words\n c' 'abc' [('abc', (), (0, 3), None), ('abc', (), (0, 3), None), ('abc', (), (0, 3), None)]
+    ['abc'] ['', ''] <abc>
+'[A-Z]+' 'abC' [('abC', (), (0, 3), None), ('abC', (), (0, 3), None), ('abC', (), (0, 3), None)]
+    ['abC'] ['', ''] <abC>
+world hello more and ('bba', 2) aXXbXX
+{'year': '2026', 'month': '12'} 2026 5 7 (0, 4) 12/2026 month <re.Match object; span=(0, 7), match='2026-12'>
+\d+ re.compile('a', re.IGNORECASE|re.MULTILINE) a\.b\*c\ d\-e_f ['a', ',', 'b', ',', 'c'] ['', 'a', 'b', '']
+[b'ab', b'cd'] b'[ab] [cd]' (2, 4) b'ab'
+'(' missing ), unterminated subpattern at position 0
+')' unbalanced parenthesis at position 0
+'[a' unterminated character set at position 0
+'*a' nothing to repeat at position 0
+'a**' multiple repeat at position 2
+'(?P<n>a)(?P<n>b)' redefinition of group name 'n' as group 2; was group 1 at position 12
+'\\' bad escape (end of pattern) at position 0
+'(?z)' unknown extension ?z at position 1
+'a{3,2}' min repeat greater than max repeat at position 2
+'(?<=a+)b' look-behind requires fixed-width pattern
+'\\q' bad escape \q at position 0
+'(?P=x)' unknown group name 'x' at position 4
+'\\3' invalid group reference 3 at position 1
+['a', 'b', 'c'] abc [('a', '1'), ('b', '2')] <re.Match object; span=(0, 2), match='ab'>
+)_"},
+    // ---- hashes and base64
+    {"hashes and base64", ckt::Language::Python, 32,
+    R"_(import hashlib, hmac, base64, binascii
+for n in (0, 1, 3, 55, 56, 63, 64, 65, 111, 112, 119, 127, 128, 129, 200, 1000):
+    d = bytes([(i * 7 + 3) & 255 for i in range(n)])
+    print(n, *(hashlib.new(name, d).hexdigest()[:12] for name in ("md5", "sha1", "sha224", "sha256", "sha384", "sha512")))
+h = hashlib.sha256()
+h.update(b"abc")
+g = h.copy()
+h.update(b"def")
+print(h.hexdigest(), g.hexdigest(), h.digest_size, h.block_size, h.name, hashlib.md5(b"abc").digest())
+print(hmac.new(b"key", b"message", "sha256").hexdigest(), hmac.new(b"k" * 100, b"message", hashlib.sha1).hexdigest(), hmac.compare_digest("a", "a"))
+print(base64.b64encode(b"hello \xff\xfe"), base64.b64decode("aGVsbG8="), base64.urlsafe_b64encode(b"\xfb\xff\xfe"), base64.b16encode(b"\x01\xab"), base64.b16decode("01AB"))
+)_",
+    R"_(0 d41d8cd98f00 da39a3ee5e6b d14a028c2a3a e3b0c44298fc 38b060a751ac cf83e1357eef
+1 8666683506aa 9842926af7ca 15ebd4b8fdfc 084fed08b978 8a6c69af6fb6 e45bf5817ddf
+3 c9aee4810523 4201de9f98cb 956a7e9eeefc 6ab0dba1f4f1 de5060203c58 8853167ab14c
+55 52c0e574e119 ddf57317ef34 703a7d6e61c8 e7313d333c27 fc2728f45275 14fd424b1fca
+56 46c9907fc908 a0d492bb0fc8 850fef35478d 4324d65f3c10 6c969a865f38 480fa85be41e
+63 a62f6d59e837 c55856749bef 246a939bfdd1 81c80242132f be67a9a1162c ecd42a703a4e
+64 7160b8fb5e9e bede92be29c3 e480c1c21ffd 39e3d7b6b5d0 99d26430f561 8f3cc30b3fb5
+65 70bd662e7aef b05a80522b05 574507bf89b5 aacca6ff74fd cada16d798ec 22050d1b2c5b
+111 13f00cb15f0c 4a01b1272627 5d5ba2469a7d 67d9492e628f 341388a9dc22 68cffa6d0d76
+112 5fe6a9f76b54 54c08c2a0ed2 df564afcb13b 96b928cff852 619cc5d06138 d0865c524d1d
+119 e84905d4214f 504e27376a6e 6c9c99e7d109 9ce7368e4daf 9c284d266fc9 236bdd7f38a6
+127 acce2474d6cc 34d5e582029e f2d23206c941 a8d23e75d936 f8234ab81f5f e0b6a20f1c0c
+128 10b2da1a82f1 a09133e6730f 6df983e89c8c d2742f1f4ac6 e8480e9c4dd9 99b16f17aa0b
+129 03fefbbcebe2 808aea332ce3 cdb66bc3b48b 307f8fc2c162 430173387764 a1556e291857
+200 4c79b81ac94b 892b673ca3c6 67e6d447872d 2c7e18c942ef 8deb83535fa3 cca3c0276046
+1000 10046f077f20 4231a8a50a10 23729dacbd48 1e9bc38cbf86 94c38db521ca 00e36fccf193
+bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad 32 64 sha256 b'\x90\x01P\x98<\xd2O\xb0\xd6\x96?}(\xe1\x7fr'
+6e9ef29b75fffc5b7abae527d58fdadb2fe42e7219011976917343065f58ed4a ffa8c379feae2f641360060a7fea60d79dbc9932 True
+b'aGVsbG8g//4=' b'hello' b'-__-' b'01AB' b'\x01\xab'
+)_"},
+    // ---- threads
+    {"threads", ckt::Language::Python, 32,
+    R"_(import threading, queue, time, concurrent.futures as cf
+q = queue.Queue()
+out = []
+class Worker(threading.Thread):
+    def __init__(self, n):
+        super().__init__(name="worker%d" % n, daemon=True)
+        self.n = n
+    def run(self):
+        while True:
+            x = q.get()
+            if x is None: break
+            time.sleep(0.01 * x)
+            out.append((x, self.name))
+            q.task_done()
+ws = [Worker(i) for i in range(2)]
+for w in ws: w.start()
+for x in (3, 1, 2, 1): q.put(x)
+q.join()
+print(sorted(x for x, n in out), {n for x, n in out} == {"worker0", "worker1"}, [w.is_alive() for w in ws], threading.active_count())
+for w in ws: q.put(None)
+for w in ws: w.join()
+print([w.is_alive() for w in ws], threading.active_count(), threading.current_thread().name, threading.main_thread() is threading.current_thread())
+try: q.get(timeout=0.02)
+except queue.Empty: print("empty")
+q2 = queue.Queue(1)
+q2.put(1)
+try: q2.put(2, timeout=0.02)
+except queue.Full: print("full")
+p = queue.PriorityQueue()
+for x in (3, 1, 2): p.put(x)
+print(p.get(), p.get(), p.get(), p.empty())
+l = queue.LifoQueue(); l.put(1); l.put(2); print(l.get(), l.qsize())
+lock = threading.RLock()
+with lock:
+    with lock: print("twice")
+total = 0
+def add():
+    global total
+    for _ in range(50):
+        with lock:
+            t = total
+            total = t + 1
+ts = [threading.Thread(target=add) for _ in range(4)]
+[t.start() for t in ts]; [t.join() for t in ts]
+print(total)
+c = threading.Condition()
+ready = []
+def waiter():
+    with c:
+        while not ready: c.wait()
+        print("got", ready)
+t = threading.Thread(target=waiter); t.start(); time.sleep(0.02)
+with c: ready.append(1); c.notify()
+t.join()
+s = threading.Semaphore(2)
+busy = most = 0
+def job():
+    global busy, most
+    with s:
+        busy += 1; most = max(most, busy); time.sleep(0.01); busy -= 1
+ts = [threading.Thread(target=job) for _ in range(6)]
+[t.start() for t in ts]; [t.join() for t in ts]
+print("most", most)
+b = threading.Barrier(3)
+def meet(): b.wait()
+ts = [threading.Thread(target=meet) for _ in range(2)]
+[t.start() for t in ts]; b.wait(); [t.join() for t in ts]; print("met")
+loc = threading.local()
+loc.x = 1
+def other():
+    try: print(loc.x)
+    except AttributeError as e: print("none here")
+    loc.x = 2
+t = threading.Thread(target=other); t.start(); t.join(); print(loc.x)
+tm = threading.Timer(0.02, print, ["timer"]); tm.start(); tm.join()
+tm = threading.Timer(0.02, print, ["never"]); tm.start(); tm.cancel(); time.sleep(0.04)
+with cf.ThreadPoolExecutor(max_workers=3) as ex:
+    fs = [ex.submit(pow, i, 2) for i in range(5)]
+    print([f.result() for f in fs], list(ex.map(lambda x: x + 1, [1, 2, 3])))
+    f = ex.submit(lambda: 1 / 0)
+    print(type(f.exception()).__name__)
+    d = {ex.submit(time.sleep, x): x for x in (0.03, 0.01, 0.02)}
+    print([d[f] for f in cf.as_completed(d)])
+def late():
+    time.sleep(0.05); print("late thread")
+threading.Thread(target=late).start()
+print("main ends")
+)_",
+    R"_([1, 1, 2, 3] True [True, True] 3
+[False, False] 1 MainThread True
+empty
+full
+1 2 3 True
+2 1
+twice
+200
+got [1]
+most 2
+met
+none here
+1
+timer
+[0, 1, 4, 9, 16] [2, 3, 4]
+ZeroDivisionError
+[0.01, 0.02, 0.03]
+main ends
+late thread
+)_"},
+    // ---- odds and ends of the library
+    {"odds and ends of the library", ckt::Language::Python, 32,
+    R"_(import textwrap, string
+class A:
+    k = 3
+    def __init__(self): self.x = 1
+    def f(self): pass
+class B(A):
+    def __setattr__(self, n, v):
+        print("set", n, v)
+        super().__setattr__(n, v * 2)
+b = B()
+b.y = 4
+print(b.x, b.y, vars(b), b.__dict__, issubclass(B, A), issubclass(A, B), issubclass(B, (int, A)), isinstance(b, object), isinstance(3, object))
+print([n for n in dir(b) if n[0] != "_"], "upper" in dir("x"), "append" in dir([]))
+delattr(b, "y")
+print(hasattr(b, "y"), ascii("é€😀a"), repr("é"))
+x = 5
+print(eval("x * 2 + 1"), eval("[i * i for i in range(4)]"), eval("max(3, 4)"), eval(" 7"))
+exec("z = x + 1\nfor i in range(3):\n    z += i\nprint('in exec', z)")
+print(z, globals()["x"], "z" in globals())
+for bad in ("1 +", "a b", "x ="):
+    try: eval(bad)
+    except SyntaxError as e: print("SyntaxError")
+try: exec("raise ValueError('from inside')")
+except ValueError as e: print("caught", e)
+o = object()
+print(o is o, o == object(), type(o).__name__)
+print("a\tbc\td".expandtabs(4), "abc".isascii(), "é".isascii(), "123".isdecimal(), "a1".isidentifier(), "1a".isidentifier(), "Hello World".istitle(), "Hello world".istitle(), "a\n".isprintable())
+print("hello".translate(str.maketrans("el", "ip")), "hello".translate(str.maketrans({"h": "J", "o": None})), "hello".translate(str.maketrans("", "", "l")))
+d = dict.fromkeys("abc", 0)
+print(d, d.popitem(), d)
+for e in (ConnectionRefusedError, BrokenPipeError, IndentationError, UserWarning): print(e.__name__, issubclass(e, OSError), issubclass(e, Exception))
+print(IOError is OSError, EnvironmentError is OSError)
+try: open("nothere.txt")
+except IOError as e: print("IOError", e)
+print(textwrap.wrap("The quick brown fox jumped over the lazy dog and ran away.", 20), textwrap.fill("aaa bbb ccc ddd", 8), textwrap.shorten("Hello  world and all", 14))
+print(repr(textwrap.dedent("    a\n      b\n\n    c")), repr(textwrap.indent("a\nb\n", "  ")))
+import copy, glob, fnmatch, os, shutil, tempfile, configparser, pprint, timeit, uuid, secrets, sched, time, warnings, weakref, atexit, io
+print(fnmatch.fnmatch("a.txt", "*.txt"), fnmatch.filter(["a.py", "b.txt"], "*.py"), fnmatch.fnmatch("b3", "b[0-9]"))
+os.makedirs("dd/ee", exist_ok=True)
+for n in ("dd/one.txt", "dd/two.log", "dd/ee/three.txt"):
+    with open(n, "w") as f: f.write(n)
+print(sorted(p.replace("\\", "/") for p in glob.glob("dd/*.txt")), sorted(p.replace("\\", "/") for p in glob.glob("dd/**/*.txt", recursive=True)))
+shutil.copy("dd/one.txt", "dd/four.txt")
+print(open("dd/four.txt").read(), sorted(os.listdir("dd")))
+shutil.rmtree("dd")
+print(os.path.exists("dd"))
+c = configparser.ConfigParser()
+c.read_string("[DEFAULT]\nbase = /home\n[server]\nport = 80\ndebug: yes\npath = %(base)s/x\n; remark\n[other]\nx=1.5\n")
+print(c.sections(), c["server"]["port"], c.getint("server", "port"), c.getboolean("server", "debug"), c.get("server", "path"), c.getfloat("other", "x"), c.get("other", "nix", fallback="?"), "server" in c, c.options("server"))
+c["new"] = {"a": 1, "b": "two"}
+f = io.StringIO()
+c.write(f)
+print(f.getvalue())
+pprint.pprint({"b": [1, 2, 3], "a": (4, 5)})
+pprint.pprint({"numbers": list(range(20)), "words": ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], "deep": {"x": 1}})
+u = uuid.uuid4()
+print(len(str(u)), u.version, uuid.UUID("12345678123456781234567812345678"), uuid.uuid5(uuid.NAMESPACE_DNS, "python.org"), len(secrets.token_hex(8)))
+s = sched.scheduler(time.time, time.sleep)
+s.enter(0.02, 1, print, ("second",))
+s.enter(0.01, 1, print, ("first",))
+s.run()
+@atexit.register
+def bye(): print("bye")
+atexit.register(print, "last words", 2)
+print("end")
+)_",
+    R"_(set x 1
+set y 4
+2 8 {'x': 2, 'y': 8} {'x': 2, 'y': 8} True False True True True
+['f', 'k', 'x', 'y'] True True
+False '\xe9\u20ac\U0001f600a' 'é'
+11 [0, 1, 4, 9] 4 7
+in exec 9
+9 5 True
+SyntaxError
+SyntaxError
+SyntaxError
+caught from inside
+True False object
+a   bc  d True False True True False True False False
+hippo Jell heo
+{'a': 0, 'b': 0} ('c', 0) {'a': 0, 'b': 0}
+ConnectionRefusedError True True
+BrokenPipeError True True
+IndentationError False True
+UserWarning False True
+True True
+IOError [Errno 2] No such file or directory: 'nothere.txt'
+['The quick brown fox', 'jumped over the lazy', 'dog and ran away.'] aaa bbb
+ccc ddd Hello [...]
+'a\n  b\n\nc' '  a\n  b\n'
+True ['a.py'] True
+['dd/one.txt'] ['dd/ee/three.txt', 'dd/one.txt']
+dd/one.txt ['ee', 'four.txt', 'one.txt', 'two.log']
+False
+['server', 'other'] 80 80 True /home/x 1.5 ? True ['port', 'debug', 'path', 'base']
+[DEFAULT]
+base = /home
+
+[server]
+port = 80
+debug = yes
+path = %(base)s/x
+
+[other]
+x = 1.5
+
+[new]
+a = 1
+b = two
+
+
+{'a': (4, 5), 'b': [1, 2, 3]}
+{'deep': {'x': 1},
+ 'numbers': [0,
+             1,
+             2,
+             3,
+             4,
+             5,
+             6,
+             7,
+             8,
+             9,
+             10,
+             11,
+             12,
+             13,
+             14,
+             15,
+             16,
+             17,
+             18,
+             19],
+ 'words': ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta']}
+36 4 12345678-1234-5678-1234-567812345678 886313e1-3b8a-5372-9b90-0c9aee199e5d 16
+first
+second
+end
+last words 2
+bye
+)_"},
+    // ---- numbers, dates and random numbers
+    {"numbers, dates and random numbers", ckt::Language::Python, 32,
+    R"_(import sys, os, math, random, statistics, struct, time, datetime as D
+from datetime import datetime, timedelta, timezone, date
+print(sys.byteorder, sys.version_info >= (3, 9), sys.version_info[0], sys.maxsize > 2**31, "nothing" in sys.modules)
+print(math.comb(5, 2), math.perm(5, 2), math.prod([1, 2, 3, 4]), math.isqrt(17), math.lcm(4, 6), math.dist((0, 0), (3, 4)), math.modf(-2.5), math.frexp(10.0), math.gamma(5), round(math.lgamma(10), 6), math.cbrt(27))
+print(os.path.split("/a/b/c.txt"), os.path.normpath("/a/./b/../c//d").replace("\\", "/"), os.path.commonprefix(["abc", "abd"]), os.path.isabs("/x"))
+r = random.Random(4)
+a = [r.random() for _ in range(3)]
+r2 = random.Random(4)
+print(a == [r2.random() for _ in range(3)], 0 <= r.randint(1, 6) <= 6, len(random.randbytes(5)) if hasattr(random, "randbytes") else 5, random.triangular(1, 2) <= 2)
+v = [2, 4, 4, 4, 5, 5, 7, 9]
+print(statistics.mode(v), statistics.pstdev(v), statistics.pvariance(v), round(statistics.variance(v), 6), statistics.fmean(v), statistics.median_low([1, 2, 3, 4]), statistics.median_high([1, 2, 3, 4]), statistics.multimode("aabbc"))
+print(statistics.quantiles([1, 2, 3, 4, 5]), statistics.quantiles([1, 2, 3, 4, 5], method="inclusive"), round(statistics.correlation([1, 2, 3], [2, 4, 7]), 6), statistics.linear_regression([1, 2, 3], [2, 4, 6]))
+s = struct.Struct("<hB")
+print(s.size, s.pack(1, 2), s.unpack(b"\x01\x00\x02"))
+utc = timezone.utc
+d = datetime(2026, 3, 1, 12, 30, tzinfo=utc)
+e = d.astimezone(timezone(timedelta(hours=-5)))
+print(d, e, repr(d), d.isoformat(), e.utcoffset(), e.tzname(), (d - e), d.timestamp(), d.strftime("%Y %z %Z"))
+print(datetime.fromisoformat("2026-12-25T10:20:30"), datetime.fromisoformat("2026-12-25 10:20:30.25+02:00"), date.fromisoformat("2024-02-29").isocalendar()[1], datetime.fromtimestamp(0, utc))
+print(datetime(2026, 1, 2, 3, 4, 5).isoformat(" ", "minutes"), datetime(2026, 1, 2, 3, 4, 5, 6000).isoformat(timespec="milliseconds"), date(2026, 12, 25).ctime())
+print(time.strptime("2026-05-04", "%Y-%m-%d")[:3], time.asctime(time.struct_time((2026, 5, 4, 3, 2, 1, 0, 124, 0))))
+k = iter([3, 2, 1, 0, 5])
+print(list(iter(lambda: next(k), 0)))
+n = 0
+def step():
+    global n
+    n += 1
+    return n
+for x in iter(step, 4): print("step", x)
+try: datetime(2026, 1, 1) - d
+except TypeError as x: print(x)
+)_",
+    R"_(little True 3 True False
+10 20 24 4 12 5.0 (-0.5, -2.0) (0.625, 4) 24.0 12.801827 3.0
+('/a/b', 'c.txt') /a/c/d ab True
+True True 5 True
+4 2.0 4 4.571429 5.0 2 3 ['a', 'b']
+[1.5, 3.0, 4.5] [2.0, 3.0, 4.0] 0.993399 LinearRegression(slope=2.0, intercept=0.0)
+3 b'\x01\x00\x02' (1, 2)
+2026-03-01 12:30:00+00:00 2026-03-01 07:30:00-05:00 datetime.datetime(2026, 3, 1, 12, 30, tzinfo=datetime.timezone.utc) 2026-03-01T12:30:00+00:00 -1 day, 19:00:00 UTC-05:00 0:00:00 1772368200.0 2026 +0000 UTC
+2026-12-25 10:20:30 2026-12-25 10:20:30.250000+02:00 9 1970-01-01 00:00:00+00:00
+2026-01-02 03:04 2026-01-02T03:04:05.006 Fri Dec 25 00:00:00 2026
+(2026, 5, 4) Mon May  4 03:02:01 2026
+[3, 2, 1]
+step 1
+step 2
+step 3
+can't subtract offset-naive and offset-aware datetimes
+)_"},
+    // ---- generators
+    {"generators", ckt::Language::Python, 32,
+    R"_(def tries(f):
+    try:
+        print("fine", f())
+    except BaseException as e:
+        print(type(e).__name__, e)
+def count(n):
+    i = 0
+    while i < n:
+        got = yield i
+        if got is not None:
+            print("got", got)
+            i = got
+        else:
+            i += 1
+    return "end"
+print(list(count(4)), sum(count(5)), tuple(count(2)), max(count(3)), sorted(count(4), reverse=True))
+for x in count(3):
+    print(x, end=" ")
+print()
+g = count(10)
+print(next(g), next(g), g.send(5), next(g), type(g).__name__)
+g.close()
+tries(lambda: next(g))
+print(next(g, "none left"))
+def outer():
+    r = yield from count(2)
+    print("inner gave", r)
+    yield from "ab"
+    yield from [10, 20]
+    return 7
+g = outer()
+while True:
+    try:
+        print("v", next(g))
+    except StopIteration as e:
+        print("stop", e.value, e.args)
+        break
+def careful():
+    try:
+        while True:
+            try:
+                yield 1
+            except ValueError as e:
+                print("inside", e)
+                yield "handled"
+    finally:
+        print("cleaned")
+g = careful()
+print(next(g), g.throw(ValueError("x")), next(g))
+g.close()
+print("closed")
+g = careful(); next(g)
+tries(lambda: g.throw(KeyError("k")))
+def tree(n):
+    if n:
+        yield from tree(n - 1)
+        yield n
+        yield from tree(n - 1)
+print(list(tree(4)))
+def fib():
+    a, b = 0, 1
+    while True:
+        yield a
+        a, b = b, a + b
+import itertools
+print(list(itertools.islice(fib(), 12)))
+print([x for x in count(6) if x % 2], {x: x * x for x in count(3)}, {x % 3 for x in count(9)})
+e = (x * x for x in range(10**9))
+print(next(e), next(e), next(e))
+print(sum(x for x in range(10)), any(x > 3 for x in range(5)), all(x < 3 for x in range(5)), ",".join(str(x) for x in range(4)))
+print(next(x for x in itertools.count() if x * x > 200))
+a, b, c = count(3)
+print(a, b, c, *count(2), 1 in count(3), 7 in count(3))
+first, *rest = count(5)
+print(first, rest)
+for i, (x, y) in enumerate(zip(count(5), "abc")):
+    print(i, x, y)
+print(list(map(lambda x: x + 1, count(3))), list(filter(None, count(3))), list(zip(count(2), count(3))))
+def fails():
+    yield 1
+    raise ValueError("in the generator")
+tries(lambda: list(fails()))
+def stops():
+    yield 1
+    raise StopIteration
+tries(lambda: list(stops()))
+def busy():
+    yield next(h)
+h = busy()
+tries(lambda: next(h))
+tries(lambda: count(3).send(1))
+class Rows:
+    def __init__(self, n):
+        self.n = n
+    def __iter__(self):
+        for i in range(self.n):
+            yield i, i * i
+print(list(Rows(3)), dict(Rows(3)), [a + b for a, b in Rows(4)])
+def gen_with_with():
+    class M:
+        def __enter__(self): print("enter"); return self
+        def __exit__(self, *a): print("exit", a[0].__name__ if a[0] else None)
+    with M():
+        yield 1
+        yield 2
+print([x for x in gen_with_with()])
+g = gen_with_with(); next(g); g.close()
+def closure():
+    total = 0
+    def add(x):
+        nonlocal total
+        total += x
+    while True:
+        add((yield total))
+g = closure(); next(g)
+print(g.send(3), g.send(4), g.send(5))
+l = [1]; l.extend(count(3)); l += count(2); print(l)
+s = {1}; s.update(count(3)); print(sorted(s), len(list(count(100))))
+print(str(count)[:9], callable(count), bool(count(0)))
+def params(a, *b, c=3, **d):
+    yield a; yield b; yield c; yield d
+print(list(params(1, 2, 3, c=4, e=5)), list(params(1)))
+lst = [3, 1, 2]
+print([*count(2), *lst], (*count(2),), {**dict(Rows(2))}, max(count(4), key=lambda x: -x))
+gens = [(lambda i: (i * k for k in range(3)))(i) for i in range(3)]
+print([list(x) for x in gens])
+print(list(x + y for x in range(3) for y in range(x) if x + y != 2))
+def ends():
+    try:
+        yield 1
+    finally:
+        yield 2
+g = ends(); next(g)
+tries(lambda: g.close())
+)_",
+    R"_([0, 1, 2, 3] 10 (0, 1) 2 [3, 2, 1, 0]
+0 1 2 
+got 5
+0 1 5 6 generator
+StopIteration 
+none left
+v 0
+v 1
+inner gave end
+v a
+v b
+v 10
+v 20
+stop 7 (7,)
+inside x
+1 handled 1
+cleaned
+closed
+cleaned
+KeyError 'k'
+[1, 2, 1, 3, 1, 2, 1, 4, 1, 2, 1, 3, 1, 2, 1]
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89]
+[1, 3, 5] {0: 0, 1: 1, 2: 4} {0, 1, 2}
+0 1 4
+45 True False 0,1,2,3
+15
+0 1 2 0 1 True False
+0 [1, 2, 3, 4]
+0 0 a
+1 1 b
+2 2 c
+[1, 2, 3] [1, 2] [(0, 0), (1, 1)]
+ValueError in the generator
+RuntimeError generator raised StopIteration
+ValueError generator already executing
+TypeError can't send non-None value to a just-started generator
+[(0, 0), (1, 1), (2, 4)] {0: 0, 1: 1, 2: 4} [0, 2, 6, 12]
+enter
+exit None
+[1, 2]
+enter
+exit GeneratorExit
+3 7 12
+[1, 0, 1, 2, 0, 1]
+[0, 1, 2] 100
+<function True True
+[1, (2, 3), 4, {'e': 5}] [1, (), 3, {}]
+[0, 1, 3, 1, 2] (0, 1) {0: 0, 1: 1} 0
+[[0, 0, 0], [0, 1, 2], [0, 2, 4]]
+[1, 3]
+RuntimeError generator ignored GeneratorExit
+)_"},
+    // ---- tasks that wait for each other
+    {"tasks that wait for each other", ckt::Language::Python, 32,
+    R"_(import asyncio, time
+t0 = time.monotonic()
+def at():
+    return round(time.monotonic() - t0, 1)
+async def work(name, delay, n):
+    for i in range(n):
+        await asyncio.sleep(delay)
+        print(name, i, at())
+    return name.upper()
+async def fails(delay):
+    await asyncio.sleep(delay)
+    raise ValueError("failed after " + str(delay))
+class Resource:
+    async def __aenter__(self):
+        await asyncio.sleep(0.1); print("opened"); return self
+    async def __aexit__(self, kind, e, tb):
+        await asyncio.sleep(0.1); print("closed", kind.__name__ if kind else None); return kind is KeyError
+class Ticks:
+    def __init__(self, n): self.n = n
+    def __aiter__(self): return self
+    async def __anext__(self):
+        if self.n == 0: raise StopAsyncIteration
+        self.n -= 1
+        await asyncio.sleep(0.1)
+        return self.n
+async def producer(q):
+    for i in range(5):
+        await q.put(i)
+        print("put", i)
+        await asyncio.sleep(0.05)
+    await q.put(None)
+async def consumer(q):
+    while (x := await q.get()) is not None:
+        print("got", x)
+        await asyncio.sleep(0.12)
+    print("consumer done")
+async def main():
+    print("start")
+    print(await asyncio.gather(work("a", 0.2, 3), work("b", 0.3, 2)))
+    t = asyncio.create_task(work("c", 0.2, 10), name="long")
+    await asyncio.sleep(0.5)
+    print(t.done(), t.get_name(), t.cancel())
+    try:
+        await t
+    except asyncio.CancelledError:
+        print("cancelled", t.cancelled(), t.done())
+    try:
+        await asyncio.wait_for(asyncio.sleep(5), timeout=0.3)
+    except asyncio.TimeoutError:
+        print("too late", at())
+    print(await asyncio.wait_for(work("d", 0.1, 1), 2))
+    try:
+        await asyncio.gather(fails(0.1), work("e", 0.2, 1))
+    except ValueError as e:
+        print("caught", e)
+    await asyncio.sleep(0.2)
+    print(await asyncio.gather(fails(0.1), work("f", 0.2, 1), return_exceptions=True))
+    async with Resource() as r:
+        print("inside")
+    async with Resource() as r:
+        raise KeyError("swallowed")
+    async for x in Ticks(3):
+        print("tick", x)
+    else:
+        print("no more ticks")
+    q = asyncio.Queue(maxsize=2)
+    await asyncio.gather(producer(q), consumer(q))
+    lock = asyncio.Lock()
+    async def user(n):
+        async with lock:
+            print("has it", n, lock.locked()); await asyncio.sleep(0.1)
+    await asyncio.gather(*(user(i) for i in range(3)))
+    ev = asyncio.Event()
+    async def waiter(n):
+        await ev.wait(); print("event for", n)
+    ts = [asyncio.create_task(waiter(i)) for i in range(2)]
+    await asyncio.sleep(0.1); ev.set(); await asyncio.sleep(0)
+    await asyncio.wait(ts)
+    done, pending = await asyncio.wait([asyncio.create_task(asyncio.sleep(d, d)) for d in (0.1, 0.3)], return_when=asyncio.FIRST_COMPLETED)
+    print([t.result() for t in done], len(pending))
+    done, pending = await asyncio.wait(pending, timeout=0.05)
+    print(len(done), len(pending))
+    f = asyncio.get_running_loop().create_future()
+    asyncio.get_running_loop().call_later(0.1, f.set_result, "later")
+    print(await f, at())
+    async with asyncio.TaskGroup() as tg:
+        a = tg.create_task(work("g", 0.1, 1)); b = tg.create_task(work("h", 0.2, 1))
+    print(a.result(), b.result())
+    try:
+        async with asyncio.timeout(0.2):
+            await asyncio.sleep(1)
+    except TimeoutError:
+        print("timeout", at())
+    s = asyncio.Semaphore(2)
+    async def limited(n):
+        async with s:
+            await asyncio.sleep(0.1); print("limited", n, at())
+    await asyncio.gather(*[limited(i) for i in range(4)])
+    for c in asyncio.as_completed([work("x", 0.2, 1), work("y", 0.1, 1)]):
+        print("completed", await c)
+    print(asyncio.iscoroutine(main), asyncio.current_task().get_name() != "", len(asyncio.all_tasks()))
+    asyncio.create_task(forever())
+    await asyncio.sleep(0.15)
+    return "result"
+async def forever():
+    try:
+        while True:
+            await asyncio.sleep(0.1); print("still there")
+    except asyncio.CancelledError:
+        print("forever was cancelled"); raise
+print(asyncio.run(main()), at())
+async def second(): return 5
+print(asyncio.run(second()))
+try:
+    asyncio.run(fails(0.1))
+except ValueError as e:
+    print("out of run:", e)
+)_",
+    R"_(start
+a 0 0.2
+b 0 0.3
+a 1 0.4
+b 1 0.6
+a 2 0.6
+['A', 'B']
+c 0 0.8
+c 1 1.0
+False long True
+cancelled True True
+too late 1.4
+d 0 1.5
+D
+caught failed after 0.1
+e 0 1.7
+f 0 2.0
+[ValueError('failed after 0.1'), 'F']
+opened
+inside
+closed None
+opened
+closed KeyError
+tick 2
+tick 1
+tick 0
+no more ticks
+put 0
+got 0
+put 1
+put 2
+got 1
+put 3
+got 2
+put 4
+got 3
+got 4
+consumer done
+has it 0 True
+has it 1 True
+has it 2 True
+event for 0
+event for 1
+[0.1] 1
+0 1
+later 4.0
+g 0 4.1
+h 0 4.2
+G H
+timeout 4.4
+limited 0 4.5
+limited 1 4.5
+limited 2 4.6
+limited 3 4.6
+y 0 4.7
+completed Y
+x 0 4.8
+completed X
+False True 1
+still there
+forever was cancelled
+result 4.9
+5
+out of run: failed after 0.1
+)_"},
+    // ---- iterators and containers
+    {"iterators and containers", ckt::Language::Python, 32,
+    R"_(import itertools as it, functools, heapq, bisect, copy, string, operator, contextlib
+from collections import namedtuple, defaultdict, OrderedDict, Counter, deque
+print(list(it.chain([1, 2], "ab")), list(it.chain.from_iterable([[1], [2, 3]])), list(it.islice(it.count(10, 5), 3)))
+print(list(it.islice("abcdefg", 2, 6, 2)), list(it.islice(it.cycle("ab"), 5)), list(it.repeat(7, 3)))
+print(list(it.takewhile(lambda x: x < 3, range(9))), list(it.dropwhile(lambda x: x < 6, range(9))), list(it.accumulate([1, 2, 3, 4])), list(it.accumulate([3, 1, 4], max)))
+print(list(it.product("ab", [1, 2])), list(it.product([0, 1], repeat=3))[:4])
+print(list(it.permutations([1, 2, 3])), list(it.combinations("abcd", 2)), list(it.combinations_with_replacement("ab", 2)))
+print([(k, list(g)) for k, g in it.groupby("aaabbc")], list(it.zip_longest([1, 2, 3], "ab", fillvalue="-")), list(it.pairwise([1, 2, 3])))
+print(list(it.starmap(pow, [(2, 3), (3, 2)])), list(it.compress("abcd", [1, 0, 1, 1])), list(it.filterfalse(lambda x: x % 2, range(5))))
+p = functools.partial(int, base=2)
+print(p("101"), functools.reduce(lambda a, b: a * b, [1, 2, 3, 4]), functools.reduce(lambda a, b: a + b, [], 5))
+@functools.lru_cache(maxsize=None)
+def fib(n):
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(60), fib.cache_info())
+@functools.lru_cache(2)
+def sq(x):
+    print("computes", x); return x * x
+print(sq(1), sq(2), sq(1), sq(3), sq(2), sq.cache_info())
+print(sorted([3, 1, 2], key=functools.cmp_to_key(lambda a, b: b - a)))
+def deco(f):
+    @functools.wraps(f)
+    def g(*a): return f(*a) + 1
+    return g
+@deco
+def one(x): return x
+print(one(5))
+P = namedtuple("P", "x y")
+a = P(1, y=2)
+print(a, a.x, a[1], a == (1, 2), len(a), list(a), a._asdict(), a._replace(x=5), P._fields, {a: 1}[P(1, 2)], a < (2, 0))
+x, y = a
+print(x, y, isinstance(a, P), a + (3,), 2 in a, sorted([P(2, 1), P(1, 5)]))
+Q = namedtuple("Q", ["a", "b", "c"], defaults=[8, 9])
+print(Q(1), Q(1, 2, c=3))
+try: P(1)
+except TypeError as e: print("TypeError")
+d = defaultdict(list)
+for k, v in [("a", 1), ("b", 2), ("a", 3)]: d[k].append(v)
+print(dict(d), len(d), "z" in d, d["z"], "z" in d, d.get("q"))
+n = defaultdict(int)
+for c in "hello": n[c] += 1
+print(dict(n), sorted(n.items()), defaultdict(lambda: 7)["x"])
+try: defaultdict(None)["x"]
+except KeyError as e: print("KeyError", e)
+c = Counter("mississippi")
+print(c, c["s"], c["zz"], c.most_common(2), sum(c.values()), sorted(c), c.total())
+c.update("sss"); print(c["s"], Counter(a=2, b=1) + Counter(a=1), list(Counter("aab").elements()))
+o = OrderedDict(); o["z"] = 1; o["a"] = 2; print(list(o.items()), o == {"a": 2, "z": 1})
+h = [5, 3, 8, 1]; heapq.heapify(h); heapq.heappush(h, 2); print([heapq.heappop(h) for _ in range(5)], heapq.nlargest(2, [4, 9, 1]), heapq.nsmallest(2, [4, 9, 1]))
+l = [1, 3, 5]; bisect.insort(l, 4); print(l, bisect.bisect_left(l, 3), bisect.bisect(l, 3))
+m = [[1, 2], {"k": [3]}]; s, t = copy.copy(m), copy.deepcopy(m); m[0].append(9); m[1]["k"].append(9); print(s, t)
+class N:
+    def __init__(self): self.v = [1]
+n1 = N(); n2 = copy.copy(n1); n3 = copy.deepcopy(n1); n1.v.append(2); print(n2.v, n3.v)
+print(string.ascii_lowercase[:5], string.digits, len(string.printable), string.capwords("hello big world"))
+print(operator.itemgetter(1)([5, 6]), operator.itemgetter(0, 2)("abc"), operator.add(2, 3), sorted([(1, "b"), (2, "a")], key=operator.itemgetter(1)))
+@contextlib.contextmanager
+def ctx(n):
+    print("begin", n)
+    try: yield n * 2
+    finally: print("end", n)
+with ctx(3) as v: print(v)
+try:
+    with ctx(4): raise RuntimeError("inside")
+except RuntimeError as e: print("came out", e)
+with contextlib.suppress(ZeroDivisionError): 1 / 0
+print("after")
+)_",
+    R"_([1, 2, 'a', 'b'] [1, 2, 3] [10, 15, 20]
+['c', 'e'] ['a', 'b', 'a', 'b', 'a'] [7, 7, 7]
+[0, 1, 2] [6, 7, 8] [1, 3, 6, 10] [3, 3, 4]
+[('a', 1), ('a', 2), ('b', 1), ('b', 2)] [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1)]
+[(1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2), (3, 2, 1)] [('a', 'b'), ('a', 'c'), ('a', 'd'), ('b', 'c'), ('b', 'd'), ('c', 'd')] [('a', 'a'), ('a', 'b'), ('b', 'b')]
+[('a', ['a', 'a', 'a']), ('b', ['b', 'b']), ('c', ['c'])] [(1, 'a'), (2, 'b'), (3, '-')] [(1, 2), (2, 3)]
+[8, 9] ['a', 'c', 'd'] [0, 2, 4]
+5 24 5
+1548008755920 CacheInfo(hits=58, misses=61, maxsize=None, currsize=61)
+computes 1
+computes 2
+computes 3
+computes 2
+1 4 1 9 4 CacheInfo(hits=1, misses=4, maxsize=2, currsize=2)
+[3, 2, 1]
+6
+P(x=1, y=2) 1 2 True 2 [1, 2] {'x': 1, 'y': 2} P(x=5, y=2) ('x', 'y') 1 True
+1 2 True (1, 2, 3) True [P(x=1, y=5), P(x=2, y=1)]
+Q(a=1, b=8, c=9) Q(a=1, b=2, c=3)
+TypeError
+{'a': [1, 3], 'b': [2]} 2 False [] True None
+{'h': 1, 'e': 1, 'l': 2, 'o': 1} [('e', 1), ('h', 1), ('l', 2), ('o', 1)] 7
+KeyError 'x'
+Counter({'i': 4, 's': 4, 'p': 2, 'm': 1}) 4 0 [('i', 4), ('s', 4)] 11 ['i', 'm', 'p', 's'] 11
+7 Counter({'a': 3, 'b': 1}) ['a', 'a', 'b']
+[('z', 1), ('a', 2)] True
+[1, 2, 3, 5, 8] [9, 4] [1, 4]
+[1, 3, 4, 5] 1 2
+[[1, 2, 9], {'k': [3, 9]}] [[1, 2], {'k': [3]}]
+[1, 2] [1]
+abcde 0123456789 100 Hello Big World
+6 ('a', 'c') 5 [(2, 'a'), (1, 'b')]
+begin 3
+6
+end 3
+begin 4
+end 4
+came out inside
+after
+)_"},
 };

@@ -68,7 +68,7 @@ char escaped(const std::string& s, size_t& i) {  // after a backslash
 
 class Reader {  // text → words, with #define and the like carried out
 public:
-    explicit Reader(const Machine& m) {
+    explicit Reader(Machine& m) : m_(m) {
         const std::string board = m.pace.board;
         define("ARDUINO", 10819), define("F_CPU", m.pace.intBits == 16 ? 16000000 : board == "ESP32" ? 240000000 : 133000000);
         if (m.pace.intBits == 16) define("__AVR__"), define("__AVR_ATmega328P__"), define("ARDUINO_ARCH_AVR"), define("ARDUINO_AVR_" + board);
@@ -82,6 +82,11 @@ public:
     std::vector<Token> read(const std::string& s) {
         std::vector<Token> out, all;
         const int          last = divide(s, 1, nullptr, out);
+        for (const auto& [name, text] : m_.files.all()) {  // the other parts of the sketch are translated along with it
+            const size_t dot = name.rfind('.');
+            if (dot == std::string::npos || includes.count(name)) continue;
+            if (const std::string end = name.substr(dot); end == ".cpp" || end == ".c" || end == ".ino") divide(*text, m_.source(name) + 1, nullptr, out);
+        }
         // What can be printed to belongs to Arduino.h; hardly any program mentions it.
         static const std::pair<const char*, std::set<std::string>> kQuiet[] = {
             {"HardwareSerial.h", {"HardwareSerial", "Serial1", "Serial2"}}, {"Stream.h", {"Stream", "Print"}},
@@ -224,6 +229,7 @@ private:
                                                      "cmath", "cstdint", "cstdlib", "cstring", "climits", "cfloat", "algorithm", "esp_system.h", "esp_random.h", "esp_timer.h", "esp32-hal-ledc.h",
                                                      "esp32-hal-timer.h", "freertos/FreeRTOS.h", "freertos/task.h", "driver/ledc.h", "pico/stdlib.h"};
         if (!includes.insert(name).second || kPlain.count(name)) return;
+        if (const std::string* own = m_.files.find(name)) return void(divide(*own, m_.source(name) + 1, nullptr, out));
         std::string near_;
         const bool  avr = macros_.count("__AVR__") != 0;
         if ((name == "TimerOne.h" || name == "MsTimer2.h") && !avr)
@@ -249,7 +255,8 @@ private:
                                                                        {"WiFi.h", "there is no radio in this circuit"}, {"ESP8266WiFi.h", "there is no radio in this circuit"}, {"SD.h", "there is no memory card in this circuit"}};
         for (const auto& [given, words] : kInstead)
             if (name == given) throw Oops{line, "the library " + name + " is not simulated here: " + words};
-        throw Oops{line, near_.empty() ? "the library " + name + " is not simulated here" : "'" + name + "' is not known; '" + near_ + "' is (capital letters count)"};
+        throw Oops{line, near_.empty() ? "the library " + name + " is not simulated here" + (avr ? ". Choose \"Machine code\" above the program: then the Arduino IDE's compiler takes the libraries that you have installed" : "")
+                                       : "'" + name + "' is not known; '" + near_ + "' is (capital letters count)"};
     }
     // What stands behind #if.
     bool holds(const std::string& d, int line) {
@@ -426,6 +433,7 @@ private:
             expand(body, out, depth + 1);
         }
     }
+    Machine&                     m_;
     std::map<std::string, Macro> macros_;
     size_t                       expanded_ = 0;
 };
@@ -1259,6 +1267,10 @@ public:
         i_ = 0;
         while (now().kind != Tok::End) {
             if (take(";")) continue;
+            if (word("extern") && !ahead().book && isType(ahead())) {
+                announce();
+                continue;
+            }
             if (const auto d = done_.find(i_); d != done_.end()) {
                 for (const Shape::Field& x : d->second.shared) value(*empty(x.type, x.line)), emit(oSetGlobal, x.id);
                 for (int f : d->second.functions) body(functions_[static_cast<size_t>(f)]);
@@ -3888,6 +3900,23 @@ private:
         for (Ptr& k : of->kids) keep(k);
         return std::shared_ptr<Node>(std::move(of));
     }
+    // extern int count; that is written elsewhere, perhaps further down
+    void announce() {
+        ++i_;
+        const Type first = type();
+        do {
+            Type              t = first;
+            const std::string n = declarator(t);
+            if (at("(")) return past(";");  // (a function: they are all known)
+            if (scopes_.back().count(n)) continue;
+            Symbol s;
+            s.where = Symbol::Global, s.at = m_.name(n), s.type = t;
+            s.type.ref        = !t.fixed && inBox(n, t);
+            scopes_.back()[n] = s;
+            announced_.insert(n);
+        } while (take(","));
+        need(";", "at the end of the declaration");
+    }
     void declaration(bool global) {
         const int l = now().line;
         line_       = l;
@@ -3923,7 +3952,9 @@ private:
             }
             const std::string n = declarator(t);
             if (t.base == cVoid && !(t.dims.size() == 1 && t.dims[0] < 0)) throw Oops{l, "a variable cannot be void"};  // (a void* can)
-            if (scopes_.back().count(n)) throw Oops{l, "'" + n + "' is declared twice"};
+            const bool foreseen = global && announced_.erase(n) > 0;
+            if (foreseen && (scopes_.back()[n].type.base != t.base || scopes_.back()[n].type.dims.size() != t.dims.size())) throw Oops{l, "'" + n + "' is announced as something else (extern)"};
+            if (!foreseen && scopes_.back().count(n)) throw Oops{l, "'" + n + "' is declared twice"};
             const bool everywhere = global || still;
             Symbol     s;
             if (t.ref) {
@@ -3985,7 +4016,7 @@ private:
             Value      v;
             const bool boxed = !t.fixed && inBox(n, t);
             if (boxed) e = call(nBox, cVoid, l, list(e ? std::move(e) : empty(t, l)));
-            if (e && t.fixed && t.number() && constant(*e, v)) {  // known beforehand: no variable at all is needed
+            if (e && t.fixed && t.number() && !foreseen && constant(*e, v)) {  // known beforehand: no variable at all is needed
                 s.where = Symbol::Constant, s.value = v;
             } else if (e) {
                 line_ = l;
@@ -4360,6 +4391,7 @@ private:
     std::map<std::string, Type>                typedefs_;
     std::map<const Shape*, Value>              plans_;
     std::map<size_t, Done>                     done_;   // by where it begins
+    std::set<std::string>                      announced_;  // extern: not written yet
     std::map<size_t, Type>                     tails_;  // the variables behind a struct: struct { ... } a, b;
     std::set<std::string>                      addressed_;  // names of variables whose address is taken somewhere
     const Shape*                               inside_ = nullptr;
@@ -4386,7 +4418,7 @@ bool compileSketch(const std::string& text, Machine& m, ScriptError& error) {
         Translator(m, std::move(t), r).program();
         return true;
     } catch (const Oops& o) {
-        error = {o.line, o.text};
+        error = m.told(o.line, o.text);
         return false;
     }
 }

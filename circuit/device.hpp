@@ -208,6 +208,8 @@ public:
     virtual int     unknowns() const { return 0; }            // how many of its own
     virtual int     side(int) const { return 0; }             // which of its terminals are joined: each winding is a side of its own
     virtual bool    grounded() const { return false; }        // it refers to ground without a terminal for it
+    virtual bool    anchors() const { return false; }         // its own ground leads nowhere: what hangs on it is best measured from there
+    virtual void    anchor(bool) {}                           // that is how it is measured
     virtual Unknown unknown(int) const { return {1e-9, false}; }
     virtual void    plan(Plan& p) = 0;
     virtual void    load(Load& c) = 0;

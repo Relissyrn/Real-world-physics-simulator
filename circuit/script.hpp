@@ -21,6 +21,8 @@
 // =============================================================================
 #pragma once
 
+#include "files.hpp"
+
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -121,6 +123,14 @@ public:
     virtual void   spoke(Spoken what) { (void)what; }
     // The computer starts anew, as after its reset button.
     virtual void   reboot(double at) { (void)at; }
+    // ---- For a chip that carries out machine code (avr.cpp)
+    // Pulses: one of them rises at a certain moment.
+    virtual bool   pulses(int gpio, double hertz, double duty, double rises, double at) { return (void)rises, pwm(gpio, hertz, duty, at); }
+    // As later(). But the chip goes on meanwhile, and only the circuit stops there.
+    virtual void   when(double at, std::function<void()> what) { (void)at, what(); }
+    virtual double soonest(int port) const { return (void)port, 1e300; }      // before that no further byte can be complete at a serial port
+    virtual double supply(double at) { return (void)at, 5.0; }                // V: of the pins
+    virtual double reference(double at) { return supply(at); }                // V: at the pin AREF
     // What the computer still knows after a restart (an EEPROM): empty until something is written there.
     virtual std::string& stored() { return stored_; }
 
@@ -141,9 +151,10 @@ struct Pace {
     const char* board  = "UNO";   // as Arduino's own words for boards end: ARDUINO_AVR_UNO
     int    pwmRange    = 0;       // what stands for "all the time" in analogWrite, if a sketch has said so
     double pwmHertz    = 0.0;     // and how fast it goes on and off; 0: the pin's own way
+    double heap        = 0.0;     // bytes that the objects of a MicroPython program can have; 0: as many as they like
 };
 
-class Machine;  // the virtual machine (script.cpp)
+class Runner;  // runner.hpp
 
 class Program {
 public:
@@ -152,12 +163,18 @@ public:
     Program(const Program&) = delete;
     Program& operator=(const Program&) = delete;
 
-    // Translates a program; false if it has a mistake.
-    bool load(const std::string& text, Language language, PinHost& pins, const Pace& pace, ScriptError& error);
+    // Translates a program; false if it has a mistake. Instead of a sketch it may be the machine code that a compiler has made
+    // of one: the text of a .hex file.
+    // The files that lie beside it are its other parts (table.h, helper.py), and what it reads.
+    bool load(const std::string& text, Language language, PinHost& pins, const Pace& pace, ScriptError& error, const Files& files = Files(), const std::shared_ptr<Disk>& disk = nullptr);
     void start(double t);
     // Goes on to 'until' at most; when it did something to a pin that the circuit has to know, or 1e300 if it did not.
     double run(double until);
     double clock() const;       // how far it has got; 1e300 when it is over
+    bool   ahead() const;       // it goes on while what it has done waits until the circuit has got there
+    void   set(std::unique_ptr<Runner> r);  // one that somebody else has made: outside.hpp
+    void   begins();            // the lab computes one more picture
+    bool   waits() const;       // it runs outside the lab, and has not come further than clock() yet
     void   interrupt();         // Ctrl+C
     void   type(const std::string& line);  // a line typed into its console
     bool   over() const;        // it has ended, by itself or by a mistake
@@ -166,20 +183,22 @@ public:
     // What it has printed so far (the newest part of it), and how many characters it was in all.
     const std::string& printed() const;
     long long          printedInAll() const;
+    std::u32string     screen() const;  // what a terminal shows of it: '\r' goes back to the beginning of a line, some codes clear it
     void               goesOn(const std::string& said, long long inAll);  // what its forerunner printed stays in the console
     // The program's own variables, to look at: name and value.
     std::vector<std::pair<std::string, std::string>> variables() const;
 
 private:
-    std::unique_ptr<Machine> m_;
+    std::unique_ptr<Runner> r_;
 };
 
 // The names under which a program can import (or include) the libraries that are written here.
-std::vector<std::string> librariesFor(Language language);
+std::vector<std::string> librariesFor(Language language);  // for parts: the names of their modules
 
 // For the editor: what each byte of a line is. 'state' is handed on from line to line (a text or a comment may go on); it
 // begins as 0.
 enum class Ink { Plain, Word, Number, Text, Comment, Known };
 void colourLine(const std::string& line, Language language, int& state, std::vector<Ink>& ink);
+std::vector<std::string> importsOf(const std::string& program);  // the modules that a program in Python names: "a.b" of "from a.b import c"
 
 }  // namespace ckt

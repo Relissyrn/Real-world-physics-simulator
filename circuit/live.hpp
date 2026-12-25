@@ -100,6 +100,7 @@ public:
     void update(const Sheet& s);       // takes over what has changed
     void restart();                    // off and on again: t = 0, everything cold and whole
     void program(int id);              // a computer gets the program that its part holds now, and starts it
+    void program(int id, const std::string& text, const Files& files);  // ... or this one
     bool edited(int id) const;         // that program is not the one that runs
     void replace(int id);              // a new part in the place of a burnt one
     void forget();                     // the largest values so far
@@ -108,6 +109,7 @@ public:
     double run(double seconds, double budget);  // goes on, computing for 'budget' seconds at most; returns how far it got
     double time() const { return engine_ ? engine_->time() : 0.0; }
     void   window(double seconds);              // how much time the scope shows: sets how fine the steps are
+    Outdoors* doors = nullptr;                  // where programs can run outside the lab. Before the first update(); null: nowhere
     double window() const { return window_; }
     const std::string& error() const;           // why it cannot go on
     int    errorPart() const;                   // the id of the part that this is about, or 0
@@ -263,7 +265,11 @@ private:
     };
     std::vector<Glimpse>        glimpses_;     // the nets with a probe that a computer's pin leads to
     std::vector<int>            wireDevice_;   // by wire, with real wires
-    std::map<int, std::string>  running_;      // the program of each computer, by id
+    struct Running {
+        std::string text;
+        Files       files;
+    };
+    std::map<int, Running>      running_;      // the program of each computer, by id
     std::map<int, std::string>  said_;         // the faults that were reported
     std::map<int, int>          restarts_;
     std::map<int, std::string>  mistakes_;

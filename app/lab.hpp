@@ -8,11 +8,15 @@
 //   lab_modules.cpp  the pictures of the modules that computers talk to, what displays show, and the list of what is said
 //   lab_panel.cpp    the bar at the top, the shelf of parts, menus, tooltips and the ready circuits
 //   lab_side.cpp     what is picked: its values, readings and limits, the program of a computer
+//   lab_programs.cpp how programs come into being: from files, by the Arduino IDE's compiler (lab_tools.cpp), and where
+//                    they run: also in this computer's own Python (lab_python.cpp)
 //   lab_scope.cpp    the instruments: scope, spectrum, frequency response, sweep, noise
 //   lab_text.cpp     a text being written
 #pragma once
 #include "app.hpp"
+#include "lab_python.hpp"
 #include "lab_text.hpp"
+#include "lab_tools.hpp"
 
 #include "../circuit/analysis.hpp"
 #include "../circuit/examples.hpp"
@@ -44,7 +48,11 @@ public:
     bool    key(WPARAM key, LPARAM lp);                           // false: the program may have a use for it
     void    typed(wchar_t c);
     LPCWSTR cursor() const;
-    bool    openFile(const std::wstring& path);                   // a .circuit file
+    bool    openFile(const std::wstring& path);                   // a .circuit file, or a program
+    void    openFiles(std::vector<std::wstring> paths);          // several at once: a program, and what belongs to it
+    static bool isProgram(const std::wstring& path);              // by its name
+    static bool isText(const std::string& bytes);
+    bool    takes(const std::wstring& path) const;                // a program, or a file for the computer that is picked
     D2D1_RECT_F sheetRect() const { return area_; }
 
     // ---- What is remembered from one start of the program to the next
@@ -77,6 +85,7 @@ private:
     void values();                    // only values have changed: no wire, no part
     void undoRedo(bool redo);
     void load(ckt::Sheet s, const std::wstring& what);  // another circuit
+    void afresh();                    // nothing of the last circuit goes on
     void restart();
     void pause(bool on) { paused_ = on; }
     void step();                      // a little further, and pauses
@@ -96,6 +105,7 @@ private:
     static double round125(double v, int by = 0);  // the nearest of 1, 2 and 5 times a power of ten, or 'by' of them further on
 
     ckt::Sheet                sheet_;            // as it is drawn
+    PythonDoor                door_;             // to this computer's own Python: some programs run there
     ckt::Live                 live_;             // as it works; while parts are being moved it still has the sheet from before
     std::set<int>             picked_;           // the ids of parts and wires
     std::vector<Before>       undo_, redo_;
@@ -432,7 +442,33 @@ private:
     void setModel(int id, const std::string& name);
     void setTrace(int id, int what);
     void mend(const ckt::Finding& f);
-    void runProgram(int id);
+    // How a program comes into being (lab_programs.cpp)
+    void runProgram(int id, bool agreed = true);  // agreed: somebody has pressed "Run", and so wants it to run where it is to run
+    void machineCode(int id, bool on);           // what a compiler makes of the sketch is to run, or the sketch itself
+    void realPython(int id, bool on);            // this computer's own Python runs it, or the lab's
+    bool asks(const ckt::Part& p) const;         // it waits until somebody allows that
+    void build(const ckt::Part& p, bool turnsOn);
+    void built();                                // what is ready by now
+    void bringCode();
+    bool openProgram(const std::wstring& path, bool whole = false);  // whole: with all that is in its folder
+    bool openFolder(const std::wstring& path);
+    float drawFiles(const ckt::Part& p, float& y);  // the program, and what lies beside it on the computer; returns where the last row ends
+    void drawData(const Box& r, const std::string& name, const std::string& bytes);  // of a file that is no text
+    void saveWritten(const std::string& name, const std::string& bytes);
+    void addFile(int id);
+    bool addFile(int id, const std::wstring& path);
+    void showFile(const std::string& name, int row = -1);  // in the editor; "": the program itself
+    std::string openTabs_;                       // the folder whose files have tabs of their own
+    void  drawWritten(const Box& r, const ckt::Part& p, const std::string& name, const std::string& bytes, unsigned changes);  // a file that the program has written
+    const std::string* shownFile(const ckt::Part& p) const { return codeFor_ == p.id && !codeFile_.empty() ? p.files.find(codeFile_) : nullptr; }
+    struct Refused {                             // what the compiler said of a sketch that it did not translate
+        std::string  text;
+        std::wstring why;
+        int          line = 0;
+    };
+    std::map<int, Refused>             refused_;  // by the part's id
+    std::map<std::string, std::string> codes_;    // machine code, by what it was made of: its first line
+    SketchBuilder                      builder_;
     void watchCode();                            // the editor has the program of the computer that is picked
     bool codeKey(WPARAM key, bool shift, bool ctrl);
     void codeChanged();
@@ -448,6 +484,11 @@ private:
     double   saidRate_ = 0.0;                    // how many there are in a second
     TextEdit code_;
     int      codeFor_ = 0;                       // whose program it is
+    std::string codeFile_;                       // which of the files beside it; "": the program itself
+    std::string writtenFile_;                    // or one that the program itself has written; "": none
+    float       writtenScroll_ = 0.0f, writtenSide_ = 0.0f;  // counted from its end, which stays in sight
+    std::vector<size_t> writtenLines_;           // where its lines begin
+    std::pair<std::string, unsigned> writtenSeen_;
     std::string codeWas_;                        // as the sheet has it
     unsigned codeVersion_ = 0;
     bool     codeFocus_ = false;
@@ -549,6 +590,8 @@ private:
 std::wstring labValue(double v, const char* unit, int digits = 3, bool trim = false);  // "4.7 kΩ"
 inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is); }        // drawn as the board that it is, in its colours
 std::wstring clipboardText(HWND window);
+bool         readFile(const std::wstring& path, std::string& bytes);  // (64 MB of it at most)
+bool         writeFile(const std::wstring& path, const std::string& bytes);
 bool         setClipboardText(HWND window, const std::wstring& t);
 
 }  // namespace dpapp

@@ -372,11 +372,13 @@ void running(const Map& m, Writer& w) {
             Finding& f = w.add(Finding::Problem, p.id, p.name + " is the wrong way round: it has " + showValue(l.means(i).volts, "V", 3) + " from + to \xE2\x88\x92.", "Its insulating layer dissolves; it gets hot and bursts.");
             f.fix = Finding::Turn, f.offer = "Turn it round";
         }
-        if (!isBoard(p.is)) continue;
+        if (!isBoard(p.is) || (l.engine() && l.engine()->tooLarge())) continue;
         // ---- A computer
         const Board&    b = boardOf(p.is);
         const Computer& c = *l.computer(i);
-        if (!c.translated() || !c.mistake().text.empty()) {
+        if (c.asks()) {
+            w.add(Finding::Warning, p.id, p.name + " waits for you: its program is to run in your computer\xE2\x80\x99s own Python.", "It would have your rights there, so it does not start by itself. Look at the program, then press Run it.");
+        } else if (!c.translated() || !c.mistake().text.empty()) {
             const ScriptError e = c.mistake();
             Finding&          f = w.add(Finding::Problem, p.id, "The program of " + p.name + " has a mistake" + (e.line > 0 ? " in line " + std::to_string(e.line) : std::string()) + ": " + e.text, "It stopped there.");
             f.line = e.line;

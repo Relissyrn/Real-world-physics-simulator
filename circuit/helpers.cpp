@@ -1,0 +1,208 @@
+// =============================================================================
+//  circuit/helpers.cpp  -  what the libraries that are written in Python need from below
+// =============================================================================
+//  The module _core, which the books alone use: looking into classes,
+//  the rows of a CSV file, the text of an exception.
+// =============================================================================
+#include "machine.hpp"
+
+#include <algorithm>
+
+namespace ckt {
+
+namespace {
+
+Did needs(Call& c, const std::string& what) { return c.raise("TypeError", what); }
+
+std::vector<std::pair<int, Value>>* attrsOf(const Value& v) {
+    return v.is(Sort::Instance) ? &static_cast<Instance*>(v.o)->attrs : v.is(Sort::Class) ? &static_cast<Class*>(v.o)->attrs : nullptr;
+}
+Did xKind(Call& c) { return c.give(c.m.str(c.n > 0 && c.pos[0].is(Sort::Gen) ? c.m.typeName(c.pos[0]) : "")); }
+Did xCoroutine(Call& c) {  // from now on its calls give coroutines
+    if (c.n < 1 || !c.pos[0].is(Sort::Func)) return needs(c, "a function is needed");
+    c.m.program.code[static_cast<size_t>(static_cast<Func*>(c.pos[0].o)->code)].gives = 2;
+    return c.give(c.pos[0]);
+}
+Did xBoard(Call& c) { return c.give(c.m.str(c.m.pace.board)); }
+Did xModule(Call& c) {  // imports the one with this name
+    if (c.n < 1 || !c.pos[0].is(Sort::Str)) return c.raise("TypeError", "the name of a module is needed");
+    const std::string                  name = static_cast<Str*>(c.pos[0].o)->s;
+    const std::pair<bool, std::string> key{false, "\1" + name};
+    auto known = c.m.texts.find(key);
+    if (known == c.m.texts.end()) {
+        ScriptError error;
+        const int   code = compileImport(name, c.m, error);
+        if (code < 0) return c.raise("ImportError", error.text);
+        known = c.m.texts.emplace(key, code).first;
+    }
+    c.m.wanted.gen = Value::of(static_cast<Object*>(c.m.make<Func>(known->second)));
+    return Did::Run;
+}
+Did xSeed(Call& c) {  // another state for random; the one that it had
+    const long long was = static_cast<long long>(c.m.seed);
+    if (c.n > 0 && c.pos[0].whole()) c.m.seed = static_cast<std::uint64_t>(c.pos[0].i);
+    return c.give(Value::of(was));
+}
+Did xTyped(Call& c) {  // (how many letters at most, -1: a line; whether to wait for them): what was typed, or None
+    const long long most = c.whole(0, nullptr, -1);
+    const size_t    end  = most < 0 ? c.m.typed.find('\n') : std::min(static_cast<size_t>(most), c.m.typed.size());
+    if (end == std::string::npos || (most > 0 && end == 0)) {
+        if (!c.yes(1, nullptr, true)) return c.nothing();
+        return waits(c.m, c.f, kForever), Did::Again;
+    }
+    const std::string s = c.m.typed.substr(0, most < 0 ? end + 1 : end);
+    c.m.typed.erase(0, s.size());
+    c.m.print(s);
+    return c.give(c.m.str(s));
+}
+Did xWaiting(Call& c) { return c.give(Value::of(static_cast<long long>(c.m.typed.size()))); }
+Did xBig(Call& c) { return c.give(Value::of(c.m.language == Language::Python)); }
+Did xTakes(Call& c) { return c.give(Value::of(c.n > 0 && c.m.takes(c.pos[0]) > 0)); }  // a function that must be given something
+Did xLine(Call& c) { return c.give(Value::of(c.f.line % Machine::kFile)); }
+Did xTrace(Call& c) { return c.give(c.m.str(c.m.trace(c.m.lately))); }
+Did xLost(Call& c) {  // a task has ended with an exception, and nobody has asked for it
+    if (c.n < 2) return needs(c, "a name and an exception are needed");
+    const bool big = c.m.language == Language::Python;
+    c.m.print((big ? "Task exception was never retrieved\nfuture: <Task finished name=" + c.m.repr(c.pos[0]) + " exception=" + c.m.repr(c.pos[1]) + ">\n" : std::string("Task exception wasn't retrieved\nfuture: <Task>\n")) +
+              c.m.trace(c.pos[1]));
+    return c.nothing();
+}
+Did xAttrs(Call& c) {
+    const auto* const from = c.n > 0 ? attrsOf(c.pos[0]) : nullptr;
+    if (!from) return needs(c, "an object or a class is needed");
+    std::vector<Value> all;
+    for (const auto& [k, v] : std::vector<std::pair<int, Value>>(*from)) all.push_back(c.m.list({c.m.str(c.m.nameOf(k)), v}, Sort::Tuple));
+    return c.give(c.m.list(std::move(all)));
+}
+Did xBases(Call& c) {
+    std::vector<Value> all;
+    for (Value v = c.n > 0 ? c.pos[0] : Value(); v.is(Sort::Class); v = Value(static_cast<Class*>(v.o)->base)) all.push_back(v);
+    return c.give(c.m.list(std::move(all)));
+}
+Did xPut(Call& c) {  // past every __setattr__
+    auto* const to = c.n > 2 && c.pos[1].is(Sort::Str) ? attrsOf(c.pos[0]) : nullptr;
+    if (!to) return needs(c, "an object, a name and a value are needed");
+    const int  k  = c.m.name(static_cast<Str*>(c.pos[1].o)->s);
+    const auto it = std::find_if(to->begin(), to->end(), [k](const auto& a) { return a.first == k; });
+    if (it != to->end()) it->second = c.pos[2];
+    else to->emplace_back(k, c.pos[2]);
+    return c.nothing();
+}
+Did xDrop(Call& c) {
+    auto* const from = c.n > 1 && c.pos[1].is(Sort::Str) ? attrsOf(c.pos[0]) : nullptr;
+    if (!from) return needs(c, "an object and a name are needed");
+    const int k = c.m.name(static_cast<Str*>(c.pos[1].o)->s);
+    from->erase(std::remove_if(from->begin(), from->end(), [k](const auto& a) { return a.first == k; }), from->end());
+    return c.nothing();
+}
+Did xBare(Call& c) {  // an object without its __init__
+    if (c.n < 1 || !c.pos[0].is(Sort::Class)) return needs(c, "a class is needed");
+    Instance* const x = c.m.make<Instance>();
+    x->cls            = c.pos[0];
+    return c.give(Value::of(static_cast<Object*>(x)));
+}
+Did xTwin(Call& c) {
+    if (c.n < 1 || !c.pos[0].is(Sort::Instance)) return c.give(c.n > 0 ? c.pos[0] : Value::none());
+    Instance* const x = c.m.make<Instance>();
+    c.out             = Value::of(static_cast<Object*>(x));
+    x->cls = static_cast<Instance*>(c.pos[0].o)->cls, x->attrs = static_cast<Instance*>(c.pos[0].o)->attrs;
+    return Did::Done;
+}
+Did xNamed(Call& c) {
+    if (c.n < 2 || !c.pos[0].is(Sort::Class) || !c.pos[1].is(Sort::Str)) return needs(c, "a class and a name are needed");
+    static_cast<Class*>(c.pos[0].o)->name = static_cast<Str*>(c.pos[1].o)->s;
+    return c.give(c.pos[0]);
+}
+Did xNameOf(Call& c) {  // of a function or a class; "" if it has none
+    const Value* v = c.n > 0 ? &c.pos[0] : nullptr;
+    if (v && v->is(Sort::Bound)) v = &static_cast<Bound*>(v->o)->fn;
+    if (v && v->is(Sort::Class)) return c.give(c.m.str(static_cast<Class*>(v->o)->name));
+    if (v && v->is(Sort::Native)) return c.give(c.m.str(static_cast<Native*>(v->o)->name));
+    if (!v || !v->is(Sort::Func)) return c.give(c.m.str(""));
+    const std::string& s = c.m.program.code[static_cast<size_t>(static_cast<Func*>(v->o)->code)].name;
+    return c.give(c.m.str(s.substr(s.rfind('.') + 1)));
+}
+Did xAtEnd(Call& c) {  // (what to call, or None: no longer; the function that it stands for)
+    if (c.n < 2) return needs(c, "a function is needed");
+    auto& all = c.m.lastly;
+    if (c.pos[0].isNone()) all.erase(std::remove_if(all.begin(), all.end(), [&c](const auto& k) { return c.m.equal(k.second, c.pos[1]); }), all.end());
+    else all.emplace_back(c.pos[0], c.pos[1]);
+    return c.nothing();
+}
+Did xIsFunction(Call& c) { return c.give(Value::of(c.n > 0 && (c.pos[0].is(Sort::Func) || c.pos[0].is(Sort::Native) || c.pos[0].is(Sort::Special) || c.pos[0].is(Sort::Class)))); }
+
+// ---- Rows of a CSV file
+char letterOf(const Call& c, int k) { return c.n > k && c.pos[k].is(Sort::Str) && !static_cast<Str*>(c.pos[k].o)->s.empty() ? static_cast<Str*>(c.pos[k].o)->s[0] : '\0'; }
+Did xSplit(Call& c) {  // (line, delimiter, quote, whether blanks after a delimiter do not count); None: a quote is still open
+    if (c.n < 3 || !c.pos[0].is(Sort::Str)) return needs(c, "iterator should return strings, not " + std::string(c.n > 0 ? c.m.typeName(c.pos[0]) : "nothing") + " (the file should be opened in text mode)");
+    const std::string& s     = static_cast<Str*>(c.pos[0].o)->s;
+    const char         comma = letterOf(c, 1), quote = letterOf(c, 2);
+    const bool         skip  = c.n > 3 && c.m.truth(c.pos[3]);
+    std::vector<Value> row;
+    std::string        x;
+    bool               open = false, begun = false, any = false;
+    c.m.toil(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char k = s[i];
+        if (open) {
+            if (k != quote) x += k;
+            else if (i + 1 < s.size() && s[i + 1] == quote) x += k, ++i;
+            else open = false;
+            continue;
+        }
+        if (k == '\n' || k == '\r') break;
+        any = true;
+        if (k == comma) row.push_back(c.m.str(x)), x.clear(), begun = false;
+        else if (quote && k == quote && !begun) open = begun = true;
+        else if (!(skip && k == ' ' && !begun)) x += k, begun = true;
+    }
+    if (open) return c.nothing();
+    if (any) row.push_back(c.m.str(x));
+    return c.give(c.m.list(std::move(row)));
+}
+Did xJoin(Call& c) {  // (row, delimiter, quote, which of them get quotes: 0 those that need them, 1 all, 2 all that are no numbers, 3 none)
+    std::vector<Value> row;
+    if (c.n < 4 || !c.m.iterate(c.pos[0], row)) return c.n < 4 ? needs(c, "a row is needed") : Did::Raise;
+    const char      comma = letterOf(c, 1), quote = letterOf(c, 2);
+    const long long how   = c.pos[3].i;
+    std::string     s, one;
+    for (size_t k = 0; k < row.size(); ++k) {
+        if (k > 0) s += comma;
+        one.clear();
+        if (!row[k].isNone() && !c.m.words(c.f, row[k], one)) return Did::Raise;
+        const bool needed = one.find_first_of(std::string{comma, quote, '\r', '\n'}) != std::string::npos || (one.empty() && row.size() == 1);
+        if (!quote || how == 3 || !(how == 1 || needed || (how == 2 && !row[k].number()))) {
+            s += one;
+            continue;
+        }
+        s += quote;
+        for (char x : one) s += x == quote ? std::string(2, quote) : std::string(1, x);
+        s += quote;
+    }
+    return c.give(c.m.str(s));
+}
+
+const std::vector<Entry> kCore = {{"kind", xKind, 0, 0}, {"coroutine", xCoroutine, 0, 0}, {"big", xBig, 0, 0}, {"line", xLine, 0, 0}, {"trace", xTrace, 0, 0}, {"lost", xLost, 0, 0}, {"attrs", xAttrs, 0, 0},
+                                  {"bases", xBases, 0, 0}, {"put", xPut, 0, 0}, {"drop", xDrop, 0, 0}, {"bare", xBare, 0, 0}, {"twin", xTwin, 0, 0}, {"named", xNamed, 0, 0}, {"isfunction", xIsFunction, 0, 0},
+                                  {"split", xSplit, 0, 0}, {"join", xJoin, 0, 0}, {"takes", xTakes, 0, 0}, {"nameof", xNameOf, 0, 0}, {"atend", xAtEnd, 0, 0}, {"board", xBoard, 0, 0},
+                                  {"seed", xSeed, 0, 0}, {"module", xModule, 0, 0}, {"typed", xTyped, 0, 0}, {"waiting", xWaiting, 0, 0}};
+
+}  // namespace
+
+const std::vector<Entry>& coreEntries() { return kCore; }
+
+// An exception as Python shows it, with the place where it was raised.
+std::string Machine::trace(const Value& e) const {
+    if (!e.is(Sort::Instance)) return "NoneType: None\n";
+    std::string s;
+    if (const Instance& x = *static_cast<Instance*>(e.o); x.line > 0) {
+        const std::string in = x.code >= 0 && x.code < static_cast<int>(program.code.size()) ? program.code[static_cast<size_t>(x.code)].name : "";
+        const int         of = x.line / kFile;
+        s = "Traceback (most recent call last):\n  File \"" + (of > 0 && of <= static_cast<int>(sources.size()) ? sources[static_cast<size_t>(of - 1)] : std::string("main.py")) + "\", line " + std::to_string(x.line % kFile) +
+            ", in " + (in.empty() || in == "the program" ? "<module>" : in.substr(in.rfind('.') + 1)) + "\n";
+    }
+    const std::string text = show(e);
+    return s + typeName(e) + (text.empty() ? "" : ": " + text) + "\n";
+}
+
+}  // namespace ckt

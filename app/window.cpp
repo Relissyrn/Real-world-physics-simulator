@@ -120,11 +120,19 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_DROPFILES: {
         HDROP        drop = reinterpret_cast<HDROP>(wp);
-        const UINT   n    = DragQueryFileW(drop, 0, nullptr, 0);
-        std::wstring file(n, L'\0');
-        if (n > 0) DragQueryFileW(drop, 0, &file[0], n + 1);
+        std::vector<std::wstring> all;
+        for (UINT k = 0, count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); k < std::max(count, 1u); ++k) {
+            const UINT n = DragQueryFileW(drop, k, nullptr, 0);
+            all.emplace_back(n, L'\0');
+            if (n > 0) DragQueryFileW(drop, k, &all.back()[0], n + 1);
+        }
         DragFinish(drop);
-        if (isCircuit(file)) {
+        const std::wstring file = all.front();
+        if (all.size() > 1 && labOpen_ && std::all_of(all.begin(), all.end(), [this](const std::wstring& f) { return isCircuit(f) || lab_->takes(f); })) {
+            lab_->openFiles(std::move(all));
+            return 0;
+        }
+        if (isCircuit(file) || (labOpen_ && lab_->takes(file))) {
             openCircuit(file);
             return 0;
         }

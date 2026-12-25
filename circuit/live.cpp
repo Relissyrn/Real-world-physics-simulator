@@ -598,11 +598,11 @@ std::vector<Event> Live::events() {
         if (!d) continue;
         if (!d->fault.empty() && said_[p.id] != d->fault) r.push_back({isBoard(p.is) ? Event::Board : Event::Burnt, time(), p.id, p.name + ": " + d->fault});
         said_[p.id] = d->fault;
-        if (const Computer* c = computer(static_cast<int>(i))) {
+        if (const Computer* c = engine_->tooLarge() ? nullptr : computer(static_cast<int>(i))) {  // (in a circuit that is refused nothing runs)
             int& times = restarts_[p.id];
             if (c->restarts() > times) r.push_back({Event::Board, time(), p.id, p.name + " restarted: its 5 V supply fell to " + showValue(c->lowest(), "V", 3) + "."});
             times = c->restarts();
-            const std::string text = c->mistake().text.empty() ? std::string() : "line " + std::to_string(c->mistake().line) + ": " + c->mistake().text;
+            const std::string text = c->mistake().text.empty() || c->asks() ? std::string() : (c->mistake().line > 0 ? "line " + std::to_string(c->mistake().line) + ": " : std::string()) + c->mistake().text;
             if (!text.empty() && mistakes_[p.id] != text) r.push_back({Event::Script, time(), p.id, p.name + ", " + text});
             mistakes_[p.id] = text;
         }
@@ -623,7 +623,7 @@ Part Live::real(const Part& p) const {
     Part q = p;
     if (isBoard(p.is)) {
         const auto it = running_.find(p.id);
-        if (it != running_.end()) q.text = it->second;
+        if (it != running_.end()) q.text = it->second.text, q.files = it->second.files;
     }
     const int dice = static_cast<int>(sheet_.option("dice", 0.0));
     if (dice <= 0) return q;
@@ -664,10 +664,11 @@ void Live::build(bool keep) {
     for (size_t i = 0; i < sheet_.parts.size(); ++i) {
         const Part& p = sheet_.parts[i];
         if (!hasDevice(p.is)) continue;
-        if (isBoard(p.is) && !running_.count(p.id)) running_[p.id] = p.text;
+        if (isBoard(p.is) && !running_.count(p.id)) running_[p.id] = {p.text, p.files};
         const Part              r = real(p);
         std::unique_ptr<Device> d = makeDevice(r);
         d->part = p.id, d->ambient = air;
+        if (Computer* c = computerOf(d.get())) c->leads(doors);
         d->set(r);
         d->join(*hub_);
         std::vector<int>  at = nets_.pins[i];
@@ -777,8 +778,12 @@ void Live::restart() {
 }
 void Live::program(int id) {
     const int i = sheet_.part(id);
+    if (i >= 0) program(id, sheet_.parts[static_cast<size_t>(i)].text, sheet_.parts[static_cast<size_t>(i)].files);
+}
+void Live::program(int id, const std::string& text, const Files& files) {
+    const int i = sheet_.part(id);
     if (i < 0) return;
-    running_[id] = sheet_.parts[static_cast<size_t>(i)].text;
+    running_[id] = {text, files};
     if (Computer* c = computer(i)) {
         c->set(real(sheet_.parts[static_cast<size_t>(i)]));
         c->again();
@@ -789,7 +794,7 @@ void Live::program(int id) {
 bool Live::edited(int id) const {
     const int  i  = sheet_.part(id);
     const auto it = running_.find(id);
-    return i >= 0 && it != running_.end() && it->second != sheet_.parts[static_cast<size_t>(i)].text;
+    return i >= 0 && it != running_.end() && !sameProgram(it->second.text, it->second.files, sheet_.parts[static_cast<size_t>(i)].text, sheet_.parts[static_cast<size_t>(i)].files);
 }
 void Live::replace(int id) {
     const int i = sheet_.part(id);
@@ -915,6 +920,8 @@ double Live::run(double seconds, double budget) {
             if (device_[i] >= 0) books_.source[static_cast<size_t>(device_[i])] = givesEnergy(sheet_.parts[i].is);
     }
     eye_.begin(*engine_), books_.begin(*engine_);
+    for (const int d : device_)
+        if (Computer* c = d >= 0 ? computerOf(&engine_->device(d)) : nullptr) c->begins();
     const int often = engine_->unknowns() > 200 ? 1 : 8;  // (a look at the clock is nothing beside a step of a large circuit)
     for (int n = 1; engine_->time() < until; ++n) {
         if (!engine_->step(until)) break;

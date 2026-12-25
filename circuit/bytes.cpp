@@ -528,7 +528,40 @@ Did xCrc32(Call& c) {
     }
     return c.give(Value::of(static_cast<long long>(~x & 0xffffffffu)));
 }
-const std::vector<Entry> kHexes = {{"hexlify", xHexlify, 0, 0}, {"unhexlify", xUnhexlify, 0, 0}, {"b2a_hex", xHexlify, 0, 0}, {"a2b_hex", xUnhexlify, 0, 0}, {"crc32", xCrc32, 0, 0}};
+const char k64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+Did xTo64(Call& c) {
+    std::string s, r;
+    if (c.n < 1 || !bytesIn(c, c.pos[0], s, "b2a_base64()")) return c.n < 1 ? needs(c, "b2a_base64() needs bytes") : Did::Raise;
+    c.m.toil(4 * s.size());
+    for (size_t i = 0; i < s.size(); i += 3) {
+        const size_t  n = std::min<size_t>(3, s.size() - i);
+        std::uint32_t x = 0;
+        for (size_t k = 0; k < 3; ++k) x = x << 8 | (k < n ? static_cast<unsigned char>(s[i + k]) : 0u);
+        for (size_t k = 0; k < 4; ++k) r += k <= n ? k64[x >> (18 - 6 * k) & 63] : '=';
+    }
+    if (c.yes(-1, "newline", true)) r += '\n';
+    return c.give(c.m.data(r));
+}
+Did xFrom64(Call& c) {
+    std::string s, r;
+    if (c.n > 0 && c.pos[0].is(Sort::Str)) s = static_cast<Str*>(c.pos[0].o)->s;
+    else if (c.n < 1 || !bytesIn(c, c.pos[0], s, "a2b_base64()")) return c.n < 1 ? needs(c, "a2b_base64() needs bytes") : Did::Raise;
+    c.m.toil(4 * s.size());
+    std::uint32_t x = 0;
+    int           bits = 0, letters = 0, ends = 0;
+    for (const char k : s) {
+        const char* const at = k ? std::strchr(k64, k) : nullptr;
+        if (k == '=' && letters % 4 >= 2) ++ends;
+        if (!at || (k == '=' && !at)) continue;  // (what is none of the 64 does not count)
+        x = x << 6 | static_cast<std::uint32_t>(at - k64), bits += 6, ++letters;
+        if (bits >= 8) bits -= 8, r += static_cast<char>(x >> bits & 255);
+    }
+    if (letters % 4 == 1) return c.raise("ValueError", "Invalid base64-encoded string: number of data characters (" + std::to_string(letters) + ") cannot be 1 more than a multiple of 4");
+    if (letters % 4 != 0 && letters % 4 + ends < 4) return c.raise("ValueError", "Incorrect padding");
+    return c.give(c.m.data(r));
+}
+const std::vector<Entry> kHexes = {{"hexlify", xHexlify, 0, 0}, {"unhexlify", xUnhexlify, 0, 0}, {"b2a_hex", xHexlify, 0, 0}, {"a2b_hex", xUnhexlify, 0, 0}, {"crc32", xCrc32, 0, 0},
+                                   {"b2a_base64", xTo64, 0, 0}, {"a2b_base64", xFrom64, 0, 0}};
 
 }  // namespace
 

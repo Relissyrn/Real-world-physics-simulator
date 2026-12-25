@@ -2761,6 +2761,10 @@ void testExamples() {
     for (const Example& e : examples()) {
         Runner r(e.key);
         if (r.s.option("trouble", 0.0) > 0.0) bad += std::string(" ") + e.key + ": " + r.s.about.substr(r.s.about.rfind('\n') + 1);
+        if (std::any_of(r.s.parts.begin(), r.s.parts.end(), [](const Part& p) { return runsOutside(p); })) {  // (it needs a real Python: app_tests.cpp)
+            ++sober;
+            continue;
+        }
         r.go(1.5 * r.window);
         if (!r.l.error().empty()) bad += std::string(" ") + e.key + ": " + r.l.error();
         bool fine = r.l.events().empty();
@@ -2971,6 +2975,7 @@ struct Mistakes {
 }  // namespace
 #include "circuit_tests_modules.hpp"
 #include "circuit_tests_signals.hpp"
+#include "circuit_tests_software.hpp"
 #include "circuit_tests_boards.hpp"
 namespace {
 
@@ -3186,7 +3191,9 @@ int main(int argc, char** argv) {
         {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges},
         {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview},
         {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
-        {"boards", testPorts}, {"boards", testDimming}, {"boards", testBeside}, {"boards", testAnew}, {"boards", testBoardWords}, {"boards", testSideBySide}, {"kits", [] { testKits(0); }}, {"kits", [] { testKits(1); }}, {"kits", [] { testKits(2); }}, {"kitquick", testQuickKits}, {"kitfaults", testSerialTalks}, {"kitfaults", testKitFaults}, {"kitmistakes", testKitMistakes}, {"large", testLarge}};
+        {"boards", testPorts}, {"boards", testDimming}, {"boards", testBeside}, {"boards", testAnew}, {"boards", testAlone}, {"boards", testBoardWords}, {"boards", testSideBySide}, {"chip", testInstructions}, {"chip", testOtherInstructions}, {"chip", testChipPorts}, {"chip", testCompiled}, {"files", testFiles},
+        {"zero", testZero}, {"linux", testLinux}, {"terminal", testTerminal}, {"adc", testQuickConverter}, {"outside", testOutside},
+        {"kits", [] { testKits(0); }}, {"kits", [] { testKits(1); }}, {"kits", [] { testKits(2); }}, {"kitquick", testQuickKits}, {"kitfaults", testSerialTalks}, {"kitfaults", testKitFaults}, {"kitmistakes", testKitMistakes}, {"large", testLarge}};
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took
     gTable = wanted.count("makers") > 0;
