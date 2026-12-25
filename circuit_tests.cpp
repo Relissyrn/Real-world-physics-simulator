@@ -6,23 +6,29 @@
 //  Run:    circuit_tests.exe        (some seconds, on all processors; exit code 0 = all checks passed)
 // =============================================================================
 #include "circuit/analysis.hpp"
+#include "circuit/curves.hpp"
 #include "circuit/examples.hpp"
 #include "circuit/field.hpp"
 #include "circuit/review.hpp"
 #include "circuit_tests_programs.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <future>
 #include <map>
+#include <mutex>
+#include <numeric>
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace ckt {
@@ -73,6 +79,7 @@ namespace {
 // The checks do not depend on each other and run at the same time, each on a thread of its own: what they have to say
 // is printed in order at the end. (Each thread has only a pointer of its own, not a string: see hardware_tests.cpp.)
 std::atomic<int>          gFailures{0};
+constexpr double          kPatience = 900.0;  // s of real time that a simulation may take: no result depends on how fast this computer is
 thread_local std::string* tReport = nullptr;
 
 void result(bool ok, const char* name, const std::string& detail) {
@@ -189,6 +196,33 @@ struct Edge {
 };
 
 // ---- The mathematics ----------------------------------------------------------------------------------------------------------
+// The engine's own e^x, ln(1 + e^x) and tanh, of which diodes and transistors are made, against those of the compiler.
+void testCurves() {
+    std::mt19937_64 g(11);
+    double          worst[5] = {};
+    const auto      off      = [&](int k, double mine, double exact) {
+        const double by = std::fabs(mine - exact) / std::max(std::fabs(exact), 1e-300);
+        worst[k]        = std::max(worst[k], by == by ? by : 1.0);
+    };
+    for (const double most : {1e-6, 0.4, 3.0, 40.0, 690.0}) {
+        std::uniform_real_distribution<double> u(-most, most);
+        for (int k = 0; k < 40000; ++k) {
+            const double x = u(g);
+            double       slope = 0.0;
+            off(0, quickExp(x), std::exp(x));
+            off(1, bend(x, slope), x > 40.0 ? x : std::log1p(std::exp(x)));
+            off(2, slope, 1.0 / (1.0 + std::exp(-x)));
+            off(3, level(x, slope), std::tanh(x));
+            if (std::fabs(x) < 3.0) off(4, slope, 1.0 / (std::cosh(x) * std::cosh(x)));  // (further out it is 1 - 0.99...: the engine needs it as exact as tanh, not as itself)
+        }
+    }
+    double     slope = 0.0;
+    const bool ends  = quickExp(-800.0) == 0.0 && quickExp(0.0) == 1.0 && quickExp(-0.0) == 1.0 && std::isinf(quickExp(1e9)) && std::isnan(quickExp(std::nan(""))) && level(1e9, slope) == 1.0 && level(-1e9, slope) == -1.0 &&
+                       bend(-1e9, slope) == 0.0 && bend(1e9, slope) == 1e9;
+    const double most = *std::max_element(worst, worst + 5);
+    result(ends && most < 4e-14 && worst[0] < 1e-15 && worst[1] < 2e-15 && worst[3] < 3e-15, "The curves of diodes and transistors", say("e^x within %.1e of itself, ln(1 + e^x) %.1e (slope %.1e), tanh %.1e (slope %.1e), in 200000 places%s", worst[0], worst[1], worst[2], worst[3], worst[4], ends ? "" : "; wrong at the ends"));
+}
+
 void testMatrix() {
     std::mt19937 rng(5);
     auto         random = [&] { return std::uniform_real_distribution<double>(-1.0, 1.0)(rng); };
@@ -1875,6 +1909,29 @@ void testSoldValues() {
            "Sold values: E24 step by step, up and down, over ten decades", bad.empty() ? say("%d values", steps) : bad.substr(0, 300));
 }
 
+// Parts are found by the words that people use for them.
+void testSearch() {
+    const struct {
+        const char* words;
+        Is          first;
+        int         most;  // so many may be found at all
+    } kTries[] = {{"tft", Is::Tft, 1}, {"led strip", Is::Strip, 2}, {"NeoPixel", Is::Strip, 3}, {"gyro", Is::Motion, 1}, {"7-segment", Is::Digits8, 2}, {"adc", Is::Adc, 2}, {"2N3904", Is::Npn, 1}, {"humidity", Is::Climate, 2},
+                  {"dht11", Is::Damp, 1}, {"eeprom", Is::Memory, 1}, {"ring led", Is::Ring, 1}, {"  raspberry   pi ", Is::Pi5, 40}, {"satellite", Is::Gps, 1}, {"oled", Is::Oled, 1}, {"resistor", Is::Resistor, 40}, {"h-bridge", Is::Bridge, 2}};
+    std::string bad;
+    for (const auto& t : kTries) {
+        const std::vector<Is> found = findKinds(t.words);
+        if (found.empty() || found.front() != t.first || static_cast<int>(found.size()) > t.most) bad += say(" '%s': %d, the first is %s;", t.words, static_cast<int>(found.size()), found.empty() ? "none" : kindOf(found.front()).name);
+    }
+    for (int i = 0; i < kKinds; ++i) {  // each by its own name
+        const Kind&           k     = kindOf(static_cast<Is>(i));
+        const std::vector<Is> found = findKinds(k.name);
+        if (std::find(found.begin(), found.end(), k.is) == found.end()) bad += std::string(" '") + k.name + "' does not find itself;";
+    }
+    for (const char* nothing : {"", "   ", "zzz", "led zzz"})
+        if (!findKinds(nothing).empty()) bad += std::string(" '") + nothing + "' finds something;";
+    result(bad.empty(), "Parts are found by everyday words", bad.empty() ? say("%d words, and all %d names", static_cast<int>(std::size(kTries)), kKinds) : bad.substr(1));
+}
+
 void testCatalogue() {
     int         made = 0, wrong = 0;
     std::string which;
@@ -2228,7 +2285,9 @@ void testLive(int seeds, int from) {
         for (int i = 0; i < 12; ++i) wire();
         v.update(q);
         for (int k = 0; k < 20; ++k) {
-            v.run(0.001, 0.2), ++rounds;
+            const long long before = v.engine() ? v.engine()->steps() : 0;
+            for (int n = 0; n < 50 && v.engine() && v.engine()->steps() < before + 4000; ++n) v.run(2e-5, kPatience);  // (some of them swing at many MHz)
+            ++rounds;
             if (!v.error().empty()) {
                 ++stopped, words = say("sheet %d: ", seed) + v.error();
                 break;
@@ -2277,30 +2336,30 @@ void testChanges() {
     Sheet s = exampleNamed("lowpass")->make();
     partOf(s, "V1").put("high", 5.0), partOf(s, "V1").put("low", 5.0), partOf(s, "C1").put("holds", 1e6);
     Live l;
-    l.window(4e-3), l.update(s), l.run(2e-3, 5.0);
+    l.window(4e-3), l.update(s), l.run(2e-3, kPatience);
     const int    c     = placeOf(s, "C1");
     const double full  = l.across(c);
     s.erase({partOf(s, "R1").id});  // the capacitor keeps its charge
-    l.update(s), l.run(2e-3, 5.0);
+    l.update(s), l.run(2e-3, kPatience);
     const double kept = l.across(placeOf(s, "C1"));
     // A program goes on when something else is changed, and only a new text starts it anew.
     Sheet p = exampleNamed("pi")->make();
     Live  k;
-    k.window(1.0), k.update(p), k.run(1.25, 5.0);
+    k.window(1.0), k.update(p), k.run(1.25, kPatience);
     const std::string before = k.computer(placeOf(p, "PI1"))->program().printed();
-    partOf(p, "R1").put("ohms", 470.0), k.update(p), k.run(0.5, 5.0);
+    partOf(p, "R1").put("ohms", 470.0), k.update(p), k.run(0.5, kPatience);
     const std::string after = k.computer(placeOf(p, "PI1"))->program().printed();
     partOf(p, "PI1").text = "print('new')\n", k.update(p);
     const int  id = partOf(p, "PI1").id;
     const bool waits = k.edited(id);
-    k.program(id), k.run(0.1, 5.0);
+    k.program(id), k.run(0.1, kPatience);
     const std::string fresh = k.computer(placeOf(p, "PI1"))->program().printed();
     // Real wires: 1 A through 0.64 mm of copper drops 17.2e-9 l / A volts on its way.
     Draft d("", "");
     d.put(Is::CurrentSource, "I1", 0, 4, 0, {{"amps", 1.0}}), d.put(Is::Resistor, "R1", 40, 0, 0, {{"ohms", 1.0}, {"watts", 100.0}});
     d.wire("I1.out 0,0 R1.1"), d.wire("R1.2 42,8 0,8 I1.in"), d.ground(0, 8), d.set("wires", 1.0);
     Live w;
-    w.window(1e-3), w.update(d.done()), w.run(1e-3, 5.0);
+    w.window(1e-3), w.update(d.done()), w.run(1e-3, kPatience);
     int wire = 0;
     for (size_t i = 0; i < w.sheet().wires.size(); ++i)
         if (Sheet::length(w.sheet().wires[i]) == 40) wire = static_cast<int>(i);
@@ -2370,7 +2429,7 @@ void testAnalyses() {
 
     // The overtones of a square wave: 4 A / (n pi) for odd n; and what feedback does to an amplifier's distortion.
     Live l;
-    l.window(0.02), l.update(rc), l.run(0.0301, 5.0);
+    l.window(0.02), l.update(rc), l.run(0.0301, kPatience);
     const Chart f = spectrum(l.record, l.channels(), l.time() - 0.02, l.time());
     double      worst = 0.0;
     for (int n : {1, 3, 5, 7}) {
@@ -2384,7 +2443,7 @@ void testAnalyses() {
         Sheet p = exampleNamed("pushpull")->make();
         partOf(p, "S1").put("on", side == 0 ? 1.0 : 0.0);
         Live k;
-        k.window(0.01), k.update(p), k.run(0.0151, 10.0);
+        k.window(0.01), k.update(p), k.run(0.0151, kPatience);
         strongest(spectrum(k.record, k.channels(), k.time() - 0.01, k.time()), 1, hertz, size, bent[side]);
     }
     result(worst < 0.02 && std::fabs(hertz - 1000.0) < 5.0 && bent[0] > 0.03 && bent[1] < 0.004, "Spectrum", say("overtones of a square wave within %.1f %%; the power amplifier bends a sine by %.1f %%, with feedback around it by %.2f %%", 100.0 * worst, 100.0 * bent[0], 100.0 * bent[1]));
@@ -2398,7 +2457,7 @@ void testWindows() {
         Sheet s = exampleNamed("thermometer")->make();
         partOf(s, "RT1").put("celsius", 40.0);
         Live l;
-        l.window(window), l.update(s), l.run(0.9, 10.0);
+        l.window(window), l.update(s), l.run(0.9, kPatience);
         const std::string text = l.computer(placeOf(s, "PI1"))->program().printed();
         good = good && text == "40.0 degrees\n40.0 degrees\n" && l.device(placeOf(s, "D1"))->seen(kGlow) > 0.05;
         if (text != "40.0 degrees\n40.0 degrees\n") words += say(" SPI at %g s: ", window) + text;
@@ -2406,7 +2465,7 @@ void testWindows() {
     for (double window : {0.02, 2.0, 200.0}) {
         Sheet s = exampleNamed("distance")->make();
         Live  l;
-        l.window(window), l.update(s), l.run(0.05, 10.0);
+        l.window(window), l.update(s), l.run(0.05, kPatience);
         const std::string text = l.computer(placeOf(s, "ESP1"))->program().printed();
         good = good && text.compare(0, 7, "49.9 cm") == 0;
         if (text.compare(0, 7, "49.9 cm") != 0) words += say(" echo at %g s: ", window) + text;
@@ -2416,14 +2475,14 @@ void testWindows() {
         Sheet s = exampleNamed("counter")->make();
         partOf(s, "V1").put("hertz", 1e6);
         Live l;
-        l.window(window), l.update(s), l.run(6e-5, 10.0);
+        l.window(window), l.update(s), l.run(6e-5, kPatience);
         worst = std::max(worst, std::fabs(l.record.figures(traceOf(l, "V(Q3)"), 1e-5, l.time()).hertz / 125e3 - 1.0));
     }
     double spread[2] = {1e9, -1e9};
     for (double window : {4e-3, 0.4, 40.0}) {
         Sheet s = exampleNamed("pushpull")->make();
         Live  l;
-        l.window(window), l.update(s), l.run(6e-3, 10.0);
+        l.window(window), l.update(s), l.run(6e-3, kPatience);
         const double rms = l.record.figures(traceOf(l, "V(out)"), 2e-3, 6e-3).rms;
         spread[0] = std::min(spread[0], rms), spread[1] = std::max(spread[1], rms);
     }
@@ -2442,7 +2501,7 @@ void testEnergy() {
         if (std::string(e.key) == "relay") partOf(s, "S1").pressed = true;  // (else nothing flows)
         Live         l;
         const double w = s.option("window", 0.02);
-        l.window(w), l.update(s), l.run(w, 20.0);
+        l.window(w), l.update(s), l.run(w, kPatience);
         Engine&             g = *l.engine();
         const size_t        n = static_cast<size_t>(g.count());
         std::vector<double> in(n), out(n), i0(n), o0(n), held(n);
@@ -2463,7 +2522,7 @@ void testEnergy() {
             ++parts;
             if (off > worst) worst = off, where = std::string(e.key) + " " + l.sheet().parts[i].name;
         }
-        for (int k = 0; k < 9; ++k) l.run(w / 3.0, 20.0);
+        for (int k = 0; k < 9; ++k) l.run(w / 3.0, kPatience);
         const Live::Balance b = l.balance();
         sums = std::max(sums, std::fabs(b.given - b.used - b.kept) / b.given);
         const std::string key = e.key;
@@ -2489,12 +2548,12 @@ void testSpark() {
         Live  l;
         partOf(s, "L1").trace = kTraceVolts;
         l.window(0.05), l.update(s);
-        l.run(0.1, 20.0);
+        l.run(0.1, kPatience);
         const int coil = placeOf(s, "L1");
         amps[diode]    = l.through(coil);
         if (!diode) field = 0.5 * 0.1 * amps[0] * amps[0];
         partOf(s, "S1").put("on", 0.0), l.update(s);
-        l.run(0.045, 20.0);
+        l.run(0.045, kPatience);
         const Record::Figures f = l.record.figures(traceOf(l, "V(L1)"), l.time() - 0.05, l.time(), false);
         most[diode] = std::max(std::fabs(f.low), std::fabs(f.high));
         for (const Event& e : l.events()) told[diode] += e.kind == Event::Spark;
@@ -2563,10 +2622,11 @@ void testReadings() {
 }
 
 // Groups that are moved: what was connected stays connected, and nothing new is, but for what is put on top of something else.
-// A few hopeless cases are allowed: pins side by side, with no room left for a wire between them.
+// A few hopeless cases are allowed, above all where something was put on top of something else: pins side by side, with no
+// room left for a wire between them.
 void testMoves() {
     std::mt19937 rng(5);
-    int          moves = 0, met = 0, failed = 0;
+    int          moves = 0, met = 0, failed = 0, tight = 0;
     std::string  where;
     for (const Example& e : examples())
         for (int r = 0; r < 48; ++r) {
@@ -2582,10 +2642,10 @@ void testMoves() {
             if (ids.empty() || (!dx && !dy)) continue;
             bool contact = false;
             ++moves;
-            if (!SheetChecks::move(s, ids, dx, dy, contact)) ++failed, where += say(" %s", e.key);
+            if (!SheetChecks::move(s, ids, dx, dy, contact)) ++(contact ? tight : failed), where += say(" %s", e.key);
             met += contact;
         }
-    result(failed <= moves / 300, "Moving keeps the connections", say("%d groups moved; %d were put on something else, and only that is connected with them; no way was found in %d%s", moves, met, failed, where.c_str()));
+    result(failed <= moves / 600 && tight <= met / 25, "Moving keeps the connections", say("%d groups moved; %d were put on something else, and only that is connected with them, but for %d; of the others, no way was found in %d%s", moves, met, tight, failed, where.c_str()));
 }
 
 // A meter settles quickly, and its number stands still while the voltage swings: over and over it is read, half a second of the
@@ -2623,11 +2683,11 @@ void testMeters() {
         const char* part = c.source.empty() ? "VM1" : "R1";
         Live        l;
         l.window(1.0 * c.speed), l.gate(0.5 * c.speed), l.update(s);
-        if (c.source.empty()) l.run(1.3, 10.0), partOf(s, "S1").put("on", 1.0), l.update(s);
+        if (c.source.empty()) l.run(1.3, kPatience), partOf(s, "S1").put("on", 1.0), l.update(s);
         const int    p     = placeOf(s, part);
         const double begun = l.time();
         while (l.time() - begun < c.until * c.speed) {
-            l.run(0.053 * c.speed, 10.0);
+            l.run(0.053 * c.speed, kPatience);
             if (l.time() - begun < c.from * c.speed) continue;
             const Live::Means m = l.meter(p);
             const double      a = std::fabs(m.volts - c.mean), b = std::fabs(m.rmsVolts - c.rms);
@@ -2648,7 +2708,7 @@ void testMeters() {
         l.window(4.0), l.gate(0.5), l.update(s);
         const int p = placeOf(s, "R1");
         for (int k = 0; k < 150; ++k) {
-            l.run(0.05, 10.0);
+            l.run(0.05, kPatience);
             if (l.time() > 0.6) late = std::max(late, std::fabs(l.meter(p).volts - std::sin(kPi * (l.time() - 0.25))));
         }
     }
@@ -2661,33 +2721,35 @@ void testMeters() {
         Sheet s = d.done();
         Live  l;
         l.window(5.0), l.gate(0.5), l.update(s);
-        l.run(1.0, 10.0);
+        l.run(1.0, kPatience);
         const int    p  = placeOf(s, "R1");
         const double on = l.meter(p).volts;
         partOf(s, "S1").put("on", 0.0), l.update(s);
         int swings = 0;
-        for (int k = 0; k < 60; ++k) l.run(1.0 / 60.0, 10.0), swings += l.meter(p).acVolts;
+        for (int k = 0; k < 60; ++k) l.run(1.0 / 60.0, kPatience), swings += l.meter(p).acVolts;
         const double off = l.meter(p).volts;
         if (swings || std::fabs(on - 9.0) > 0.05 || std::fabs(off) > 1e-3) bad += say(" switched off: %.3f V, then %.3g V, %d times called AC;", on, off, swings);
     }
     result(bad.empty(), "Meters settle and stand still", say("%d signals, %d readings within %.2g %% of the true mean and RMS; a slow one is followed%s", static_cast<int>(sizeof cases / sizeof cases[0]), reads, 100.0 * worst, bad.c_str()));
 }
 
+// One of the ready circuits, at work.
+struct Runner {
+    Sheet  s;
+    Live   l;
+    double window = 0.0;
+    explicit Runner(const char* key) : s(exampleNamed(key)->make()), window(s.option("window", 0.02)) { l.window(window), l.update(s); }
+    void            go(double seconds) { l.run(seconds, kPatience); }
+    void            put(const char* part, const char* key, double v) { partOf(s, part).put(key, v), l.update(s); }
+    void            press(const char* part, bool down) { partOf(s, part).pressed = down, l.update(s); }
+    Record::Figures of(const char* trace, double last = 0.0) { return figuresOf(l, trace, last > 0.0 ? last : window); }
+    int             at(const char* part) { return placeOf(s, part); }
+    double          seen(const char* part, Seen what) { return l.device(at(part))->seen(what); }
+    std::string     printed(const char* part) { return l.computer(at(part))->program().printed(); }
+};
+
 // Every example: it is drawn without trouble, runs, has no mistakes that the review would find, and does what its text says.
 void testExamples() {
-    struct Runner {
-        Sheet  s;
-        Live   l;
-        double window = 0.0;
-        explicit Runner(const char* key) : s(exampleNamed(key)->make()), window(s.option("window", 0.02)) { l.window(window), l.update(s); }
-        void            go(double seconds) { l.run(seconds, 20.0); }
-        void            put(const char* part, const char* key, double v) { partOf(s, part).put(key, v), l.update(s); }
-        void            press(const char* part, bool down) { partOf(s, part).pressed = down, l.update(s); }
-        Record::Figures of(const char* trace, double last = 0.0) { return figuresOf(l, trace, last > 0.0 ? last : window); }
-        int             at(const char* part) { return placeOf(s, part); }
-        double          seen(const char* part, Seen what) { return l.device(at(part))->seen(what); }
-        std::string     printed(const char* part) { return l.computer(at(part))->program().printed(); }
-    };
     std::string bad, told;
     int         done = 0;
     auto        check = [&](const char* key, const char* what, double got, double want, double within) {
@@ -2863,13 +2925,13 @@ void testExamples() {
     result(bad.empty() && sober == static_cast<int>(examples().size()), "The examples do what they say", say("%d circuits, %d values as in the books; %s%s", static_cast<int>(examples().size()), done, told.c_str(), bad.c_str()));
 }
 
-// Mistakes that people make: each is found, and where a remedy is offered it helps.
-void testReview() {
+// Looks whether the review finds a mistake, and whether the remedy that it offers helps.
+struct Mistakes {
     int         found = 0, mended = 0;
     std::string bad;
-    auto        look = [&](const char* name, Sheet s, const char* words, double seconds, bool fix, const std::function<bool(const Live&)>& well = nullptr, const std::function<void(Sheet&, Live&)>& play = nullptr) {
+    void        look(const char* name, Sheet s, const char* words, double seconds, bool fix, const std::function<bool(const Live&)>& well = nullptr, const std::function<void(Sheet&, Live&)>& play = nullptr) {
         auto run = [&](Live& l) {
-            l.window(seconds), l.update(s), l.run(1.5 * seconds, 10.0);
+            l.window(seconds), l.update(s), l.run(1.5 * seconds, kPatience);
             if (play) play(s, l);
         };
         auto seen = [&](const Live& l) {
@@ -2904,6 +2966,20 @@ void testReview() {
             for (const Finding& o : review(k)) bad += " " + o.text;
         }
         mended += good;
+    }
+};
+}  // namespace
+#include "circuit_tests_modules.hpp"
+#include "circuit_tests_signals.hpp"
+#include "circuit_tests_boards.hpp"
+namespace {
+
+// Mistakes that people make: each is found, and where a remedy is offered it helps.
+void testReview() {
+    Mistakes     m;
+    std::string& bad  = m.bad;
+    auto         look = [&](const char* name, Sheet s, const char* words, double seconds, bool fix, const std::function<bool(const Live&)>& well = nullptr, const std::function<void(Sheet&, Live&)>& play = nullptr) {
+        m.look(name, std::move(s), words, seconds, fix, well, play);
     };
     auto example = [](const char* key) { return exampleNamed(key)->make(); };
     auto volts   = [](const Live& l, const char* part) { return l.across(placeOf(l.sheet(), part)); };
@@ -2923,7 +2999,7 @@ void testReview() {
         Sheet s = example("relay");
         s.erase({partOf(s, "D1").id});
         look("relay without a diode", s, "without a diode", 0.1, true, [&](const Live& l) { return l.limits(placeOf(l.sheet(), "Q1"))[1].most < 7.0; },
-             [](Sheet& t, Live& l) { partOf(t, "S1").pressed = true, l.update(t), l.run(0.1, 5.0), partOf(t, "S1").pressed = false, l.update(t), l.run(0.05, 5.0); });
+             [](Sheet& t, Live& l) { partOf(t, "S1").pressed = true, l.update(t), l.run(0.1, kPatience), partOf(t, "S1").pressed = false, l.update(t), l.run(0.05, kPatience); });
     }
     {
         Sheet s = example("motor");
@@ -3003,10 +3079,10 @@ void testReview() {
         look("a blinker at 12 V", s, "below its emitter", 1.0, false);
         partOf(s, "BT1").put("volts", 6.0);
         Live l;
-        l.window(1.0), l.update(s), l.run(3.0, 10.0);
+        l.window(1.0), l.update(s), l.run(3.0, kPatience);
         for (const Finding& f : review(l)) bad += " the blinker at 6 V: " + f.text;
     }
-    result(bad.empty(), "Mistakes are found, and the remedies help", say("%d kinds found, %d of them mended%s", found, mended, bad.c_str()));
+    result(bad.empty(), "Mistakes are found, and the remedies help", say("%d kinds found, %d of them mended%s", m.found, m.mended, bad.c_str()));
 }
 
 // Large circuits work like small ones, and those that are too large are refused in words.
@@ -3035,7 +3111,7 @@ void testLarge() {
     d.wire("BT1.+ 0,0 R1.1"), d.wire("R1.2 12,0 C1.1"), d.wire("C1.2 12,12 0,12 BT1.-"), d.ground(0, 12);
     const Sheet s = d.done();
     Live        l, twin;
-    for (Live* k : {&l, &twin}) k->window(1.0), k->update(s), k->run(0.4, 10.0);
+    for (Live* k : {&l, &twin}) k->window(1.0), k->update(s), k->run(0.4, kPatience);
     Sheet crowd = s;
     for (int i = 0; i < 1200; ++i) {
         Part p = makePart(Is::Pi5, {60 + 40 * (i % 40), 60 * (i / 40)});
@@ -3048,7 +3124,7 @@ void testLarge() {
     review(l);
     const Chart a = bode(crowd, 0, 10.0, 1e3, 11);
     l.update(s);
-    for (Live* k : {&l, &twin}) k->run(0.4, 10.0);  // (every change makes a first small step of its own, of less than a microsecond)
+    for (Live* k : {&l, &twin}) k->run(0.4, kPatience);  // (every change makes a first small step of its own, of less than a microsecond)
     const int    c   = placeOf(s, "C1");
     const double off = std::fabs(l.across(c) - twin.across(c)), closed = 9.0 * (1.0 - std::exp(-twin.time() / 1.0));
     result(d.trouble.empty() && went == 0.0 && why.find("too large to simulate") != std::string::npos && !a.error.empty() && l.error().empty() && std::fabs(l.time() - twin.time()) < 1e-5 && off < 1e-4 && std::fabs(twin.across(c) - closed) < 0.01,
@@ -3073,38 +3149,76 @@ void testLarge() {
     result(gave && small && std::fabs(x[1] - 1.0) + std::fabs(x[2] - 1.0) + std::fabs(x[3] - 1.0) < 1e-12, "Equations that are too dense are given up", say("600 unknowns, each with all others; then 3 are solved"));
 }
 
+// As many checks at a time as the computer has processors.
+class Seats {
+public:
+    void take() {
+        std::unique_lock<std::mutex> lock(door_);
+        free_.wait(lock, [this] { return seats_ > 0; });
+        --seats_;
+    }
+    void leave() {
+        {
+            const std::lock_guard<std::mutex> lock(door_);
+            ++seats_;
+        }
+        free_.notify_one();
+    }
+
+private:
+    std::mutex              door_;
+    std::condition_variable free_;
+    unsigned                seats_ = std::max(2u, std::thread::hardware_concurrency());
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
     std::printf("Circuit checks\n");
     std::printf("==============================\n");
+    Seats                                 seats;  // (goes after those who sit on them)
     std::vector<std::future<std::string>> checks;
     std::vector<std::pair<std::string, std::function<void()>>> all = {
-        {"matrix", testMatrix}, {"resistors", testResistors}, {"charging", testCharging}, {"ringing", testRinging}, {"sine", testSineAndResponse}, {"noise", testNoise}, {"coils", testCoils}, {"lines", testLines},
+        {"matrix", testCurves}, {"matrix", testMatrix}, {"resistors", testResistors}, {"charging", testCharging}, {"ringing", testRinging}, {"sine", testSineAndResponse}, {"noise", testNoise}, {"coils", testCoils}, {"lines", testLines},
         {"plates", testPlatesAndWires}, {"diodes", testDiodes}, {"rectifier", testRectifier}, {"transistors", testTransistors}, {"mosfets", testMosfets}, {"opamps", testOpAmps}, {"logic", testTimerAndLogic},
-        {"power", testPower}, {"motors", testMotors}, {"relay", testRelayLampFuse}, {"transformers", testTransformers}, {"battery", testBatteryAndHeat}, {"speaker", testSpeakerAndCrystal}, {"python", testPython}, {"sketch", testSketch}, {"programs", testPrograms}, {"greedy", testGreedy}, {"boards", testBoards}, {"limits", testBoardLimits}, {"catalogue", testCatalogue}, {"catalogue", testSoldValues},
+        {"power", testPower}, {"motors", testMotors}, {"relay", testRelayLampFuse}, {"transformers", testTransformers}, {"battery", testBatteryAndHeat}, {"speaker", testSpeakerAndCrystal}, {"python", testPython}, {"sketch", testSketch}, {"programs", testPrograms}, {"greedy", testGreedy}, {"boards", testBoards}, {"limits", testBoardLimits}, {"catalogue", testCatalogue}, {"catalogue", testSearch}, {"catalogue", testSoldValues},
         {"makers", testDiodeSheets}, {"makers", testTransistorSheets}, {"makers", testMosfetSheets}, {"makers", testChipSheets}, {"makers", testPowerSheets}, {"makers", testPinSheets},
         {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges},
-        {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview}, {"large", testLarge}};
-    const std::string wanted = argc > 1 ? argv[1] : "";  // one of them alone: circuit_tests.exe diodes
-    const bool        times  = wanted == "times";        // how long each took
-    gTable = wanted == "makers";
-    for (const auto& [name, check] : all) {
-        if (!wanted.empty() && !times && name != wanted) continue;
-        checks.push_back(std::async(std::launch::async, [check = check, name = name, times] {
-            std::string report;
-            tReport = &report;
-            const auto begin = std::chrono::steady_clock::now();
-            check();
-            if (times) report += say("         (%s: %.1f s)\n", name.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
-            return report;
-        }));
-    }
-    if (checks.empty()) {
-        std::printf("There is no check called '%s'. There are:", wanted.c_str());
-        for (const auto& one : all) std::printf(" %s", one.first.c_str());
+        {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview},
+        {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
+        {"boards", testPorts}, {"boards", testDimming}, {"boards", testBeside}, {"boards", testAnew}, {"boards", testBoardWords}, {"boards", testSideBySide}, {"kits", [] { testKits(0); }}, {"kits", [] { testKits(1); }}, {"kits", [] { testKits(2); }}, {"kitquick", testQuickKits}, {"kitfaults", testSerialTalks}, {"kitfaults", testKitFaults}, {"kitmistakes", testKitMistakes}, {"large", testLarge}};
+    std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
+    const bool            times = wanted.erase("times") > 0;  // how long each took
+    gTable = wanted.count("makers") > 0;
+    for (const std::string& name : wanted) {
+        if (std::any_of(all.begin(), all.end(), [&](const auto& one) { return one.first == name; })) continue;
+        std::printf("There is no check called '%s'. There are:", name.c_str());
+        std::set<std::string> told;
+        for (const auto& one : all)
+            if (told.insert(one.first).second) std::printf(" %s", one.first.c_str());
         std::printf("\n");
         return 1;
+    }
+    if (!wanted.empty()) all.erase(std::remove_if(all.begin(), all.end(), [&](const auto& one) { return wanted.count(one.first) == 0; }), all.end());
+    checks.resize(all.size());
+    std::vector<size_t> order(all.size());  // the longest begin first: nobody has to wait for them at the end
+    std::iota(order.begin(), order.end(), size_t{0});
+    const auto quick = [&](size_t k) {
+        static const char* const kLong[] = {"kitquick", "catalogue", "energy", "shown", "quick", "examples", "lines", "kitmistakes", "kitfaults", "programs", "greedy"};
+        return std::find(std::begin(kLong), std::end(kLong), all[k].first) - std::begin(kLong);
+    };
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return quick(a) < quick(b); });
+    for (const size_t k : order) {
+        checks[k] = std::async(std::launch::async, [check = all[k].second, name = all[k].first, times, &seats] {
+            std::string report;
+            tReport = &report;
+            seats.take();
+            const auto begin = std::chrono::steady_clock::now();
+            check();
+            seats.leave();
+            if (times) report += say("         (%s: %.1f s)\n", name.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+            return report;
+        });
     }
     for (std::future<std::string>& c : checks) {
         std::printf("%s", c.get().c_str());

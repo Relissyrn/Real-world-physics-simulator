@@ -8,11 +8,6 @@ namespace {
 
 constexpr float kRow = 26.0f;
 
-std::wstring lower(std::wstring s) {
-    if (!s.empty()) CharLowerBuffW(&s[0], static_cast<DWORD>(s.size()));
-    return s;
-}
-
 // What a part is called where there is little room.
 std::wstring shortName(ckt::Is is) {
     switch (is) {
@@ -39,6 +34,9 @@ std::wstring shortName(ckt::Is is) {
         case ckt::Is::PiZero: return L"Pi Zero 2 W";
         case ckt::Is::Pico: return L"Pico";
         case ckt::Is::Nano: return L"Nano";
+        case ckt::Is::Tft: return L"Colour LCD";
+        case ckt::Is::Damp: return L"DHT22";
+        case ckt::Is::Dallas: return L"DS18B20";
         default: return fromUtf8(ckt::kindOf(is).name);
     }
 }
@@ -588,26 +586,10 @@ void Lab::drawBar() {
 // ---- The shelf of parts ----------------------------------------------------------------------------------------------------
 // Those of the group chosen; or, while something is searched for, all that it fits, the closest first.
 std::vector<ckt::Is> Lab::tiles() const {
+    if (search_.find_first_not_of(L' ') != std::wstring::npos) return ckt::findKinds(toUtf8(search_));
     std::vector<ckt::Is> out;
-    const std::wstring   want = lower(search_);
-    if (want.find_first_not_of(L' ') == std::wstring::npos) {
-        for (int i = 0; i < ckt::kKinds; ++i)
-            if (ckt::kindOf(static_cast<ckt::Is>(i)).group == shelfGroup_) out.push_back(static_cast<ckt::Is>(i));
-        return out;
-    }
-    std::vector<std::pair<int, ckt::Is>> found;
-    for (int i = 0; i < ckt::kKinds; ++i) {
-        const ckt::Kind&   k    = ckt::kindOf(static_cast<ckt::Is>(i));
-        const std::wstring name = lower(fromUtf8(k.name));
-        const size_t       at   = name.find(want);
-        int                rank = at == 0 ? 0 : at != std::wstring::npos ? 1 : lower(fromUtf8(k.brief)).find(want) != std::wstring::npos ? 2 : -1;
-        for (const ckt::Model& m : k.models)
-            if (rank < 0 && lower(fromUtf8(m.name)).find(want) != std::wstring::npos) rank = 3;
-        if (rank < 0 && want.size() > 2 && lower(fromUtf8(k.about)).find(want) != std::wstring::npos) rank = 4;
-        if (rank >= 0) found.push_back({rank, k.is});
-    }
-    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& f : found) out.push_back(f.second);
+    for (int i = 0; i < ckt::kKinds; ++i)
+        if (ckt::kindOf(static_cast<ckt::Is>(i)).group == shelfGroup_) out.push_back(static_cast<ckt::Is>(i));
     return out;
 }
 
@@ -738,7 +720,7 @@ void Lab::drawMiniature(const ckt::Sheet& s, const Box& r) {
                 const ckt::Spot q = p.pin(static_cast<int>(i)), c = p.place(p.kind().pins[i].x > 0 ? 6 : -6, p.kind().pins[i].y);
                 if (ends.count(q)) a_.line({static_cast<float>(q.x) * kStep, static_cast<float>(q.y) * kStep}, {static_cast<float>(c.x) * kStep, static_cast<float>(c.y) * kStep}, hex(theme::kAccent, 0.85f), 1.8f * thick_, a_.roundStroke_);
             }
-        drawSymbol(p, -1, 1.0f, ckt::isBoard(p.is) || p.is == ckt::Is::Led || p.is == ckt::Is::Solar ? nullptr : &ink, true);
+        drawSymbol(p, -1, 1.0f, isCard(p.is) || p.is == ckt::Is::Led || p.is == ckt::Is::Solar ? nullptr : &ink, true);
     }
     thick_ = 1.0f;
     a_.dc_->SetTransform(was);

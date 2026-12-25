@@ -27,11 +27,13 @@ enum class Is {
     Lamp, Motor, Servo, Relay, Buzzer, Speaker, Ultrasonic,
     Coil, CoilPair, Plates, Wire, Line,
     Pi5, Pi4, PiZero, Pico, Uno, Nano, Esp32,
+    Oled, TextLcd, Climate, Motion, Lux, Clock, Volts16, Power, Dac12, Expander, Servos16, Memory,  // on an I²C bus
+    Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square,                  // on other wires
     kCount
 };
 constexpr int kKinds = static_cast<int>(Is::kCount);
 
-enum Group { gWiring, gBasic, gSource, gDiode, gTransistor, gChip, gComputer, gLoad, gField, kGroups };
+enum Group { gWiring, gBasic, gSource, gDiode, gTransistor, gChip, gComputer, gDisplay, gModule, gLoad, gField, kGroups };
 extern const char* const kGroupNames[kGroups];
 
 enum Scale {
@@ -81,6 +83,8 @@ struct Kind {
 
 const Kind& kindOf(Is is);
 const Kind* kindNamed(const std::string& key);
+// The kinds that somebody may mean who looks for these words, the closest first: by their names, by those of the components, by what they do.
+std::vector<Is> findKinds(const std::string& words);
 
 struct Spot {
     int  x = 0, y = 0;
@@ -115,6 +119,8 @@ struct Part {
 Part makePart(Is is, Spot at = {});
 bool applyModel(Part& p, const std::string& name);  // the values of a real component
 bool isBoard(Is is);
+bool isModule(Is is);  // a display, a sensor or the like that a computer talks to
+bool onTwoWires(Is is);  // such a one on an I²C bus
 double nearestE24(double value);                    // the closest value that resistors are sold with
 double stepE24(double value, int by);               // so many of those values further on
 

@@ -2,6 +2,7 @@
 //  circuit/live.cpp  -  a sheet that is switched on (see live.hpp)
 // =============================================================================
 #include "live.hpp"
+#include "curves.hpp"
 #include "devices.hpp"
 
 #include <algorithm>
@@ -418,10 +419,14 @@ Live::Means Live::meter(int part) const {
     return {sum[0], sum[1], sum[2], std::sqrt(std::max(0.0, sum[3])), std::sqrt(std::max(0.0, sum[4])), swings(0), swings(1)};
 }
 double Live::pinPeak(int part, int pin, double& amps) const {
-    const std::vector<float>& p = peaks_[static_cast<size_t>(part)].pins;
-    const size_t              k = 2 * static_cast<size_t>(pin);
-    amps = k + 1 < p.size() ? p[k + 1] : 0.0;
-    return k < p.size() ? p[k] : 0.0;
+    const auto&  p = peaks_[static_cast<size_t>(part)].pins;
+    const size_t k = static_cast<size_t>(pin);
+    amps = k < p.size() ? p[k].clamp : 0.0;
+    return k < p.size() ? p[k].volts : 0.0;
+}
+double Live::pinLoad(int part, int pin) const {
+    const auto& p = peaks_[static_cast<size_t>(part)].pins;
+    return static_cast<size_t>(pin) < p.size() ? p[static_cast<size_t>(pin)].load : 0.0;
 }
 // A current that jumps for a fraction of a nanosecond, such as the one that charges a coil's stray capacitance at a sharp
 // edge, has no width that a scope could show: like a real one, it is made for changes up to a certain quickness. (Voltages
@@ -455,13 +460,16 @@ void Live::sample() {
         p.sum.watts    = p.sum.watts * fade + w * power;
         if (isBoard(sheet_.parts[i].is)) {
             const Board& b = boardOf(sheet_.parts[i].is);
-            p.pins.resize(2 * b.pins.size());
-            const double g = volts(part, bottomOf(sheet_.parts[i]));
+            p.pins.resize(b.pins.size());
+            const double g = volts(part, bottomOf(sheet_.parts[i])), lasts = 1.0 - std::exp(-h / 1e-3);
             for (size_t k = 0; k < b.pins.size(); ++k) {
                 if (nets_.loose[i][k] || h <= 0.0) continue;
-                const double high = volts(part, static_cast<int>(k)) - g;
-                p.pins[2 * k]     = std::max(p.pins[2 * k], static_cast<float>(high));
-                if (high > b.logic + 0.4) p.pins[2 * k + 1] = std::max(p.pins[2 * k + 1], static_cast<float>(amps(part, static_cast<int>(k))));
+                Peak::Pin&   q    = p.pins[k];
+                const double high = volts(part, static_cast<int>(k)) - g, takes = amps(part, static_cast<int>(k));
+                q.volts = std::max(q.volts, static_cast<float>(high));
+                if (high > b.logic + 0.4) q.clamp = std::max(q.clamp, static_cast<float>(takes));
+                q.flow += static_cast<float>((std::fabs(takes) - q.flow) * lasts);
+                q.load = std::max(static_cast<float>(q.load * fade), q.flow);
             }
         }
         if (engine_->time() > window_) p.most = std::max(p.most, p.mean);
@@ -647,6 +655,7 @@ void Live::build(bool keep) {
     fresh_.clear();
     sparks_.clear();
     engine_                   = std::make_unique<Engine>();
+    hub_                      = std::make_unique<Hub>();
     engine_->accuracy.longest = window_ / 400.0;
     const double air          = sheet_.option("celsius", 25.0);
     device_.assign(sheet_.parts.size(), -1);
@@ -660,16 +669,15 @@ void Live::build(bool keep) {
         std::unique_ptr<Device> d = makeDevice(r);
         d->part = p.id, d->ambient = air;
         d->set(r);
-        std::vector<int> at = nets_.pins[i];
-        Computer*        c  = computerOf(d.get());
-        if (c) {
-            std::vector<char> used(at.size());
-            for (size_t k = 0; k < at.size(); ++k) {
-                used[k] = !nets_.loose[i][k];
-                if (!used[k]) at[k] = 0;
-            }
-            c->wired(used);
+        d->join(*hub_);
+        std::vector<int>  at = nets_.pins[i];
+        std::vector<char> used(at.size());
+        Computer*         c  = computerOf(d.get());
+        for (size_t k = 0; k < at.size(); ++k) {
+            used[k] = !nets_.loose[i][k];
+            if (c && !used[k]) at[k] = 0;
         }
+        d->wired(used);
         device_[i] = engine_->add(std::move(d), at);
         if (c) engine_->addAgent(c, device_[i]);
         const auto it = before.find(p.id);
@@ -709,6 +717,7 @@ void Live::build(bool keep) {
                 for (size_t j = 0; j < oldPlace.size() && j < peaks_.size(); ++j)
                     if (oldPlace[j] == kept[static_cast<size_t>(device_[i])]) peaks[i] = peaks_[j];
     peaks_.swap(peaks);
+    lookAround();
 }
 
 void Live::settleDown() {
@@ -739,13 +748,15 @@ void Live::update(const Sheet& s) {
             if (!d.fits(r)) same = false;
             else d.set(r), touched = true;
             peaks_[i] = Peak{};
+            // (A sensor may be warmed up without its bus becoming another one.)
+            if (i < carries_.size() && carries_[i] && (!isModule(b.is) || a.get("pull") != b.get("pull"))) hub_->renew();
         }
         for (size_t w = 0; same && nets_.apart && w < sheet_.wires.size(); ++w) {
             if (was.length(was.wires[w]) == sheet_.length(sheet_.wires[w])) continue;
             Part q = makePart(Is::Wire);
             q.put("metres", sheet_.length(sheet_.wires[w]) * kStep), q.put("diameter", kCable);
             engine_->device(wireDevice_[w]).set(q);
-            touched = true;
+            touched = true, hub_->renew();
         }
     }
     if (!same) build(engine_ != nullptr), touched = true;
@@ -753,6 +764,7 @@ void Live::update(const Sheet& s) {
     if (touched) settleDown(), eye_ = Eye{}, books_ = Books{};
     weave();
     retrace();
+    lookAround();
     measureWires();
 }
 void Live::restart() {
@@ -794,10 +806,106 @@ void Live::forget() { std::fill(peaks_.begin(), peaks_.end(), Peak{}); }
 void Live::window(double seconds) {
     window_ = seconds;
     if (engine_) engine_->accuracy.longest = window_ / 400.0;
+    lookAround();
+}
+
+// A bus may only be used in one go, instead of edge by edge, if nobody would miss the edges: neither a probe nor a part that
+// is no part of a bus, such as a counter or an LED.
+void Live::lookAround() {
+    if (!engine_ || device_.size() != sheet_.parts.size()) return;
+    std::vector<std::vector<std::pair<int, int>>> on(static_cast<size_t>(nets_.count) + 1);  // by net: the parts and pins there
+    // A supply; a probe looks at it; a part that only tells high from low hangs there, or one that needs its voltage exactly.
+    std::vector<char> firm(static_cast<size_t>(nets_.count) + 1, 0), seen(firm), logic(firm), exact(firm);
+    firm[0] = 1;
+    for (size_t i = 0; i < sheet_.parts.size(); ++i) {
+        const Part& p = sheet_.parts[i];
+        for (size_t k = 0; k < nets_.pins[i].size(); ++k) {
+            const size_t n = static_cast<size_t>(nets_.pins[i][k]);
+            on[n].emplace_back(static_cast<int>(i), static_cast<int>(k));
+            if (givesEnergy(p.is) && !isBoard(p.is)) firm[n] = 1;
+            if (isBoard(p.is) && boardOf(p.is).pins[k].foot != Foot::Gpio && !nets_.loose[i][k]) firm[n] = 1;
+            if (p.is == Is::Probe || p.trace != 0) seen[n] = 1;
+            if (const Device* d = device(static_cast<int>(i)); d && d->digital(static_cast<int>(k))) logic[n] = 1;
+            else if (p.is != Is::Resistor && p.is != Is::Wire && p.is != Is::Switch && p.is != Is::Button && p.is != Is::Label && !isBoard(p.is)) exact[n] = 1;
+        }
+    }
+    for (size_t n = 1; n < logic.size(); ++n) logic[n] = logic[n] && !exact[n] && !seen[n] && !firm[n];
+    engine_->ease(logic);
+    partners_.assign(sheet_.parts.size(), {});
+    carries_.assign(sheet_.parts.size(), 0);
+    glimpses_.clear();
+    for (size_t i = 0; i < sheet_.parts.size(); ++i) {
+        Computer* c = computer(static_cast<int>(i));
+        if (!c) continue;
+        std::vector<int>& mates = partners_[i];
+        std::vector<double> looks(nets_.pins[i].size(), 0.0);
+        std::vector<char>   lonely(nets_.pins[i].size(), 1);
+        std::vector<std::vector<Listener*>> there(nets_.pins[i].size());
+        for (size_t k = 0; k < looks.size(); ++k) {
+            if (nets_.loose[i][k] || boardOf(sheet_.parts[i].is).pins[k].gpio < 0) continue;
+            // From net to net, through what only passes a signal on.
+            std::vector<int> ways{nets_.pins[i][k]};
+            char             bus = 0;
+            for (size_t w = 0; w < ways.size() && w < 40; ++w) {
+                const size_t n = static_cast<size_t>(ways[w]);
+                if (seen[n]) looks[k] = window_, glimpses_.push_back({ways[w], static_cast<int>(i), static_cast<int>(k)});
+                for (const auto& [part, pin] : on[n]) {
+                    const Part& p     = sheet_.parts[static_cast<size_t>(part)];
+                    int         other = -1;
+                    if (const int at = deviceOf(part); at >= 0 && part != static_cast<int>(i))
+                        if (Listener* who = dynamic_cast<Listener*>(&engine_->device(at)); who && std::find(there[k].begin(), there[k].end(), who) == there[k].end()) {
+                            there[k].push_back(who);
+                            if (!who->speaks() || (bus && bus != who->speaks())) lonely[k] = 0;
+                            bus = who->speaks();
+                            if (std::find(mates.begin(), mates.end(), part) == mates.end()) mates.push_back(part);
+                        }
+                    switch (p.is) {
+                        case Is::Resistor: case Is::Inductor: case Is::Switch: case Is::Button: case Is::Fuse: case Is::Wire: other = 1 - pin; break;
+                        case Is::Nmos: case Is::Pmos: other = p.kind().pin(pin == p.kind().pin("D") ? "S" : "D"); break;
+                        case Is::Capacitor: case Is::Diode: case Is::Zener: case Is::Probe: case Is::Voltmeter: case Is::Label: case Is::Note: case Is::Ground: break;
+                        default:
+                            if (isBoard(p.is) ? (part != static_cast<int>(i) || pin != static_cast<int>(k)) && boardOf(p.is).pins[static_cast<size_t>(pin)].foot == Foot::Gpio
+                                              : !isModule(p.is) && p.is != Is::Adc) lonely[k] = 0;  // (another pin of a computer sees every edge)
+                    }
+                    if (other < 0 || other >= static_cast<int>(nets_.pins[static_cast<size_t>(part)].size())) continue;
+                    const int to = nets_.pins[static_cast<size_t>(part)][static_cast<size_t>(other)];
+                    if (!firm[static_cast<size_t>(to)] && std::find(ways.begin(), ways.end(), to) == ways.end()) ways.push_back(to);
+                }
+            }
+            if (there[k].empty()) continue;
+            for (int n : ways)
+                for (const auto& q : on[static_cast<size_t>(n)]) carries_[static_cast<size_t>(q.first)] = 1;
+        }
+        c->watched(looks, lonely, there);
+    }
+}
+
+double Live::hidden(int net) const {
+    double each = 0.0;
+    for (const Glimpse& g : glimpses_)
+        if (const Computer* c = g.net == net ? computer(g.part) : nullptr) each = std::max(each, c->hidden(g.pin, time()));
+    return each;
+}
+
+double Live::blind() const {
+    double rest = 0.0;
+    for (const Glimpse& g : glimpses_)
+        if (const Computer* c = computer(g.part)) rest = std::max(rest, c->blind(g.pin, time()));
+    return rest;
+}
+void Live::skip(double budget) {
+    const double rest = blind();
+    if (rest <= 0.0) return;
+    double&      longest = engine_->accuracy.longest;
+    const double was     = longest;
+    longest              = std::max(was, 0.02 * rest);
+    run(rest, budget);
+    longest = was;
 }
 
 double Live::run(double seconds, double budget) {
     if (!engine_ || engine_->count() == 0 || !error().empty()) return 0.0;
+    const Dust   swept;
     const auto   begun = std::chrono::steady_clock::now();
     const double from = engine_->time(), until = from + seconds;
     if (books_.source.size() != static_cast<size_t>(engine_->count())) {

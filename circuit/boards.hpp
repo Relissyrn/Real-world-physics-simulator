@@ -13,6 +13,7 @@
 // =============================================================================
 #pragma once
 
+#include "bus.hpp"
 #include "devices.hpp"
 #include "engine.hpp"
 #include "script.hpp"
@@ -55,6 +56,8 @@ struct Board {
     double                 ohms = 40.0;         // of an output
     double                 pull = 50e3;         // Ω of the pull-ups and pull-downs
     double                 fixed = 0.0;         // Ω of the pull-ups that are soldered to GPIO 2 and 3; 0: none
+    int                    usbIn = -1;          // the GPIO that the USB chip speaks to: 1 kΩ away from it is an output that rests at the logic's voltage
+    int                    usbOut = -1;         // and the one where a sketch's Serial also goes out
     int                    pullsUp = -1, pullsDown = -1;  // when nothing has set them: GPIOs up to pullsUp are pulled up, those up to pullsDown down
     double                 pinAmps = 0.016;     // A: what a pin may carry
     double                 pinMost = 0.030;     // A: above it does not live long
@@ -77,7 +80,7 @@ const Board&              boardOf(Is is);
 
 // What a pin is doing, for the picture.
 struct PinLook {
-    enum Mode { Free, Input, Output, Pwm, Analog } mode = Free;
+    enum Mode { Free, Input, Output, Pwm, Analog, Drain, Wave } mode = Free;  // Drain: it pulls down or lets go; Wave: a signal of its own, such as a serial port's
     PinHost::Pull pull = PinHost::None;
     bool          high = false;
     double        duty = 0.0, hertz = 0.0;
@@ -87,7 +90,7 @@ struct PinLook {
 class Computer : public Device, public Engine::Agent {
 public:
     // Which of its pins something is connected to: the others are left out of the equations. Before Engine::build().
-    virtual void               wired(const std::vector<char>& pins) = 0;
+    void                       wired(const std::vector<char>& pins) override = 0;
     virtual const Program&     program() const = 0;
     virtual void               type(const std::string& line) = 0;  // into its console
     virtual void               interrupt() = 0;                    // Ctrl+C
@@ -98,7 +101,16 @@ public:
     virtual int                restarts() const = 0;               // because its supply broke down
     virtual double             lowest() const = 0;                 // V: the smallest voltage of its 5 V rail so far, once it was on
     virtual PinLook            look(int pin) const = 0;
+    virtual bool               listens(int gpio) const = 0;  // a serial port of the program does, at this pin
     virtual double             light() const = 0;                  // of the LED on the board, 0 to 1
+    // By pin: how much time a scope shows that looks at its wire (0: none does), and whether nothing hangs there but parts
+    // that belong to a bus; and which of these parts.
+    virtual void               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<std::vector<Listener*>>& there) = 0;
+    // A scope looks at this pin's wire, but bytes have just gone by without their edges: how long each of them took (s). 0: no.
+    virtual double             hidden(int pin, double now) const = 0;
+    // It looks so closely that it is to see every edge, but a message is still on its way without them: for how long (s). 0: no.
+    virtual double             blind(int pin, double now) const = 0;
+    virtual const std::deque<Spoken>& spoken() const = 0;          // the newest conversations over its buses
 };
 inline Computer* computerOf(Device* d) { return dynamic_cast<Computer*>(d); }
 inline const Computer* computerOf(const Device* d) { return dynamic_cast<const Computer*>(d); }

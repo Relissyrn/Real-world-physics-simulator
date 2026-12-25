@@ -18,6 +18,7 @@
 // =============================================================================
 #include "parts.hpp"
 #include "boards.hpp"
+#include "modules.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +26,7 @@
 
 namespace ckt {
 
-const char* const kGroupNames[kGroups] = {"Wiring", "Basics", "Sources", "Diodes", "Transistors", "Chips", "Computers", "Loads", "Fields"};
+const char* const kGroupNames[kGroups] = {"Wiring", "Basics", "Sources", "Diodes", "Transistors", "Chips", "Computers", "Displays", "Modules", "Loads", "Fields"};
 
 namespace {
 
@@ -558,6 +559,7 @@ std::vector<Kind> makeCatalogue() {
 
     // ---- Computers -------------------------------------------------------------------------------------------------
     for (const Board& b : boards()) k.push_back(boardKind(b));
+    for (Kind& m : moduleKinds()) k.push_back(std::move(m));
     // In the order of the numbers of the kinds.
     std::sort(k.begin(), k.end(), [](const Kind& a, const Kind& b) { return a.is < b.is; });
     return k;
@@ -588,6 +590,8 @@ const Kind* kindNamed(const std::string& key) {
     return nullptr;
 }
 bool isBoard(Is is) { return is >= Is::Pi5 && is <= Is::Esp32; }
+bool isModule(Is is) { return is >= Is::Oled && is <= Is::Square; }
+bool onTwoWires(Is is) { return is >= Is::Oled && is <= Is::Memory; }
 
 double Part::get(const char* key) const {
     const int i = kind().field(key);

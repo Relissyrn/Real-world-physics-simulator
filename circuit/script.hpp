@@ -10,11 +10,14 @@
 //  instructions, while a program sleeps, waits for a button or has to wait until
 //  the circuit has caught up.
 //
-//  Python: functions, classes, closures, exceptions, f-strings, lists, dicts,
-//  comprehensions; the modules time, math, random, signal, threading, gpiozero,
-//  RPi.GPIO and machine. C++: functions, arrays, String, all the integer types
-//  with their real width (an int of an Uno overflows at 32767), Serial, Servo,
-//  tone, interrupts. What is not supported is reported with its line.
+//  Python: functions, classes, closures, exceptions, f-strings, lists, dicts, sets,
+//  comprehensions; the modules time, math, random, struct, signal, threading,
+//  gpiozero, RPi.GPIO and machine. C++: functions, classes, pointers, arrays,
+//  String, all the integer types with their real width (an int of an Uno overflows
+//  at 32767), Serial, Servo, tone, interrupts, the port registers of an Uno, the
+//  tasks and timers of an ESP32. The libraries of the usual sensors, displays and
+//  modules are programs too (books*.cpp). What is not supported is reported with
+//  its line.
 // =============================================================================
 #pragma once
 
@@ -34,6 +37,38 @@ enum class Language { Python, MicroPython, Arduino };
 struct ScriptError {
     int         line = 0;
     std::string text;
+};
+
+class Hub;       // bus.hpp
+class Listener;
+struct Heard {   // a byte that came in at a serial port
+    double at     = 0.0;
+    int    byte   = 0;
+    bool   broken = false;  // it had no end where there should have been one: another speed, or noise
+};
+
+struct Listening {        // how a serial port listens
+    int    gpio   = -1;   // -1: not at all
+    double baud   = 9600.0;
+    int    bits   = 8;
+    int    parity = 0;    // 0 none, 1 odd, 2 even
+    size_t room   = 256;  // so many bytes wait until the program fetches them; what comes then is lost
+};
+struct Inbox {
+    std::deque<Heard> got;
+    bool              lost = false;
+};
+
+struct Spoken {  // a conversation over a bus, for whoever wants to see them listed
+    double      at;
+    char        bus;             // 'I' I²C, 'S' SPI, 'U' a serial port, 'L' a string of lights, 'O' one wire
+    int         pin;             // SDA, or the one that the data go out of
+    int         address;         // of a serial port: its speed; of SPI: the pin of the chip select, or -1
+    bool        read;
+    int         end;             // 0: fine, 1: nobody answered, 2: a byte was refused, 3: the bus was stuck; of a serial port, 1: broken
+    std::string bytes;           // the first ones
+    size_t      size = 0;        // how many there were
+    const Listener* who = nullptr;  // whom it was with, if that is known: only to be compared, it may be gone
 };
 
 // The pins as the machine sees them. Times are seconds of the circuit's time; what changes a pin says so (true) if the
@@ -58,7 +93,39 @@ public:
     virtual double seen() const = 0;                          // up to which time the circuit can be looked at now
     virtual bool   level(int gpio, double at) = 0;
     virtual double share(int gpio, double at) = 0;            // of the converter's range, 0 to 1
+    virtual double volts(int gpio, double at) { return 5.0 * share(gpio, at); }  // to its ground
     virtual double edge(int gpio, bool rising, double from, double to) = 0;  // when it next changes that way, or kNever
+    // ---- For buses
+    // An open drain: it pulls the pin to ground, or lets go of it, and a pull-up makes it high.
+    virtual bool   drain(int gpio, bool low, Pull pull, double at) { return low ? output(gpio, false, at) : input(gpio, pull, at); }
+    // A signal that is known beforehand: at each of these times the pin changes. What was to come before goes on first.
+    virtual bool   wave(int gpio, bool first, const std::vector<double>& edges, double at) { return output(gpio, (edges.size() % 2 != 0) != first, at); }
+    virtual void   later(double at, double now, std::function<void()> what) { (void)at, (void)now, what(); }  // when the circuit has got there
+    virtual Hub*   hub() { return nullptr; }                                  // where it meets the parts that it talks to
+    virtual const std::vector<Listener*>& at(int gpio) const {                // which of them its wires lead to from this pin
+        static const std::vector<Listener*> none;
+        return (void)gpio, none;
+    }
+    // Nobody would miss single edges at this pin that are so close together: no probe looks at them, and nothing hangs on the
+    // wire but parts that belong to a bus.
+    virtual bool   quick(int gpio, double seconds) const { return (void)gpio, (void)seconds, false; }
+    // And now bytes do go by at this pin without their edges, each in so many seconds, from 'at' until 'ends'.
+    virtual void   hurries(int gpio, double seconds, double at, double ends) { (void)gpio, (void)seconds, (void)at, (void)ends; }
+    // Serial ports (0 to 3): from now on the port keeps what comes in at a pin, byte by byte.
+    virtual void   hearken(int port, const Listening& how, double at) { (void)port, (void)how, (void)at; }
+    // It listens on up to 'to', or 'next': until one more byte has come. Gives the time that it has got to: less than 'to' if
+    // the circuit is not that far.
+    virtual double listen(int port, double to, bool next) { return (void)port, (void)next, to; }
+    virtual Inbox* heard(int port) { return (void)port, nullptr; }
+    virtual bool   wired(int gpio) const { return (void)gpio, false; }        // something is connected to this pin
+    virtual void   spoke(Spoken what) { (void)what; }
+    // The computer starts anew, as after its reset button.
+    virtual void   reboot(double at) { (void)at; }
+    // What the computer still knows after a restart (an EEPROM): empty until something is written there.
+    virtual std::string& stored() { return stored_; }
+
+private:
+    std::string stored_;
 };
 
 // How quick the computer is.
@@ -71,6 +138,9 @@ struct Pace {
     int    adcBits     = 10;      // of analogRead
     double volts       = 5.0;     // of the pins and the converter
     double boot        = 0.0;     // s: from power to the program's first line
+    const char* board  = "UNO";   // as Arduino's own words for boards end: ARDUINO_AVR_UNO
+    int    pwmRange    = 0;       // what stands for "all the time" in analogWrite, if a sketch has said so
+    double pwmHertz    = 0.0;     // and how fast it goes on and off; 0: the pin's own way
 };
 
 class Machine;  // the virtual machine (script.cpp)
@@ -96,12 +166,16 @@ public:
     // What it has printed so far (the newest part of it), and how many characters it was in all.
     const std::string& printed() const;
     long long          printedInAll() const;
+    void               goesOn(const std::string& said, long long inAll);  // what its forerunner printed stays in the console
     // The program's own variables, to look at: name and value.
     std::vector<std::pair<std::string, std::string>> variables() const;
 
 private:
     std::unique_ptr<Machine> m_;
 };
+
+// The names under which a program can import (or include) the libraries that are written here.
+std::vector<std::string> librariesFor(Language language);
 
 // For the editor: what each byte of a line is. 'state' is handed on from line to line (a text or a comment may go on); it
 // begins as 0.

@@ -385,10 +385,11 @@ it was left, and `E` or `Esc` goes back to it.
 
 ![The circuit lab: a Raspberry Pi 4 asks an A/D converter how warm a thermistor is. The scope shows the clock of its bus and the ten bits of the answer, 1001000110 = 582: 582/1023 of 3.3 V are the 1.88 V at the sensor](screenshot_lab.png)
 
-`G` shows 26 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
-amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, and seven with
-mini-computers. Each says what there is to see in it and what to try. The shelf has 67 kinds of parts, and 133 real
-components to choose for them:
+`G` shows 38 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
+amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, and 19 with
+mini-computers: a weather station, a clock, a spirit level, a ring of lights, a running text, a dial on a colour display,
+a GPS receiver, two computers that talk to each other. Each says what there is to see in it and what to try. The shelf
+has 90 kinds of parts, and 133 real components to choose for them:
 
 | Shelf | Parts |
 |---|---|
@@ -399,6 +400,8 @@ components to choose for them:
 | Transistors | 2N3904, 2N3906, BC547B, BC557B, 2N2222A, BD139, BD140, TIP31C, TIP32C; the MOSFETs IRLZ44N, 2N7000, AO3400A, IRF540N, AO3401A, IRF9540N, BS250 |
 | Chips | op-amps (LM358, MCP6002, TL072, NE5532, LM741), a comparator, the 555, voltage regulators (7805, 7812, AMS1117-3.3, LM317, LP2950), logic gates and flip-flops (74HC, 74LVC, CD4000), motor drivers (DRV8833, L298N, L293D, TB6612FNG), an A/D converter (MCP3008) |
 | Computers | Raspberry Pi 5, 4 and Zero 2 W, Raspberry Pi Pico, Arduino Uno and Nano, ESP32 |
+| Displays | an OLED (SSD1306), text displays with two and four lines (HD44780), a colour display (ST7735), an LED square, a banner and eight digits (MAX7219), four digits (TM1637), and strips, rings and squares of lights that each have their own colour (WS2812B) |
+| Modules | climate (BME280), warmth and damp (DHT22, DHT11), a thermometer (DS18B20), tilt and turning (MPU-6050), light (BH1750), a clock (DS3231), a GPS receiver (NEO-6M), a power meter (INA219), converters (ADS1115, MCP4725), a servo driver (PCA9685), more pins (PCF8574), a memory (AT24C256) |
 | Loads | lamps, DC motors, servos, relays, a buzzer, a loudspeaker, an ultrasonic distance sensor |
 | Fields | coils, two coupled coils, plates and wires, all computed from their shape, and cables that waves run along |
 
@@ -424,18 +427,39 @@ part:
 | Sweep (`4`) | The settled circuit while one value, or the temperature of the air, is turned from end to end: a transistor's curves, for example |
 | Noise (`5`) | The noise at a trace, from the warmth of the resistors and the grains of the currents, and which parts it comes from |
 
-**Mini-computers.** Pick a computer to see its program, its pins and its supply. A Raspberry Pi runs Python with
-`gpiozero`, `RPi.GPIO` and `spidev`; a Pico and an ESP32 run MicroPython or Arduino's C++; an Uno and a Nano run
-Arduino's C++. The program goes on step by step with the circuit, as fast as it would on the real board, and the line
-it is at is marked. A pin is not a number but a transistor with a resistance and a limit: what a program switches on, a
-current out of that pin has to drive. 5 V on a pin of a Raspberry Pi destroys the pin, and a motor that pulls the
-supply down makes the computer start again. The console under the program shows what it prints and takes what you type,
-and mistakes are told with their line.
+**Mini-computers.** Pick a computer to see its program, its pins, its buses and its supply. A Raspberry Pi runs Python; a
+Pico and an ESP32 run MicroPython or Arduino's C++; an Uno and a Nano run Arduino's C++. The program goes on step by step
+with the circuit, as fast as it would on the real board, and the line it is at is marked. A pin is not a number but a
+transistor with a resistance and a limit: what a program switches on, a current out of that pin has to drive. 5 V on a pin
+of a Raspberry Pi destroys the pin, and a motor that pulls the supply down makes the computer start again. The console
+under the program shows what it prints and takes what you type, and mistakes are told with their line.
+
+A program is written as for the real board, with the libraries that people use there:
+
+| | Raspberry Pi (Python) | Pico, ESP32 (MicroPython) | Uno, Nano, Pico, ESP32 (C++) |
+|---|---|---|---|
+| Pins, PWM, analog inputs | `gpiozero`, `RPi.GPIO`, `digitalio` | `machine` | `digitalWrite`, `analogRead`, `tone`, `Servo` … |
+| I²C | `smbus2`, `busio` | `machine.I2C`, `SoftI2C` | `Wire` |
+| SPI | `spidev`, `busio` | `machine.SPI`, `SoftSPI` | `SPI` |
+| Serial ports | `serial` | `machine.UART` | `Serial`, `Serial1`, `Serial2`, `SoftwareSerial` |
+| One wire, light strips | `adafruit_dht`, `w1thermsensor`, `neopixel`, `rpi_ws281x` | `dht`, `onewire`, `ds18x20`, `neopixel` | `DHT`, `OneWire`, `DallasTemperature`, `Adafruit_NeoPixel` |
+| Displays | `luma.oled`, `luma.lcd`, `luma.led_matrix`, `adafruit_ssd1306`, `RPLCD`, `PIL` | `ssd1306`, `ST7735`, `max7219`, `tm1637`, `pico_i2c_lcd`, `framebuf` | `Adafruit_SSD1306`, `Adafruit_ST7735`, `LiquidCrystal_I2C`, `LedControl`, `MD_Parola`, `TM1637Display` |
+| Sensors, clocks … | Adafruit's CircuitPython libraries, `bme280`, `mpu6050`, `ina219`, `pynmea2` … | `bme280`, `imu`, `ds3231`, `ads1x15`, `micropyGPS` … | `Adafruit_BME280`, `MPU6050_light`, `RTClib`, `Adafruit_ADS1X15`, `TinyGPS++` … |
+| Side by side | `threading` | `_thread`, `Timer` | the Pico's `loop1()`, an ESP32's tasks and timers, `Ticker`, `TimerOne`; an Uno's port registers (`PORTB` …) |
+
+They talk over the wires. A computer pulls the lines of its bus low and lets them go, bit by bit, a module answers in the
+same way, and without a pull-up, with a wrong address, with crossed lines or at the wrong speed they do not understand each
+other. A display shows what has reached its memory. The tab *Buses* lists who is there and what a computer has said and
+heard, byte by byte, and the scope draws the edges themselves; when it shows too long a time for single bits, *Show the
+bits* takes you to them.
+
+![A weather station: a Pico reads a BME280 and writes on an OLED display, over the same two wires. The scope shows 200 µs of their clock and data, and the tab Buses says what was asked and answered](screenshot_buses.png)
 
 **When it goes wrong.** Parts have limits: they get hot, burn out and break through. *Checked for mistakes* on the
 panel says what is wrong and why (an LED without a resistor, a chip without a supply, a coil that is switched off
-without a diode, two outputs joined, a short circuit, 5 V at a 3.3 V pin …), and many of its findings have a button
-that puts them right: it adds the missing part and wires it.
+without a diode, two outputs joined, a short circuit, 5 V at a 3.3 V pin, a bus without pull-ups, SDA and SCL swapped,
+nobody at the address that a program asks, a program that listens at another speed than a module speaks …), and many of
+its findings have a button that puts them right: it adds the missing part and wires it.
 
 **Keeping it.** `Ctrl`+`S` saves the circuit as a small text file (`.circuit`), and `Ctrl`+`C` copies what is picked as
 text, to paste into another circuit or a message. *More* exports the circuit for SPICE (ngspice, LTspice) and the
@@ -926,6 +950,15 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
   hysteresis and two protection diodes, and the USB cable, the regulator and the rails with their capacitors are
   simulated too. Numbers are as large and as exact as on the real board: 16 bits for an Uno's `int`, 32 for its decimals
   and for MicroPython's.
+* **What they say to modules and displays** goes over the wires as voltages. The ports of a computer pull their pins low
+  and high at the times that their own clocks give, and a module follows the edges as its data sheet says: it knows its
+  registers and commands, answers with the resistance of its own transistors, and measures what is there, so that a
+  converter reads the voltage at its input and a power meter the current through it. A library is a program of its own
+  above that. Its texts are written for the simulator, with the names and the behaviour of the real one. Millions of edges
+  a second would be slow, so once a bus has shown over the wires that everybody on it understands every byte, long
+  conversations on I²C, SPI and light strips are handed over whole, in exactly the time that they take over the wires.
+  Every change of the circuit, and every second, is a reason to prove it anew, and a scope that looks closely sees every
+  bit. *Buses: Edge by edge* in the values of a computer computes them all.
 
 `circuit_tests.exe` checks this in less than a minute; named parts run on their own (`circuit_tests.exe diodes noise`).
 These are the latest results:
@@ -933,8 +966,8 @@ These are the latest results:
 | Law | What is checked | Result |
 |---|---|---|
 | Ohm, Kirchhoff | a cube and an endless ladder of resistors | 833.3333 Ω (5/6 of 1 kΩ) and 1.6180350 Ω (the golden ratio, 1.6180340) |
-| Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 0.05 µA, and what all parts take within 0.02 µW (with computers 2 and 0.09), for each ampere and watt where there are more |
-| Conservation of energy | the 142 parts of the 26 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.19 %; the whole circuit within 0.002 % |
+| Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 0.05 µA, and what all parts take within 0.02 µW (with computers 0.8 and 0.07), for each ampere and watt where there are more |
+| Conservation of energy | the 198 parts of the 38 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.19 %; the whole circuit within 0.002 % |
 | Q = CU, U = L dI/dt | a capacitor charges; a coil, a capacitor and a resistor ring down | within 0.0003 V of 5 V; 25.01 µJ given = 12.52 µJ of heat + 12.51 µJ in the fields |
 | Faraday's induction | a transformer 10 : 1; a coil with 49 mJ in its field is cut off | 10.0000 : 1, and 8 Ω behind it look like 799.9 Ω; the coil makes a spark at 8 kV, or 11.9 V with a diode |
 | Biot and Savart | the field in the middle of a square of wire, 10 cm wide, at 1 A | 11.3137 µT (exact: 11.3137) |
@@ -948,9 +981,16 @@ These are the latest results:
 | Frequency response | an RC filter; a resonant circuit from 100 Hz to 10 MHz | 0.707106 and −45.0000° at the corner; within 0.0003 of R/(R + jωL + 1/jωC) |
 | Motors | speed, starting current, run-up, load | 9600 rpm, 1.47 A, 28 ms, 5628 rpm at 3 mN·m, as in the formulas |
 | Heat | a lamp, a fuse, a resistor | the cold filament takes 14 times its current; a 1 A fuse melts after 26.6 ms at 3 A; 2.5 W burn a ¼ W resistor in 1.9 s |
-| Programs | Python, MicroPython, Arduino's C++ | 23 programs print 1241 lines as the real thing does: CPython 3.11, g++, and for an Uno and MicroPython the rules of the C++ standard and of the makers' sources; of 17 programs with a mistake, each is told with its line |
+| Programs | Python, MicroPython, Arduino's C++ | 41 programs print 1892 lines as the real thing does: CPython 3.11, g++, and for an Uno and MicroPython the rules of the C++ standard and of the makers' sources; of 17 programs with a mistake, each is told with its line |
+| Buses | I²C, SPI, serial ports, light strips, 1-Wire and a DHT22's wire, read back from the voltages on the wires alone | every byte, mark, parity bit and check sum is right, and the times keep to the makers' data sheets; an edge on an I²C line rises as its R and C say, within 1.1 % |
+| Modules and displays | 23 of them, each at a Raspberry Pi, at a Pico and at an Uno, with programs like those that people write | what they measure and show is what the program reads and says, and every dot of every display is right; what the data sheets say in passing holds too, such as commands that are lost, or that a servo's pulse is never cut short |
+| Conversations in one go | 31 programs, whose conversations are also computed edge by edge | the same results in the same time (within 0.001 %), with 60 thousand steps instead of 864 thousand |
+| Two computers | a Pico asks an ESP32 over a serial line, and a Raspberry Pi with 3.3 V an Uno with 5 V | 40 questions, 40 right answers; at another speed, or with a parity bit too many, it breaks as it should |
+| Faults | a line comes off, a short circuit, nobody at the address, a sensor unplugged | the errors that the real libraries give, and afterwards it works again |
+| Libraries | 41 for sketches, 32 of MicroPython, 71 of Python | none minds another one, whichever comes first |
+| What the boards do themselves | an Uno's port registers, eleven ways to dim, tasks, timers, second cores, restarts and watchdogs, `rand()`, the converters' ranges | registers change their pins at the same moment, as the data sheet says; frequencies and duties within 0.04 %; everything else at its time and with its numbers |
 | Size | 1000 transistors at one supply; programs that ask for ever more memory, depth or time | each transistor within 7·10⁻⁹ V of one alone; 53 of 53 programs end with a message, and the simulator goes on |
-| Ready circuits | 40 values in 26 circuits | as the textbook formulas give them, within the tolerance of each |
+| Ready circuits | 112 values in the 38 circuits | as the textbook formulas give them, within the tolerance of each; and what stands on the displays, read from their pictures, is what there is to measure |
 
 The parts are also measured the way their makers do it and compared with the data sheets: 268 numbers of 57 parts. All
 of them keep the sheets' limits, and where a sheet gives a typical value, this is how near they come to it:
@@ -973,10 +1013,14 @@ typical one. No circuit has been compared with a real one on a table, though, an
 * What wires do to each other: a net has 0.1 pF to ground, and a wire has a resistance only if *Wires have a
   resistance* is ticked. `M` shows the field around them, but it does not act back on the circuit. For that there are
   parts: coils, coupled coils, plates, long wires and cables.
-* Of the computers, everything but their pins, their converters and PWM, and the Raspberry Pi's SPI bus: I²C, UART,
-  Wi-Fi, a camera. The programs know the greater part of their language, not all of it: Python has no sets, no `yield`,
-  no `**kwargs`, no files and no integers beyond 64 bits. What is missing is told with its line. A computer is ready at
-  once, unless you give it its time to start.
+* Of the computers, everything but their pins, converters, PWM, buses and timers: Wi-Fi, Bluetooth, a camera, sound, the
+  sleep of an ESP32. A Raspberry Pi's I²C, SPI and serial port are switched on (on a real one `raspi-config` does it), and
+  its program is never held up by the rest of Linux. The programs know the greater part of their language, not all of it:
+  Python has no `yield`, no `async`, no files and no integers beyond 64 bits, C++ no templates, no pointers into the
+  middle of an array and no classes that extend a library's. What is missing is told with its line. A computer is ready
+  at once, unless you give it its time to start.
+* Of the modules, what hardly anybody uses: the scrolling commands of the OLED, the alarms of the clock, the comparator of
+  the ADS1115, the motion processor inside the MPU-6050.
 * Size has an end: a sheet holds 3,000 parts and a circuit 50,000 unknown voltages and currents (those of 1,100
   Raspberry Pis), and the lists and texts of a program 64 MB. What asks for more is refused in words.
 * Some numbers are typical ones for a part of that kind, as no data sheet was at hand or it does not say: the LEDs, the
@@ -1020,10 +1064,51 @@ the [L298](https://www.st.com/resource/en/datasheet/l298.pdf), the
 [ESP32](https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf), its pins as
 [measured in its forum](https://esp32.com/viewtopic.php?p=148584).
 
+The modules: NXP's [I²C specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf) and
+[PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf); Texas Instruments'
+[ADS1115](https://www.ti.com/lit/ds/symlink/ads1115.pdf), [INA219](https://www.ti.com/lit/ds/symlink/ina219.pdf) and
+[PCF8574](https://www.ti.com/lit/ds/symlink/pcf8574.pdf); Microchip's
+[MCP4725](https://ww1.microchip.com/downloads/en/DeviceDoc/22039d.pdf) and
+[AT24C256](https://ww1.microchip.com/downloads/en/DeviceDoc/doc0670.pdf); InvenSense's
+[MPU-6050](https://cdn.sparkfun.com/datasheets/Sensors/Accelerometers/RM-MPU-6000A.pdf), ROHM's
+[BH1750](https://www.elechouse.com/elechouse/images/product/Digital%20light%20Sensor/bh1750fvi-e.pdf), u-blox's
+[NEO-6](https://content.u-blox.com/sites/default/files/products/documents/NEO-6_DataSheet_%28GPS.G6-HW-09005%29.pdf), the
+[DHT22](https://cdn-shop.adafruit.com/datasheets/Digital+humidity+and+temperature+sensor+AM2302.pdf), the
+[WS2812B](https://cdn-shop.adafruit.com/datasheets/WS2812B.pdf), and of the displays the
+[SSD1306](https://cdn-shop.adafruit.com/datasheets/SSD1306.pdf),
+[ST7735R](https://cdn-shop.adafruit.com/datasheets/ST7735R_V0.2.pdf),
+[HD44780U](https://cdn.sparkfun.com/assets/9/5/f/7/b/HD44780.pdf) and
+[TM1637](https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/unit/digi_clock/TM1637.pdf). No data sheet
+could be read of the BME280, the DS3231, the MAX7219, the DS18B20 and the DHT11: these do what the libraries for them
+expect ([Adafruit_BME280](https://github.com/adafruit/Adafruit_BME280_Library/blob/master/Adafruit_BME280.cpp) with Bosch's
+formulas, [RTClib](https://github.com/adafruit/RTClib/blob/master/src/RTClib.h),
+[MD_MAX72XX](https://github.com/MajicDesigns/MD_MAX72XX/blob/main/src/MD_MAX72xx.h),
+[OneWire](https://github.com/PaulStoffregen/OneWire/blob/master/OneWire.cpp),
+[DallasTemperature](https://github.com/milesburton/Arduino-Temperature-Control-Library/blob/master/DallasTemperature.h) and
+[DHT](https://github.com/adafruit/DHT-sensor-library/blob/master/DHT.cpp)).
+
+The libraries of the programs are written anew, with the names and the behaviour of the real ones, after these sources:
+[Wire](https://github.com/arduino/ArduinoCore-avr/blob/master/libraries/Wire/src/Wire.cpp),
+[MicroPython's I²C](https://github.com/micropython/micropython/blob/master/ports/rp2/machine_i2c.c) and
+[ssd1306](https://github.com/micropython/micropython-lib/blob/master/micropython/drivers/display/ssd1306/ssd1306.py),
+[smbus2](https://github.com/kplindegaard/smbus2/blob/master/smbus2/smbus2.py),
+[spidev](https://github.com/doceme/py-spidev/blob/master/spidev_module.c),
+[pyserial](https://github.com/pyserial/pyserial/blob/master/serial/serialposix.py),
+[pynmea2](https://github.com/Knio/pynmea2/blob/master/pynmea2/nmea.py),
+[RPLCD](https://github.com/dbrgn/RPLCD/blob/master/RPLCD/lcd.py),
+[bme280](https://github.com/robert-hh/BME280/blob/master/bme280_float.py),
+[TinyGPS++](https://github.com/mikalhart/TinyGPSPlus/blob/master/src/TinyGPS++.h),
+[Adafruit_NeoPixel](https://github.com/adafruit/Adafruit_NeoPixel/blob/master/Adafruit_NeoPixel.h),
+[Adafruit_ST7735](https://github.com/adafruit/Adafruit-ST7735-Library/blob/master/Adafruit_ST7735.cpp),
+[Adafruit_INA219](https://github.com/adafruit/Adafruit_INA219/blob/master/Adafruit_INA219.cpp),
+[Adafruit_MPU6050](https://github.com/adafruit/Adafruit_MPU6050/blob/master/Adafruit_MPU6050.cpp), and the serial ports of the
+[ESP32](https://github.com/espressif/arduino-esp32/blob/master/cores/esp32/HardwareSerial.h) and the
+[Pico](https://github.com/earlephilhower/arduino-pico/blob/master/cores/rp2040/SerialUART.cpp).
+
 ### Checks of the simulator itself
 
 `app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its
-window, so it runs from a console, in about 15 seconds, and exits with 0 only if every check passes. Named parts run on
+window, so it runs from a console, in less than a minute, and exits with 0 only if every check passes. Named parts run on
 their own: `app_tests.exe bench rewind`.
 
 | Feature | What is checked |
@@ -1037,7 +1122,7 @@ their own: `app_tests.exe bench rewind`.
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
-| Circuit lab | the 26 ready circuits run and are drawn, and each of their 312 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 151 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on |
+| Circuit lab | the 38 ready circuits run and are drawn, and each of their 450 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 221 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
 `smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
@@ -1517,7 +1602,7 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
 | `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
 | `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
-| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `lab`, `lab_sheet`, `lab_symbols`, `lab_side`, `lab_panel`, `lab_scope` and `lab_text` (the circuit lab), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `lab`, `lab_sheet`, `lab_symbols`, `lab_modules`, `lab_displays`, `lab_side`, `lab_panel`, `lab_scope`, `lab_text` and `lab_pen` (the circuit lab), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
 | `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
@@ -1526,8 +1611,8 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
 | `hw/*.hpp` | The hardware bench's parts and what they do, header-only C++17 with the standard library only: `parts` (the catalogue), `bench` (parts, wires and the program, also as text), `rig` (the bench in numbers), `simulate` (motors, drivers, supplies, the computer's timing), `control` (the program), `review` (what is wrong, and how to fix it) |
 | `hardware_tests.cpp` | The checks of the simulated hardware (see [Hardware against its data sheets](#hardware-against-its-data-sheets)) |
-| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix` and `device` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library` and `gadgets` (their programs), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units` |
-| `circuit_tests.cpp`, `circuit_tests_programs.hpp` | The checks of the circuit lab, and programs for its computers with what the real ones print (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
+| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix`, `device` and `curves` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library` and `gadgets` (their programs), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units`; `bus`, `ports`, `serial`, `spi` and `bytes` (the ports of the computers), `modules`, `signals` and `kit` (the modules and displays), `shelf` (their catalogue), `buses` (reads what went over a bus), `canvas` and `font` (pictures), `books_*` (the libraries for the programs) |
+| `circuit_tests.cpp`, `circuit_tests_programs.hpp`, `circuit_tests_modules.hpp`, `circuit_tests_signals.hpp`, `circuit_tests_boards.hpp` | The checks of the circuit lab: programs for its computers with what the real ones print, the buses with the modules and displays, and what the boards can do by themselves (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |

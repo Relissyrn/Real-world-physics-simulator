@@ -15,7 +15,9 @@
 //              charge exactly. Its error is measured at every step and sets the
 //              next one's length. Where something jumps (a switch, the edge of a
 //              pulse) a step ends exactly there and a tiny implicit Euler step,
-//              which needs no past, starts the next stretch.
+//              which needs no past, starts the next stretch. What is left of the race
+//              after it is over long before the next step's end, however short that is:
+//              it does not make the first steps any shorter.
 //    at rest   the operating point, f(x) = 0,
 //    in small  signals: (g + jwc) x = what the source adds, at every frequency.
 //
@@ -64,6 +66,7 @@ public:
     bool step(double until);       // one step, ending no later than 'until' (s); but at least a picosecond long
     void jump() { jump_ = true; }  // something was changed from outside: a switch, a value
     void refresh();                // after a device has taken over new values: its voltages and currents stay
+    void ease(const std::vector<char>& nets);  // by net: 1 if its voltage only means high or low, so that it need not be so exact
     bool rest();                   // finds the operating point instead: everything settled
 
     // ---- What it found
@@ -128,6 +131,8 @@ private:
     bool euler(double h);
     bool trBdf2(double h);
     double errorOf(double h);
+    double lastingError(double h);     // of that, what is not over by the end of the step; right after errorOf()
+    double worst() const;              // the error in r_, by what is allowed
     bool matrixAt(double w);
     void fail(const std::string& what);
     void forgive();                    // no error any more, if it was one that can go away
@@ -137,6 +142,7 @@ private:
     std::vector<int>                     rows_;     // of each device's terminals and unknowns, one after another; then each net's own
     std::vector<int>                     owner_;    // of each unknown beyond the nets
     std::vector<double>                  least_;    // of each unknown: its absolute tolerance
+    std::vector<double>                  ease_;     // and how many times as large as usual the relative one is
     std::vector<char>                    steers_;
     std::vector<int>                     diagonal_;  // slot of each net's own entry
     std::vector<Acting>                  agents_;
@@ -155,6 +161,7 @@ private:
     double                    t_ = 0.0, h_ = 0.0, next_ = 0.0;
     double                    source_ = 1.0;
     bool                      jump_ = true, limited_ = false, soft_ = false, endless_ = false;  // soft_: the steps grow again from a very short one
+    int                       since_ = 0;  // steps since the last jump
     std::string               error_;
     int                       errorNet_ = 0, errorDevice_ = -1, spark_ = 0;
     long long                 steps_ = 0, rounds_ = 0;

@@ -386,7 +386,7 @@ Sheet counter() {
 
 // ---- Computers --------------------------------------------------------------------------------------------------------------------------
 Sheet piBlink() {
-    Draft d("Raspberry Pi: an LED and a button", "GPIO18 lights the LED through 330 \xCE\xA9: 3.3 V less the LED's 1.8 V leave 4 mA. GPIO23 is held high by a resistor inside the computer; the button pulls it to ground.\n"
+    Draft d("Raspberry Pi: an LED, a button", "GPIO18 lights the LED through 330 \xCE\xA9: 3.3 V less the LED's 1.8 V leave 4 mA. GPIO23 is held high by a resistor inside the computer; the button pulls it to ground.\n"
                                                  "Try: hold the button down. Click the computer to change its program, then press Run.");
     d.put(Is::Pi5, "PI1", 10, 12).text = R"PY(from gpiozero import LED, Button
 from time import sleep
@@ -497,7 +497,7 @@ void loop() {
 }
 
 Sheet motorBridge() {
-    Draft d("Arduino: forwards and backwards", "Four transistors in the driver connect the motor either way round. The Arduino only says which: IN1 high, IN2 low is forwards; both high brakes.\n"
+    Draft d("Arduino: forwards and back", "Four transistors in the driver connect the motor either way round. The Arduino only says which: IN1 high, IN2 low is forwards; both high brakes.\n"
                                                "Try: replace a digitalWrite on pin 10 by analogWrite(10, 128): half the speed.");
     d.put(Is::Uno, "UNO1", 8, 12).text = R"INO(const int IN1 = 10, IN2 = 9;
 
@@ -597,6 +597,580 @@ void loop() {
     return d.done();
 }
 
+// ---- Computers with displays, sensors and other modules ----------------------------------------------------------------
+Sheet weather() {
+    Draft d("Pico: a weather station", "Two wires carry it all: over SDA and SCL the Pico asks the sensor for its raw numbers, turns them into degrees, percent and hectopascals, and sends the display its picture, dot by dot. Each chip has an address of its own.\n"
+                                       "Try: turn the temperature (Shift and the wheel over the purple sensor) and watch the curve. Click the Pico and look under Buses at what is being said. To see the single bits, let the scope show 0.2 ms at a thousandth of the speed.");
+    d.put(Is::Pico, "PICO1", 10, 12).text = R"PY(# Temperature, humidity and air pressure on a small display.
+from machine import Pin, I2C
+from time import sleep
+from bme280_float import BME280
+from ssd1306 import SSD1306_I2C
+
+i2c = I2C(0, sda=Pin(20), scl=Pin(21), freq=400_000)
+print("On the bus:", [hex(a) for a in i2c.scan()])
+
+sensor = BME280(i2c=i2c)
+screen = SSD1306_I2C(128, 64, i2c)
+curve = []                               # the latest temperatures
+
+while True:
+    t, p, h = sensor.read_compensated_data()
+    curve = (curve + [t])[-128:]
+    low = min(curve) - 0.5
+    high = max(curve) + 0.5
+    screen.fill(0)
+    screen.text("%.1f C" % t, 0, 0)
+    screen.text("%3.0f %%" % h, 88, 0)
+    screen.text("%.0f hPa" % (p / 100), 0, 12)
+    for x, v in enumerate(curve):
+        screen.pixel(x, int(63 - 38 * (v - low) / (high - low)), 1)
+    screen.show()
+    sleep(0.05)
+)PY";
+    d.put(Is::Oled, "U1", 36, 9), d.put(Is::Climate, "U2", 36, 21, 0, {{"celsius", 21.5}});
+    d.wire("PICO1.3V3 22,6 22,1 35,1 U1.VCC"), d.wire("22,6 22,18 U2.VCC");
+    d.wire("PICO1.GP21 24,15 24,0 37,0 U1.SCL"), d.wire("24,15 24,22 U2.SCL");
+    d.wire("PICO1.GP20 26,16 26,-1 39,-1 U1.SDA"), d.wire("26,16 26,24 U2.SDA");
+    d.wire("U1.GND 33,2 31,2"), d.wire("U2.GND 30,20"), d.wire("2,4 1,4");
+    d.ground(31, 2), d.ground(30, 20), d.ground(1, 4);
+    d.probe("SCL", 24, 12), d.probe("SDA", 26, 9);
+    d.set("window", 1.0), d.set("speed", 1.0), d.set("apart", 1.0);
+    return d.done();
+}
+
+Sheet wallClock() {
+    Draft d("Arduino: a clock", "The clock chip has a crystal and a battery of its own: it knows the time even when the Arduino was off. The display makes the letters by itself; the program only tells it which.\n"
+                                "Try: turn the screw for the contrast (Shift and the wheel over the display). Pick the clock and let its battery have been empty: the program then sets it to the time at which it was compiled.");
+    d.put(Is::Uno, "UNO1", 10, 12, 4).text = R"INO(#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <RTClib.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+RTC_DS3231 rtc;
+const char* const DAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+
+void setup() {
+  lcd.init();
+  lcd.backlight();
+  if (!rtc.begin()) {
+    lcd.print("No clock found");
+    while (true) delay(10);
+  }
+  if (rtc.lostPower()) rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+}
+
+void loop() {
+  DateTime now = rtc.now();
+  char line[17];
+  snprintf(line, sizeof line, "%02d:%02d:%02d  ", now.hour(), now.minute(), now.second());
+  lcd.setCursor(0, 0);
+  lcd.print(line);
+  lcd.print(rtc.getTemperature(), 1);
+  lcd.print(" C");
+  snprintf(line, sizeof line, "%s %02d.%02d.%04d", DAYS[now.dayOfTheWeek()], now.day(), now.month(), now.year());
+  lcd.setCursor(0, 1);
+  lcd.print(line);
+  delay(200);
+}
+)INO";
+    d.put(Is::TextLcd, "U1", 36, 8), d.put(Is::Clock, "U2", 32, 22);
+    d.wire("UNO1.5V 20,9 20,7 U1.VCC"), d.wire("20,9 20,25 U2.VCC");
+    d.wire("UNO1.A4 22,18 22,9 U1.SDA"), d.wire("22,18 22,23 U2.SDA");
+    d.wire("UNO1.A5 23,19 23,11 U1.SCL"), d.wire("23,19 23,21 U2.SCL");
+    d.wire("U1.GND 23,5"), d.wire("U2.GND 26,27"), d.wire("2,5 1,5");
+    d.ground(23, 5), d.ground(26, 27), d.ground(1, 5);
+    d.probe("SDA", 22, 14);
+    d.set("window", 2.0), d.set("speed", 1.0);
+    return d.done();
+}
+
+Sheet powerMeter() {
+    Draft d("ESP32: how much does it draw?", "All current to the lamp and the motor flows through a tenth of an ohm in the sensor. From the few millivolts that are left there the chip works out amps, and with the voltage behind it watts.\n"
+                                             "Try: click the switch and watch the current as the motor starts. Brake the motor (Shift and the wheel over it): it draws more, not less.");
+    Part& esp = d.put(Is::Esp32, "ESP1", 10, 10, 0, {{"language", 1}});
+    esp.text  = R"INO(#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_INA219.h>
+
+Adafruit_SSD1306 screen(128, 64, &Wire, -1);
+Adafruit_INA219 meter;
+float energy = 0;                              // watt-seconds
+unsigned long last = 0;
+
+void setup() {
+  Serial.begin(115200);
+  if (!screen.begin(SSD1306_SWITCHCAPVCC, 0x3C) || !meter.begin()) {
+    Serial.println("A module does not answer");
+    while (true) delay(10);
+  }
+  screen.setTextColor(SSD1306_WHITE);
+}
+
+void line(int y, float value, int digits, const char* unit) {
+  screen.setCursor(4, y);
+  screen.print(value, digits);
+  screen.print(" ");
+  screen.print(unit);
+}
+
+void loop() {
+  float volts = meter.getBusVoltage_V();
+  float amps = meter.getCurrent_mA() / 1000;
+  unsigned long now = millis();
+  energy += volts * amps * (now - last) / 1000.0;
+  last = now;
+  screen.clearDisplay();
+  screen.setTextSize(2);
+  line(0, volts, 2, "V");
+  line(18, amps, 3, "A");
+  line(36, volts * amps, 2, "W");
+  screen.setTextSize(1);
+  line(56, energy, 1, "J so far");
+  screen.display();
+  Serial.println(amps, 3);
+  delay(50);
+}
+)INO";
+    d.put(Is::Oled, "U1", 36, 9, 0, {{"colour", 1}}), d.put(Is::Power, "U2", 30, 23);
+    d.wire("ESP1.3V3 20,17 20,1 35,1 U1.VCC"), d.wire("20,17 20,20 U2.VCC");
+    d.wire("ESP1.D22 22,4 22,0 37,0 U1.SCL"), d.wire("22,4 22,24 U2.SCL");
+    d.wire("ESP1.D21 23,7 23,-1 39,-1 U1.SDA"), d.wire("23,7 23,26 U2.SDA");
+    d.wire("U1.GND 33,2 31,2"), d.wire("U2.GND 24,22"), d.wire("ESP1.GND 19,16 19,18");
+    d.ground(31, 2), d.ground(24, 22), d.ground(19, 18);
+    d.put(Is::Supply, "V1", 52, 22, 0, {{"volts", 12}, {"amps", 5}});
+    d.put(Is::Lamp, "LA1", 40, 29, 1, {}, "Car lamp 12 V, 5 W");
+    d.put(Is::Switch, "S1", 45, 25), d.put(Is::Motor, "M1", 48, 29, 1, {}, "Fan motor 12 V").trace = kTraceAmps;
+    d.wire("U2.VIN+ 37,21 37,18 52,18 V1.+"), d.wire("U2.VIN- 43,25 S1.1"), d.wire("40,25 40,27 LA1.1"), d.wire("S1.2 48,25 48,27 M1.+");
+    d.ground(40, 31), d.ground(48, 31), d.ground(52, 24);
+    d.set("window", 2.0), d.set("speed", 1.0);
+    return d.done();
+}
+
+Sheet level() {
+    Draft d("Raspberry Pi: it keeps itself level", "The sensor feels where down is, the program works out by how much it is tilted, and two servos lean against it. The servo board makes the pulses all by itself, so that the Raspberry Pi only has to say how long they are to be.\n"
+                                                   "Try: tilt the sensor (Shift and the wheel over it) and watch the two arms. The servos have a supply of their own: join V+ to the 5 V of the Raspberry Pi instead, and see what it says.");
+    d.put(Is::Pi4, "PI1", 10, 14, 4).text = R"PY(import math
+import time
+from mpu6050 import mpu6050
+from adafruit_servokit import ServoKit
+
+sensor = mpu6050(0x68)
+kit = ServoKit(channels=16)
+for k in (0, 1):                         # these servos turn from 0.5 ms (0 degrees) to 2.5 ms (180)
+    kit.servo[k].set_pulse_width_range(500, 2500)
+
+def limited(angle):
+    return max(0, min(180, angle))
+
+while True:
+    a = sensor.get_accel_data()          # m/s2 along three axes: at rest, 9.81 upwards
+    roll = math.degrees(math.atan2(a["y"], a["z"]))
+    pitch = math.degrees(math.atan2(-a["x"], math.hypot(a["y"], a["z"])))
+    kit.servo[0].angle = limited(90 - roll)
+    kit.servo[1].angle = limited(90 - pitch)
+    print(f"roll {roll:6.1f}   pitch {pitch:6.1f}")
+    time.sleep(0.05)
+)PY";
+    d.put(Is::Motion, "U1", 32, 9, 0, {{"roll", 25}, {"pitch", -15}}), d.put(Is::Servos16, "U2", 32, 27);
+    d.wire("PI1.3V3 27,4"), d.wire("25,4 25,22 U2.VCC");
+    d.wire("PI1.GPIO3 21,6 21,8 U1.SCL"), d.wire("21,8 21,26 U2.SCL");
+    d.wire("PI1.GPIO2 23,5 23,10 U1.SDA"), d.wire("23,10 23,28 U2.SDA");
+    d.wire("U1.GND 26,6"), d.wire("U2.GND 26,24"), d.wire("18,8 19,8");
+    d.ground(26, 6), d.ground(26, 24), d.ground(19, 8);
+    d.put(Is::Servo, "SV1", 48, 19), d.put(Is::Servo, "SV2", 48, 27);
+    d.put(Is::Supply, "V1", 43, 36, 0, {{"volts", 5}, {"amps", 3}});
+    d.wire("U2.0 40,19 40,18 SV1.signal"), d.wire("U2.1 39,20 39,26 SV2.signal");
+    d.wire("V1.+ 43,27 SV2.+"), d.wire("43,27 43,19 SV1.+"), d.wire("43,34 38,34 38,37 25,37 25,32 U2.V+");
+    d.ground(45, 20), d.ground(45, 28), d.ground(43, 38);
+    d.probe("roll", 42, 18), d.probe("pitch", 41, 26);
+    d.set("window", 0.1), d.set("speed", 1.0), d.set("apart", 1.0);
+    return d.done();
+}
+
+Sheet runningLight() {
+    Draft d("Arduino: eight LEDs on two wires", "The Nano sends one byte at a time, and the chip sets its eight pins to it: bit by bit. It pulls down well but up only weakly, so that each LED hangs between 5 V and its pin: a 0 lights it.\n"
+                                                "Try: change what the program shows, for example to a number that counts up. Give the chip another address and look under Buses at what comes of it.");
+    d.put(Is::Nano, "NANO1", 10, 11, 4).text = R"INO(#include <Wire.h>
+
+const byte CHIP = 0x20;                // its address on the bus
+
+void show(byte lights) {               // a 1 means: this LED shines
+  Wire.beginTransmission(CHIP);
+  Wire.write(~lights);                 // the pins pull down: a 0 lights an LED
+  Wire.endTransmission();
+}
+
+void setup() {
+  Wire.begin();
+}
+
+void loop() {
+  for (int i = 0; i < 8; i++) {
+    show(1 << i);
+    delay(70);
+  }
+  for (int i = 6; i > 0; i--) {
+    show(1 << i);
+    delay(70);
+  }
+}
+)INO";
+    d.put(Is::Expander, "U1", 30, 12);
+    d.wire("NANO1.5V 24,15 24,8 U1.VCC"), d.wire("NANO1.A5 U1.SCL"), d.wire("NANO1.A4 23,11 23,14 U1.SDA");
+    d.wire("U1.GND 25,10"), d.wire("NANO1.GND 19,17");
+    d.ground(25, 10), d.ground(19, 17);
+    static const int kColumn[8] = {35, 36, 37, 38, 38, 37, 36, 35};
+    static const int kColours[8] = {0, 1, 2, 3, 4, 3, 2, 1};
+    static const double kVolts[8] = {1.9, 2.0, 2.0, 2.1, 3.0, 2.1, 2.0, 2.0};
+    for (int k = 0; k < 8; ++k) {
+        const int         row = 4 * k - 3;
+        const std::string n = std::to_string(k + 1), y = std::to_string(row), c = std::to_string(kColumn[k]);
+        d.put(Is::Led, ("D" + n).c_str(), 43, row, 2, {{"colour", kColours[k]}, {"volts", kVolts[k]}});
+        d.put(Is::Resistor, ("R" + n).c_str(), 48, row, 0, {{"ohms", 470}});
+        d.wire("U1.P" + std::to_string(k) + " " + c + "," + std::to_string(8 + k) + " " + c + "," + y + " D" + n + ".K");
+        d.wire("D" + n + ".A R" + n + ".1");
+        if (k) d.wire("52," + std::to_string(row - 4) + " 52," + y);
+        d.wire("R" + n + ".2 52," + y);
+    }
+    d.wire("52,-3 52,-5"), d.label("5V", 52, -5), d.wire("24,8 24,5"), d.label("5V", 24, 5);
+    d.probe("SDA", 23, 13), d.probe("P0", 35, 2);
+    d.set("window", 1.0), d.set("speed", 1.0), d.set("apart", 1.0);
+    return d.done();
+}
+
+Sheet numbersToVolts() {
+    Draft d("Raspberry Pi: volts from numbers", "A Raspberry Pi has no analogue pins at all. One chip makes a voltage out of each number that it is sent: a sine in steps. R1 and C1 round the steps off, and a second chip measures the result with 16 bits.\n"
+                                                     "Try: look at the steps with a scope that shows 10 ms. Make C1 ten times as large: the steps vanish, but the sine becomes smaller too. Once in every period it pauses: that is how long the program measures and prints.");
+    d.put(Is::PiZero, "PI1", 10, 14, 4).text = R"PY(import math
+import time
+import board
+import adafruit_mcp4725
+import adafruit_ads1x15.ads1115 as ADS
+from adafruit_ads1x15.analog_in import AnalogIn
+
+i2c = board.I2C()
+dac = adafruit_mcp4725.MCP4725(i2c, address=0x62)
+adc = ADS.ADS1115(i2c, data_rate=860)
+back = AnalogIn(adc, ADS.P0)
+
+N = 64                                   # so many numbers for one period
+sine = [int(2048 + 1800 * math.sin(2 * math.pi * k / N)) for k in range(N)]
+
+while True:
+    for value in sine:
+        dac.raw_value = value            # 0 to 4095: 0 V to 3.3 V
+    print(f"measured {back.voltage:.4f} V")
+)PY";
+    d.put(Is::Dac12, "U1", 32, 8), d.put(Is::Volts16, "U2", 34, 26);
+    d.wire("PI1.3V3 26,4 26,5 U1.VCC"), d.wire("26,5 26,21 U2.VCC");
+    d.wire("PI1.GPIO3 22,6 22,9 U1.SCL"), d.wire("22,9 22,25 U2.SCL");
+    d.wire("PI1.GPIO2 24,5 24,11 U1.SDA"), d.wire("24,11 24,27 U2.SDA");
+    d.wire("U1.GND 27,7"), d.wire("U2.GND 28,23"), d.wire("18,8 19,8");
+    d.ground(27, 7), d.ground(28, 23), d.ground(19, 8);
+    d.put(Is::Resistor, "R1", 40, 8, 0, {{"ohms", 1000}}), d.put(Is::Capacitor, "C1", 44, 10, 1, {{"farads", 1e-6}});
+    d.wire("U1.OUT R1.1"), d.wire("R1.2 44,8 C1.1"), d.wire("44,8 48,8 48,23 U2.A0"), d.ground(44, 12);
+    d.probe("steps", 37, 8), d.probe("smooth", 46, 8);
+    d.set("window", 0.1), d.set("speed", 0.1);
+    return d.done();
+}
+
+// ---- Lights, displays, sensors, and two computers that talk ------------------------------------------------------------------------------------
+Sheet lightRing() {
+    Draft d("Arduino: a ring of light", "Three wires, 24 lights, each with a colour of its own: a chip in every light takes its 24 bits from what comes by and hands on the rest. R1 keeps sharp edges away from the first of them, C1 helps out when they all light up at once.\n"
+                                        "Try: turn the knob for the brightness, and press the button for the next pattern; the scope shows what the ring draws. Then let the scope show the bits: short pulses are zeros, long ones are ones.");
+    d.put(Is::Uno, "UNO1", 10, 12).text = R"INO(// 24 lights in a ring. The knob sets how bright they are, the button chooses the next pattern.
+#include <Adafruit_NeoPixel.h>
+
+const int LIGHTS = 24;
+Adafruit_NeoPixel ring(LIGHTS, 6, NEO_GRB + NEO_KHZ800);
+int pattern = 0;
+
+void setup() {
+  pinMode(2, INPUT_PULLUP);
+  ring.begin();
+}
+
+void rainbow() {                         // once round in four seconds
+  ring.rainbow(millis() * 16);
+}
+void comet() {                           // a head, and a tail that fades
+  int head = millis() / 50 % LIGHTS;
+  for (int k = 0; k < LIGHTS; k++) {
+    int behind = (head - k + LIGHTS) % LIGHTS;
+    ring.setPixelColor(k, ring.Color(255 >> behind, 120 >> behind, 30 >> behind));
+  }
+}
+void clockFace() {                       // seconds in blue, minutes in green, a mark at the top
+  unsigned long s = millis() / 1000;
+  ring.clear();
+  ring.setPixelColor(0, ring.Color(90, 0, 0));
+  ring.setPixelColor(s / 60 % 60 * LIGHTS / 60, ring.Color(0, 200, 0));
+  ring.setPixelColor(s % 60 * LIGHTS / 60, ring.Color(0, 60, 255));
+}
+
+void loop() {
+  if (digitalRead(2) == LOW) {           // the button leads to ground
+    pattern = (pattern + 1) % 3;
+    while (digitalRead(2) == LOW) delay(10);
+    delay(10);
+  }
+  ring.setBrightness(map(analogRead(A0), 0, 1023, 2, 90));
+  if (pattern == 0) rainbow();
+  else if (pattern == 1) comet();
+  else clockFace();
+  ring.show();
+  delay(20);
+}
+)INO";
+    d.put(Is::Ring, "U1", 38, 12, 0, {{"size", 3}}).trace = kTraceAmps;
+    d.put(Is::Resistor, "R1", 25, 18, 0, {{"ohms", 330.0}});
+    d.put(Is::Electrolytic, "C1", 26, 9, 1, {{"farads", 470e-6}, {"start", 5.0}});
+    d.put(Is::Pot, "RV1", -4, 14, 5, {{"turn", 60}});
+    d.put(Is::Button, "S1", 22, 22);
+    d.wire("UNO1.5V 0,9 0,1 26,1 26,6 U1.VCC"), d.wire("26,6 C1.+"), d.wire("0,9 -4,9 RV1.2"), d.wire("RV1.wiper UNO1.A0");
+    d.wire("UNO1.~6 20,14 20,18 R1.1"), d.wire("R1.2 U1.DIN");
+    d.wire("UNO1.2 19,18 19,22 S1.1");
+    d.wire("U1.GND 28,8 28,11 C1.-"), d.ground(26, 11), d.ground(-4, 16), d.wire("S1.2 24,23"), d.ground(24, 23), d.wire("UNO1.GND 1,10"), d.ground(1, 10);
+    d.probe("DIN", 29, 18);
+    d.set("window", 0.5), d.set("speed", 1.0);
+    return d.done();
+}
+Sheet serialLine() {
+    Draft d("Raspberry Pi and Arduino: two that talk", "The Raspberry Pi has no analog inputs, the Arduino has six. So it asks for a measurement over a serial line: TX of each side leads to RX of the other. The Arduino speaks with 5 V, and the Raspberry Pi stands 3.3 V: R1 and R2 divide it.\n"
+                                                       "Try: turn the knob and read the number at the Raspberry Pi; above 2.5 V it switches the Arduino's light on. The scope shows question and answer, five times slower than they are: each byte has a start bit, eight of data and a stop bit, 104 us each. Set another speed at one side and see what arrives.");
+    d.put(Is::Pi4, "PI1", 10, 14).text = R"PY(# The Raspberry Pi asks, the Arduino measures.
+import serial
+from time import sleep
+
+uno = serial.Serial("/dev/serial0", 9600, timeout=1)
+sleep(0.1)                       # the Arduino needs a moment to start
+
+def ask(words):
+    uno.write((words + "\n").encode())
+    return uno.readline().decode(errors="replace").strip()
+
+while True:
+    answer = ask("read 0")
+    if answer.isdigit():
+        volts = int(answer) * 5 / 1023
+        print(f"The knob gives {volts:.2f} V")
+        ask("led 1" if volts > 2.5 else "led 0")
+    else:
+        print("No answer, but:", repr(answer))
+    sleep(0.1)
+)PY";
+    d.put(Is::Uno, "UNO1", 46, 14, 4).text = R"INO(// Does what comes over the line: "read 0" answers with what A0 measures, "led 1" switches the light on.
+#include <SoftwareSerial.h>
+
+SoftwareSerial line(11, 10);     // RX, TX
+
+void setup() {
+  pinMode(LED_BUILTIN, OUTPUT);
+  line.begin(9600);
+}
+
+void loop() {
+  if (!line.available()) return;
+  String words = line.readStringUntil('\n');
+  int n = words.substring(words.indexOf(' ') + 1).toInt();
+  if (words.startsWith("read")) {
+    line.println(analogRead(A0 + n));
+  } else if (words.startsWith("led")) {
+    digitalWrite(LED_BUILTIN, n);
+    line.println("ok");
+  } else {
+    line.println("?");
+  }
+}
+)INO";
+    d.put(Is::Resistor, "R1", 30, 18, 0, {{"ohms", 1000.0}}), d.put(Is::Resistor, "R2", 24, 21, 1, {{"ohms", 2000.0}});
+    d.put(Is::Pot, "RV1", 60, 16, 3, {{"turn", 40}});
+    d.wire("PI1.GPIO14 30,7 30,10 UNO1.~11"), d.wire("UNO1.~10 34,11 34,18 R1.2"), d.wire("PI1.GPIO15 21,8 21,18 24,18 R1.1"), d.wire("24,18 R2.1");
+    d.wire("UNO1.5V 60,11 RV1.2"), d.wire("RV1.wiper UNO1.A0");
+    d.ground(24, 23), d.ground(60, 18), d.wire("18,13 19,13"), d.ground(19, 13);
+    d.wire("UNO1.GND 55,12"), d.ground(55, 12);
+    d.probe("TX", 26, 7), d.probe("RX", 21, 13);
+    d.set("window", 0.02), d.set("speed", 0.2), d.set("apart", 1.0);
+    return d.done();
+}
+Sheet warmest() {
+    Draft d("Pico: three thermometers on one wire", "All three sensors hang on a single wire, which R1 lifts and everybody pulls down. Each has a number of its own from the factory: the Pico first asks who is there, then calls them one by one. The display shows the warmest, and above 30 \xC2\xB0" "C the fan starts.\n"
+                                                    "Try: warm one of them up (Shift and the wheel over it). Look at the wire on the scope with a window of 2 ms: a long dip calls everybody, short ones are bits.");
+    d.put(Is::Pico, "PICO1", 10, 12).text = R"PY(# The warmest of three thermometers on one wire, and a fan against the heat.
+from machine import Pin
+from time import sleep_ms
+import onewire, ds18x20, tm1637
+
+wire = ds18x20.DS18X20(onewire.OneWire(Pin(22)))
+show = tm1637.TM1637(clk=Pin(15), dio=Pin(14))
+fan = Pin(16, Pin.OUT)
+
+sensors = wire.scan()
+print(len(sensors), "thermometers:")
+for s in sensors:
+    print("  ", s.hex())
+
+while True:
+    wire.convert_temp()                  # all of them measure at the same time
+    sleep_ms(750)
+    warm = [wire.read_temp(s) for s in sensors]
+    print("  ".join(["%5.1f" % t for t in warm]))
+    show.temperature(round(max(warm)))
+    fan.value(max(warm) > 30)
+)PY";
+    d.put(Is::Dallas, "U1", 31, 8, 0, {{"celsius", 19.5}, {"pull", 0.0}}), d.put(Is::Dallas, "U2", 31, 15, 0, {{"celsius", 24.0}, {"pull", 0.0}}), d.put(Is::Dallas, "U3", 31, 22, 0, {{"celsius", 21.0}, {"pull", 0.0}});
+    d.put(Is::Resistor, "R1", 23, 4, 0, {{"ohms", 4700.0}});
+    d.put(Is::Digits4, "U4", 12, 30);
+    d.put(Is::Nmos, "Q1", 42, 24, 0, {}, "IRLZ44N"), d.put(Is::Motor, "M1", 43, 18, 1), d.put(Is::Diode, "D1", 47, 18, 3, {}, "1N4007"), d.put(Is::Battery, "BT1", 52, 18, 0, {}, "4 AA cells");
+    d.wire("PICO1.3V3 21,6 21,20 U3.VCC"), d.wire("21,6 21,4 R1.1"), d.wire("21,6 U1.VCC"), d.wire("21,13 U2.VCC"), d.wire("21,20 21,25 -1,25 -1,31 U4.VCC");
+    d.wire("R1.2 25,8 U1.DQ"), d.wire("25,8 25,15 U2.DQ"), d.wire("25,15 25,22 U3.DQ"), d.wire("PICO1.GP22 20,13 20,11 25,11");
+    d.wire("PICO1.GP14 0,20 0,29 U4.DIO"), d.wire("PICO1.GP15 1,21 1,27 U4.CLK");
+    d.wire("PICO1.GP16 23,21 23,27 36,27 36,24 Q1.G");
+    d.wire("BT1.+ 52,14 43,14 M1.+"), d.wire("47,14 D1.K"), d.wire("M1.- Q1.D"), d.wire("43,21 47,21 D1.A");
+    for (const auto& [x, y] : {std::pair<int, int>{28, 10}, {28, 17}, {28, 24}, {4, 33}, {43, 26}, {52, 20}}) d.ground(x, y);
+    d.wire("18,14 19,14"), d.ground(19, 14);
+    d.probe("wire", 25, 18);
+    d.set("window", 0.05), d.set("speed", 1.0);
+    return d.done();
+}
+Sheet dial() {
+    Draft d("ESP32: an instrument on a display", "A needle, a number and a curve, drawn on 160 x 128 coloured dots. The display takes its commands over SPI: SCK beats time, MOSI carries the bits, DC says whether they are a command or a picture. The ESP32 only draws what has changed; CS is low while it speaks.\n"
+                                                 "Try: turn the knob, and look under Buses at what is sent. Let the scope show the bits.");
+    d.put(Is::Esp32, "ESP1", 10, 12, 0, {{"language", 1.0}}).text = R"INO(// A voltmeter with a needle, a number and the last seconds as a curve.
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7735.h>
+
+Adafruit_ST7735 tft(5, 21, 22);          // CS, DC, reset; SPI itself is at 18 (clock) and 23 (data)
+int old = 0, x = 0;
+
+void needle(int mv, uint16_t colour) {
+  float a = PI + PI * mv / 3300;
+  tft.drawLine(80 + 12 * cos(a), 72 + 12 * sin(a), 80 + 50 * cos(a), 72 + 50 * sin(a), colour);
+}
+
+void setup() {
+  Serial.begin(115200);
+  tft.initR(INITR_BLACKTAB);
+  tft.setRotation(1);                    // lying on its side, pins to the left
+  tft.fillScreen(ST77XX_BLACK);
+  for (int k = 0; k <= 33; k++) {        // the scale: a mark every 0.1 V
+    float a = PI + PI * k / 33;
+    int from = k % 5 == 0 ? 53 : 57;
+    tft.drawLine(80 + from * cos(a), 72 + from * sin(a), 80 + 62 * cos(a), 72 + 62 * sin(a), k > 25 ? ST77XX_RED : ST77XX_WHITE);
+  }
+  tft.fillCircle(80, 72, 5, ST77XX_WHITE);
+}
+
+void loop() {
+  int mv = analogReadMilliVolts(34);
+  if (abs(mv - old) > 6) {
+    needle(old, ST77XX_BLACK);
+    needle(mv, ST77XX_YELLOW);
+    tft.setTextSize(2);
+    tft.setTextColor(ST77XX_CYAN, ST77XX_BLACK);
+    tft.setCursor(44, 82);
+    tft.print(mv / 1000.0, 2);
+    tft.print(" V");
+    Serial.println(mv);
+    old = mv;
+  }
+  tft.drawFastVLine(x, 100, 28, ST77XX_BLACK);
+  tft.drawPixel(x, 127 - mv / 120, ST77XX_GREEN);
+  x = (x + 1) % 160;
+  delay(30);
+}
+)INO";
+    d.put(Is::Tft, "U1", 38, 12, 3);
+    d.put(Is::Pot, "RV1", -4, 10, 5, {{"turn", 40}});
+    d.wire("ESP1.D22 23,6 23,11 U1.RES"), d.wire("ESP1.D21 U1.DC"), d.wire("ESP1.D5 21,12 21,7 U1.CS"), d.wire("ESP1.D23 25,5 25,13 U1.MOSI"), d.wire("ESP1.D18 20,11 20,15 U1.SCK");
+    d.wire("ESP1.3V3 22,19 22,17 U1.VCC"), d.wire("22,19 22,23 -8,23 -8,8 RV1.2"), d.wire("18,18 24,18 24,19 U1.GND"), d.wire("RV1.wiper 0,10 0,8 ESP1.D34");
+    d.ground(24, 19), d.ground(-4, 12);
+    d.probe("knob", 0, 9), d.probe("MOSI", 25, 13);
+    d.set("window", 1.0), d.set("speed", 1.0), d.set("apart", 1.0);
+    return d.done();
+}
+Sheet speedometer() {
+    Draft d("Raspberry Pi: where am I, how fast?", "The receiver listens to the satellites and tells once a second, in lines of plain text, where it is and how fast it moves. The Raspberry Pi reads them over its serial port and shows the speed on eight digits, over SPI.\n"
+                                                   "Try: change the speed or the course of the receiver, and see the place move. Look under Buses at the lines that it sends: each ends with a check sum. Double-click the Raspberry Pi for the program.");
+    d.put(Is::Pi4, "PI1", 10, 14).text = R"PY(# Position and speed from a GPS receiver.
+import serial, pynmea2
+from luma.core.interface.serial import spi, noop
+from luma.core.virtual import sevensegment
+from luma.led_matrix.device import max7219
+
+digits = sevensegment(max7219(spi(port=0, device=0, gpio=noop())))
+digits.text = "--------"
+port = serial.Serial("/dev/serial0", 9600, timeout=1)
+print("looking for satellites ...")
+
+while True:
+    line = port.readline().decode("ascii", errors="replace")
+    if not line.startswith("$GPRMC"):
+        continue
+    m = pynmea2.parse(line)
+    if m.status == "A":                  # it knows where it is
+        kmh = m.spd_over_grnd * 1.852    # it speaks of knots
+        digits.text = f"{kmh:9.1f}"
+        print(f"{m.timestamp}  {m.latitude:.5f}, {m.longitude:.5f}  {kmh:.1f} km/h")
+)PY";
+    d.put(Is::Gps, "U1", 33, 10, 0, {{"latitude", 48.8584}, {"longitude", 2.2945}, {"speed", 42.0}, {"course", 60.0}, {"search", 1.0}});
+    d.put(Is::Digits8, "U2", 24, 33);
+    d.wire("18,4 26,4 26,7 U1.VCC"), d.wire("PI1.GPIO14 24,7 24,9 U1.RX"), d.wire("PI1.GPIO15 22,8 22,11 U1.TX");
+    d.wire("PI1.GPIO10 -2,13 -2,33 U2.DIN"), d.wire("PI1.GPIO11 -4,15 -4,37 U2.CLK"), d.wire("PI1.GPIO8 20,15 20,26 0,26 0,35 U2.CS"), d.wire("21,4 21,27 7,27 7,29 U2.VCC");
+    d.wire("U1.GND 27,13"), d.ground(28, 13), d.ground(9, 31), d.wire("18,13 19,13"), d.ground(19, 13);
+    d.probe("TX", 25, 11);
+    d.set("window", 2.0), d.set("speed", 1.0);
+    return d.done();
+}
+Sheet runningText() {
+    Draft d("Arduino: a running text", "Four LED squares of 64 dots each make a banner: behind every square is a chip that lights its rows one after the other, and hands on what is not for it. The DHT22 beside it measures warmth and damp, and says so over a single wire.\n"
+                                       "Try: change the temperature of the sensor; the next text has it. Pull the sensor's wire off and see what the text says then.");
+    d.put(Is::Uno, "UNO1", 10, 12).text = R"INO(// Warmth and damp as running text.
+#include <MD_Parola.h>
+#include <MD_MAX72xx.h>
+#include <SPI.h>
+#include <DHT.h>
+
+MD_Parola banner(MD_MAX72XX::FC16_HW, 10, 4);  // chip select, four squares; the rest are the pins of SPI
+DHT sensor(2, DHT22);
+char words[40] = "Hello!";
+
+void measure() {
+  float t = sensor.readTemperature(), h = sensor.readHumidity();
+  if (isnan(t) || isnan(h)) {
+    strcpy(words, "no sensor?");
+  } else {
+    char warm[8], damp[8];                     // (an Arduino's sprintf knows no %f)
+    dtostrf(t, 1, 1, warm);
+    dtostrf(h, 1, 0, damp);
+    sprintf(words, "%s C   %s %%", warm, damp);
+  }
+}
+
+void setup() {
+  banner.begin();
+  sensor.begin();
+  banner.displayScroll(words, PA_LEFT, PA_SCROLL_LEFT, 30);
+}
+
+void loop() {
+  if (banner.displayAnimate()) {               // it has run through
+    measure();
+    banner.displayReset();
+  }
+}
+)INO";
+    d.put(Is::Banner, "U1", 44, 8), d.put(Is::Damp, "U2", 32, 20, 0, {{"celsius", 21.5}, {"percent", 45.0}});
+    d.wire("UNO1.~11 U1.DIN"), d.wire("UNO1.~10 21,9 21,10 U1.CS"), d.wire("UNO1.13 23,6 23,12 U1.CLK");
+    d.wire("UNO1.5V 0,9 0,1 24,1 24,4 U1.VCC"), d.wire("0,9 0,23 25,23 25,18 U2.VCC"), d.wire("UNO1.2 22,18 22,20 U2.DATA");
+    d.ground(26, 6), d.ground(28, 22), d.wire("UNO1.GND 1,10"), d.ground(1, 10);
+    d.probe("DATA", 22, 19);
+    d.set("window", 0.01), d.set("speed", 1.0);
+    return d.done();
+}
+
 }  // namespace
 
 const std::vector<Example>& examples() {
@@ -620,13 +1194,25 @@ const std::vector<Example>& examples() {
         {"wien", "Oscillators", "A sine from nothing", "The Wien bridge, held by two diodes", wien},
         {"counter", "Oscillators", "A binary counter", "Three flip-flops count to seven", counter},
         {"chua", "Oscillators", "Chaos: Chua's circuit", "The double scroll of a chaotic circuit", chua},
-        {"pi", "Computers", "Raspberry Pi: an LED and a button", "The first program with gpiozero", piBlink},
+        {"pi", "Computers", "Raspberry Pi: an LED, a button", "The first program with gpiozero", piBlink},
         {"thermometer", "Computers", "Raspberry Pi: a thermometer", "An A/D converter over SPI, and a thermistor", piThermometer},
         {"nightlight", "Computers", "Arduino: a night light", "Measures light, dims an LED with pulses", nightLight},
         {"motor", "Computers", "Arduino: the speed of a motor", "A MOSFET, a flyback diode, a knob", motorSpeed},
-        {"bridge", "Computers", "Arduino: forwards and backwards", "A motor driver with four transistors", motorBridge},
+        {"bridge", "Computers", "Arduino: forwards and back", "A motor driver with four transistors", motorBridge},
         {"servo", "Computers", "Pico: a servo follows a knob", "MicroPython, pulses of 0.5 to 2.5 ms", picoServo},
         {"distance", "Computers", "ESP32: how far away is it?", "An ultrasonic sensor and a level divider", distance},
+        {"weather", "Computers with modules", "Pico: a weather station", "A climate sensor and a display on one bus", weather},
+        {"clock", "Computers with modules", "Arduino: a clock", "A clock chip and a display for letters", wallClock},
+        {"meter", "Computers with modules", "ESP32: how much does it draw?", "Volts, amps, watts, and a motor that starts", powerMeter},
+        {"level", "Computers with modules", "Raspberry Pi: it keeps itself level", "A motion sensor and two servos", level},
+        {"lights", "Computers with modules", "Arduino: eight LEDs on two wires", "One byte at a time, bit by bit", runningLight},
+        {"numbers", "Computers with modules", "Raspberry Pi: volts from numbers", "A sine in steps, smoothed and measured", numbersToVolts},
+        {"ring", "Lights, displays, talks", "Arduino: a ring of light", "24 lights on one wire, a knob, a button", lightRing},
+        {"banner", "Lights, displays, talks", "Arduino: a running text", "Warmth and damp on 256 LEDs", runningText},
+        {"dial", "Lights, displays, talks", "ESP32: an instrument", "A needle on a colour display", dial},
+        {"warmest", "Lights, displays, talks", "Pico: three thermometers", "On one wire; a display, and a fan", warmest},
+        {"gps", "Lights, displays, talks", "Raspberry Pi: where am I?", "A receiver for satellites, and eight digits", speedometer},
+        {"talk", "Lights, displays, talks", "Raspberry Pi and Arduino", "Two computers on a serial line", serialLine},
     };
     return all;
 }

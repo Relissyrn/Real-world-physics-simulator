@@ -1,12 +1,10 @@
 // app/lab_symbols.cpp - the circuit lab's symbols: as circuit diagrams have them (IEC, or the American ones), with what each
 // part is doing at the moment - a lever that closes, a shaft that turns, an LED that glows - and the mini-computers as boards.
-#include "lab.hpp"
+#include "lab_pen.hpp"
 
 namespace dpapp {
 
 namespace {
-
-constexpr float kBody = 1.7f, kLead = 2.0f, kFine = 1.1f;  // DIPs: how wide lines are
 
 constexpr uint32_t kLedColours[7] = {0xFF4A3D, 0xFF8A2B, 0xFFD233, 0x35DE68, 0x4B7BFF, 0xF2F6FF, 0xA86A86};  // the last one: infrared
 constexpr uint32_t kMetals[4]     = {0xC77B45, 0xB4BBC4, 0x80868E, 0xDADFE5};                                // copper, aluminium, iron, silver
@@ -28,155 +26,7 @@ BoardLook lookOf(ckt::Is is) {
     }
 }
 
-// How a pin is called inside a chip: "/Q" is a Q with a bar over it.
-std::wstring pinWord(const std::string& name) {
-    if (name == "clock") return L"";
-    if (name == "/set") return L"S\u0305";
-    if (name == "/reset") return L"R\u0305";
-    if (name == "/Q") return L"Q\u0305";
-    std::wstring s = fromUtf8(name);
-    for (wchar_t& c : s) c = c == L'-' ? L'\u2212' : c;  // (V-: a minus, not a hyphen)
-    return s;
-}
-
 }  // namespace
-
-// Draws in a part's own coordinates (steps of the grid from its middle, y down), as it lies turned and mirrored on the sheet.
-struct Lab::Pen {
-    Lab&             l;
-    App&             a;
-    const ckt::Part& p;
-    Colour           ink, face;  // of its lines, and of what is inside closed shapes
-    float            alpha;
-    bool             ghost;      // all in one colour: it is not on the sheet yet
-    bool             tiny;       // on a tile, or in the picture of a whole circuit
-
-    Point at(float x, float y) const {
-        if (p.flip) x = -x;
-        for (int i = 0; i < (p.turn & 3); ++i) {
-            const float t = x;
-            x = -y, y = t;
-        }
-        return {(static_cast<float>(p.at.x) + x) * kStep, (static_cast<float>(p.at.y) + y) * kStep};
-    }
-    Colour shade(uint32_t rgb, float strength = 1.0f) const { return hex(rgb, strength * alpha); }
-    Colour soft(float strength) const { return {ink.r, ink.g, ink.b, ink.a * strength}; }
-    Colour pin(int i) const {
-        if (ghost) return ink;
-        Colour c = l.pinColour(p, i);
-        c.a *= alpha;
-        return c;
-    }
-    void line(float x0, float y0, float x1, float y1, const Colour& c, float w = kBody) const { a.line(at(x0, y0), at(x1, y1), c, w * l.thick_, a.roundStroke_); }
-    void line(float x0, float y0, float x1, float y1) const { line(x0, y0, x1, y1, ink); }
-    void way(std::initializer_list<Point> q, const Colour& c, float w = kBody) const {
-        std::vector<Point>& pts = l.scratch_;
-        pts.clear();
-        for (const Point& s : q) pts.push_back(at(s.x, s.y));
-        if (pts.size() == 2) a.line(pts[0], pts[1], c, w * l.thick_, a.roundStroke_);
-        else a.polyline(pts, c, w * l.thick_, a.roundStroke_);
-    }
-    void lead(int i, std::initializer_list<Point> q) const { way(q, pin(i), kLead); }  // from its pin to the body
-    void shape(std::initializer_list<Point> q, const Colour& fill, const Colour& edge, float w = kBody) const {
-        std::vector<Point>& pts = l.scratch_;
-        pts.clear();
-        for (const Point& s : q) pts.push_back(at(s.x, s.y));
-        a.polygon(pts.data(), static_cast<UINT32>(pts.size()), fill, edge, w * l.thick_);
-    }
-    void shape(std::initializer_list<Point> q) const { shape(q, face, ink); }
-    Box boxAt(float x0, float y0, float x1, float y1) const {
-        const Point c = at(x0, y0), d = at(x1, y1);
-        return {std::min(c.x, d.x), std::min(c.y, d.y), std::max(c.x, d.x), std::max(c.y, d.y)};
-    }
-    void box(float x0, float y0, float x1, float y1, float radius, const Colour& fill, const Colour& edge, float w = kBody) const {
-        const Box r = boxAt(x0, y0, x1, y1);
-        a.fillRound(r, radius, fill);
-        a.strokeRound(r, radius, edge, w * l.thick_);
-    }
-    void box(float x0, float y0, float x1, float y1) const { box(x0, y0, x1, y1, 1.5f, face, ink); }
-    void disc(float x, float y, float r, const Colour& c) const { a.disc(at(x, y), r * kStep, c); }
-    void ring(float x, float y, float r, const Colour& c, float w = kBody) const { a.circle(at(x, y), r * kStep, c, w * l.thick_); }
-    void round(float x, float y, float r) const { disc(x, y, r, face), ring(x, y, r, ink); }  // a round body
-    void head(float x, float y, float dx, float dy, float size, const Colour& c) const {        // an arrow's: its tip is at (x, y)
-        const float n = std::hypot(dx, dy);
-        dx *= size / n, dy *= size / n;
-        shape({{x, y}, {x - dx - 0.42f * dy, y - dy + 0.42f * dx}, {x - dx + 0.42f * dy, y - dy - 0.42f * dx}}, c, c, 0.6f);
-    }
-    void arrow(float x0, float y0, float x1, float y1, const Colour& c, float w = kFine, float size = 0.42f) const {
-        line(x0, y0, x1, y1, c, w);
-        head(x1, y1, x1 - x0, y1 - y0, size, c);
-    }
-    // n windings side by side from u0 to u1, 'high' steps to the side; upright: from top to bottom.
-    void coil(float u0, float u1, float v, int n, float high, bool upright, const Colour& c) const {
-        std::vector<Point>& pts = l.scratch_;
-        pts.clear();
-        const float r = 0.5f * (u1 - u0) / static_cast<float>(n);
-        for (int k = 0; k < n; ++k)
-            for (int i = k ? 1 : 0; i <= 8; ++i) {
-                const float t = static_cast<float>(kPi) * static_cast<float>(i) / 8.0f, u = u0 + r * (2.0f * static_cast<float>(k) + 1.0f - std::cos(t)), w = v + high * std::sin(t);
-                pts.push_back(upright ? at(w, u) : at(u, w));
-            }
-        a.polyline(pts, c, kBody * l.thick_, a.roundStroke_);
-    }
-    // Part of a circle, in degrees from +x towards +y.
-    void arc(float x, float y, float r, float from, float to, const Colour& c, float w = kFine) const {
-        std::vector<Point>& pts = l.scratch_;
-        pts.clear();
-        for (int i = 0; i <= 10; ++i) {
-            const float t = (from + (to - from) * static_cast<float>(i) / 10.0f) * static_cast<float>(kPi) / 180.0f;
-            pts.push_back(at(x + r * std::cos(t), y + r * std::sin(t)));
-        }
-        a.polyline(pts, c, w * l.thick_, a.roundStroke_);
-    }
-    // Upright words, centred.
-    void word(const std::wstring& s, float x, float y, FontId f, const Colour& c) const {
-        const Point q = at(x, y);
-        l.words(s, q.x, q.y, f, c, 0);
-    }
-    // Words along the part's own x axis, readable however it is turned. side 1: they begin at (x, y); -1: they end there.
-    void label(const std::wstring& s, float x, float y, int side, FontId f, const Colour& c) const {
-        const Point q = at(x, y), e = at(x + 1.0f, y);
-        if (std::fabs(e.x - q.x) > std::fabs(e.y - q.y)) return l.words(s, q.x, q.y, f, c, e.x > q.x ? side : -side);
-        D2D1_MATRIX_3X2_F was;
-        a.dc_->GetTransform(&was);
-        a.dc_->SetTransform(D2D1::Matrix3x2F::Rotation(-90.0f, q) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was));
-        l.words(s, q.x, q.y, f, c, e.y < q.y ? side : -side);
-        a.dc_->SetTransform(was);
-    }
-    void light(float x, float y, float r, uint32_t rgb, double how) const {  // a glow around it
-        const float u = static_cast<float>(std::clamp(how, 0.0, 1.0));
-        if (u < 0.01f) return;
-        for (int i = 5; i >= 1; --i) a.disc(at(x, y), r * kStep * (0.45f + 0.42f * static_cast<float>(i)), shade(rgb, 0.105f * u));
-    }
-    void sound(float x, float y, double how) const {
-        if (how < 0.02) return;
-        for (int i = 0; i < 3; ++i) arc(x, y, 0.55f + 0.38f * static_cast<float>(i), -42.0f, 42.0f, soft(static_cast<float>(std::min(1.0, 0.35 + how)) * (1.0f - 0.25f * static_cast<float>(i))), 1.4f);
-    }
-    void sunrays() const {  // light that falls in
-        for (float x : {-0.55f, 0.05f}) arrow(x - 0.62f, -1.12f, x, -0.5f, ink, kFine, 0.3f);
-    }
-    // A chip: a box with a lead to each of its pins, and their names inside.
-    void chip(float x0, float y0, float x1, float y1) const {
-        const std::vector<ckt::Pin>& pins = p.kind().pins;
-        for (size_t i = 0; i < pins.size(); ++i) {
-            const float x = static_cast<float>(pins[i].x), y = static_cast<float>(pins[i].y);
-            lead(static_cast<int>(i), {{x, y}, {std::clamp(x, x0, x1), std::clamp(y, y0, y1)}});
-        }
-        box(x0, y0, x1, y1);
-        if (tiny) {  // names that nobody could read are left out
-            D2D1_MATRIX_3X2_F now;
-            a.dc_->GetTransform(&now);
-            if (std::hypot(now._11, now._12) < 0.6f) return;
-        }
-        for (const ckt::Pin& q : pins) {
-            const float        x = static_cast<float>(q.x), y = static_cast<float>(q.y);
-            const std::wstring s = pinWord(q.name);
-            if (x < x0) label(s, x0 + 0.25f, y, 1, kFontPin, soft(0.8f));
-            else if (x > x1) label(s, x1 - 0.25f, y, -1, kFontPin, soft(0.8f));
-            else label(s, x, y < y0 ? y0 + 0.5f : y1 - 0.5f, 0, kFontPin, soft(0.8f));
-        }
-    }
-};
 
 void Lab::words(const std::wstring& s, float x, float y, FontId f, const Colour& c, int side) {
     const float w = widthOf(s, f), x0 = side < 0 ? x - w : side > 0 ? x : x - 0.5f * w;
@@ -241,6 +91,11 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
             if (s.high) pen.light(x, y, 0.5f, lit, 0.8);
             pen.disc(x, y, 0.29f, s.high ? paint(lit) : paint(0x0A0C0F));
             pen.ring(x, y, 0.29f, paint(lit, s.high ? 1.0f : 0.8f), kFine);
+        } else if (s.mode == ckt::PinLook::Drain || s.mode == ckt::PinLook::Wave) {  // a wire of a bus: two small arrows
+            const bool up = on && !loose && live_.volts(live, static_cast<int>(i)) - live_.volts(live, ckt::bottomOf(p)) > 0.5 * (b.rises + b.falls);
+            pen.disc(x, y, 0.29f, paint(0x0A0C0F));
+            pen.ring(x, y, 0.29f, paint(0xC79BFF), kFine);
+            if (up) pen.disc(x, y, 0.13f, paint(0xC79BFF));
         } else if (s.mode == ckt::PinLook::Pwm || s.mode == ckt::PinLook::Analog) {  // filled as far as it is on
             const float high = 0.66f * static_cast<float>(std::clamp(s.duty, 0.0, 1.0));
             pen.box(x - 0.17f, y - 0.33f, x + 0.17f, y + 0.33f, 1.0f, paint(0x0A0C0F), paint(lit, 0.9f), kFine);
@@ -696,6 +551,7 @@ void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* on
         }
         default:
             if (ckt::isBoard(p.is)) drawBoard(pen, p, live, alpha, tiny);
+            else if (ckt::isModule(p.is)) drawModule(pen, p, live, alpha, tiny);
             break;
     }
     if (burnt && !ckt::isBoard(p.is)) {  // smoke has no symbol: a cross through it
@@ -723,7 +579,7 @@ void Lab::drawTile(ckt::Is is, const Box& r) {
     a_.dc_->SetTransform(D2D1::Matrix3x2F::Translation(-0.5f * (x0 + x1) * kStep, -0.5f * (y0 + y1) * kStep) * D2D1::Matrix3x2F::Scale(s, s) *
                          D2D1::Matrix3x2F::Translation(0.5f * (r.left + r.right), 0.5f * (r.top + r.bottom)) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was));
     const Colour ink = hex(theme::kText, 0.88f);
-    drawSymbol(p, -1, 1.0f, ckt::isBoard(is) ? nullptr : &ink, true);
+    drawSymbol(p, -1, 1.0f, isCard(is) ? nullptr : &ink, true);
     a_.dc_->SetTransform(was);
 }
 

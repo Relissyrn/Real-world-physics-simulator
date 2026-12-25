@@ -2,6 +2,7 @@
 //  circuit/engine.cpp  -  the engine that runs a circuit (see engine.hpp)
 // =============================================================================
 #include "engine.hpp"
+#include "curves.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -53,6 +54,7 @@ bool Engine::build(int nets) {
     curved_ = false;
     least_.assign(nets + 1, accuracy.volts);
     steers_.assign(nets + 1, 1);
+    ease_.assign(nets + 1, 1.0);
     owner_.clear();
     for (int i = 0; i < count(); ++i) {
         Device& d = *devices_[i];
@@ -61,6 +63,7 @@ bool Engine::build(int nets) {
             const Unknown u = d.unknown(k);
             least_.push_back(u.least);
             steers_.push_back(u.steers ? 1 : 0);
+            ease_.push_back(1.0);
             owner_.push_back(i);
         }
         curved_ = curved_ || d.curved;
@@ -316,17 +319,33 @@ double Engine::errorOf(double h) {
     for (int n = 0; n < locals_; ++n) r_[rows_[n]] += k * (f0_[n] / kGamma - fm_[n] / (kGamma * (1.0 - kGamma)) + f1_[n] / (1.0 - kGamma));
     r_[0] = 0.0;
     lu_.solve(r_);
-    double worst = 0.0;
-    for (int i = 1; i <= n_; ++i) {
-        if (!steers_[i]) continue;
-        const double most = accuracy.relative * std::max(peak_[i], std::fabs(x1_[i])) + least_[i];
-        worst = std::max(worst, std::fabs(r_[i]) / most);
-    }
-    return worst;
+    return worst();
+}
+
+void Engine::ease(const std::vector<char>& nets) {
+    for (int i = 1; i <= nets_ && i < static_cast<int>(nets.size()); ++i) ease_[static_cast<size_t>(i)] = nets[static_cast<size_t>(i)] ? 30.0 : 1.0;
+}
+double Engine::worst() const {
+    double most = 0.0;
+    for (int i = 1; i <= n_; ++i)
+        if (steers_[i]) most = std::max(most, std::fabs(r_[i]) / (accuracy.relative * ease_[i] * std::max(peak_[i], std::fabs(x1_[i])) + least_[i]));
+    return most;
+}
+
+// What dies away much quicker than the step is long counts as little as it lasts: the error once more through the equations.
+double Engine::lastingError(double h) {
+    const double a = 2.0 / (kGamma * h);
+    std::fill(blur_.begin(), blur_.end(), 0.0);
+    for (int s = 1; s < lu_.slots(); ++s) blur_[lu_.slotRow(s)] += a * c_[s] * r_[lu_.slotCol(s)];
+    r_.swap(blur_);
+    r_[0] = 0.0;
+    lu_.solve(r_);
+    return worst();
 }
 
 bool Engine::step(double until) {
     if (!error_.empty() || until <= t_) return false;
+    const Dust   swept;
     const double finest = accuracy.finest * accuracy.longest, sharp = std::min(finest, kSharp), tiny = std::max(1e-12, 32.0 * 2.3e-16 * std::fabs(t_));
     double longest = accuracy.longest, limit = std::max(until, t_ + tiny);
     for (auto& d : devices_) {
@@ -366,8 +385,16 @@ bool Engine::step(double until) {
         middle = plain ? t1 : t_ + kGamma * h;
         double factor = 10.0;
         if (!plain) {
-            const double e = errorOf(h);
-            factor         = e > 0.0 ? std::clamp(0.9 / std::cbrt(e), 0.1, 10.0) : 10.0;
+            double e = errorOf(h);
+            if (e > 1.0 && since_ < 6) {
+                const double lasting = lastingError(h);
+                if (lasting <= 1.0 && e > 10.0) {  // (so much would swing the trapezoidal rule past the goal)
+                    soft_ = true;
+                    continue;
+                }
+                if (lasting <= 1.0) e = lasting;
+            }
+            factor = e > 0.0 ? std::clamp(0.9 / std::cbrt(e), 0.1, 10.0) : 10.0;
             if (e > 1.0 && h > 1.05 * finest) {  // (the shortest step is taken as it is)
                 h    = std::max(finest, h * std::min(factor, 0.7));
                 grow = 1.0;
@@ -436,7 +463,8 @@ bool Engine::step(double until) {
             errorNet_ = i, errorDevice_ = -1, endless_ = true;
             return false;
         }
-        jump_ = false;
+        since_ = jump_ ? 0 : std::min(since_ + 1, 1000);
+        jump_  = false;
         for (auto& d : devices_) {
             v.row = rows_.data() + d->base;
             if (d->accept(v, amps_.data() + d->base)) jump_ = true;
@@ -449,6 +477,7 @@ bool Engine::step(double until) {
 }
 
 bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
+    const Dust swept;
     t_ = t;
     h_ = next_ = 0.0;
     jump_ = true;
@@ -457,17 +486,23 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
     spark_  = 0;
     source_ = 1.0;
     for (std::vector<double>* v : {&x_, &xBefore_, &f0_, &q0_, &peak_, &amps_}) std::fill(v->begin(), v->end(), 0.0);
-    // Each device by itself first: the charges that it holds at its voltages.
+    // Each device by itself first: the charges that it holds at its voltages. Those that follow the others come last.
     std::vector<double> x, f, g(g_.size(), 0.0), c(c_.size(), 0.0);
-    std::vector<int>    row;
-    for (int i = 0; i < count(); ++i) {
+    std::vector<int>    row, order;
+    for (int late = 0; late < 2; ++late)
+        for (int i = 0; i < count(); ++i)
+            if (devices_[i]->follows() == (late == 1)) order.push_back(i);
+    for (int i : order) {
         Device&   d = *devices_[i];
         const int m = d.pins + d.unknowns();
         x.assign(m + 1, 0.0);
         row.resize(m);
         for (int k = 0; k < m; ++k) row[k] = k + 1;
         if (i < static_cast<int>(from.size()) && static_cast<int>(from[i].size()) == m) std::copy(from[i].begin(), from[i].end(), x.begin() + 1);
-        else d.rest(x.data() + 1);
+        else {
+            d.rest(x.data() + 1);
+            for (int k = 0; d.follows() && k < d.pins; ++k) x[k + 1] = x_[rows_[d.base + k]];
+        }
         for (int k = 0; k < m; ++k)
             if (rows_[d.base + k] > 0 && x[k + 1] != 0.0) x_[rows_[d.base + k]] = x[k + 1];  // a first guess
         if (tooLarge()) continue;
@@ -511,6 +546,7 @@ void Engine::refresh() {
 }
 
 bool Engine::rest() {
+    const Dust swept;
     forgive();
     if (tooLarge()) return false;
     x1_ = x_;
@@ -584,6 +620,7 @@ bool Engine::matrixAt(double w) {
 }
 
 bool Engine::response(int device, double w, std::vector<std::complex<double>>& x) {
+    const Dust swept;
     x.assign(n_ + 1, 0.0);
     const Device&       d = *devices_[device];
     std::vector<double> rhs(d.pins + d.unknowns(), 0.0);
@@ -631,6 +668,7 @@ std::complex<double> Engine::response(int device, int terminal, double w, const 
 }
 
 bool Engine::noise(int netA, int netB, double w, double& density, std::vector<double>* shares) {
+    const Dust swept;
     density = 0.0;
     if (!matrixAt(w)) return false;
     std::vector<std::complex<double>> z(n_ + 1, 0.0);

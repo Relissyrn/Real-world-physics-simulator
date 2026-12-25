@@ -3,6 +3,7 @@
 // =============================================================================
 #include "devices.hpp"
 #include "field.hpp"
+#include "modules.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1296,6 +1297,7 @@ std::unique_ptr<Device> makeDevice(const Part& p) {
     if (!d) d = makeSemiconductor(p);
     if (!d) d = makeChip(p);
     if (!d && isBoard(p.is)) d = makeBoard(p);
+    if (!d) d = makeModule(p);
     if (d) d->part = p.id;
     return d;
 }

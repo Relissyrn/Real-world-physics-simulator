@@ -788,13 +788,14 @@ struct TextEntry {
 // live) drawn over it. Comparing the lists catches any change, whatever made it. (Where colours drift
 // all the time, a layer can have some slack in them, and hold its bitmap for a moment.)
 struct DrawCall {
-    enum Kind : uint8_t { kRect, kRectEdge, kRound, kRoundEdge, kLine, kDisc, kCircle, kPolyline, kPolygon, kText, kClip, kUnclip };
+    enum Kind : uint8_t { kRect, kRectEdge, kRound, kRoundEdge, kLine, kDisc, kCircle, kPolyline, kPolygon, kText, kClip, kUnclip, kImage };
     Kind                       kind = kRect;
     uint8_t                    font = 0;
     D2D1_MATRIX_3X2_F          transform{};
     float                      v[6] = {};        // the corners and radius, the ends, or the centre and radius; the width
     D2D1_COLOR_F               color{}, edge{};  // (edge: a polygon's outline)
     ID2D1StrokeStyle*          style = nullptr;
+    ID2D1Bitmap*               image = nullptr;  // (v[5]: which contents of it)
     std::wstring               text;
     std::vector<D2D1_POINT_2F> points;  // a polyline's or a polygon's
     D2D1_RECT_F                clip{};  // a live call: what it is clipped to (DIPs)
@@ -806,7 +807,7 @@ inline bool sameColour(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float slack
 }
 
 inline bool sameCall(const DrawCall& a, const DrawCall& b, float slack) {
-    return a.kind == b.kind && a.font == b.font && a.style == b.style &&
+    return a.kind == b.kind && a.font == b.font && a.style == b.style && a.image == b.image &&
            std::memcmp(&a.transform, &b.transform, sizeof(a.transform)) == 0 && std::memcmp(a.v, b.v, sizeof(a.v)) == 0 &&
            sameColour(a.color, b.color, slack) && sameColour(a.edge, b.edge, slack) &&
            a.text == b.text && a.points.size() == b.points.size() &&
