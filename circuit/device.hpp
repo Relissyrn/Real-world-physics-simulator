@@ -19,10 +19,12 @@
 // =============================================================================
 #pragma once
 
+#include "curves.hpp"
 #include "matrix.hpp"
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace ckt {
 
@@ -39,6 +41,8 @@ constexpr double kNever    = 1e300;               // s
 inline double thermalVolts(double celsius) { return kBoltzmann * (celsius + kKelvin) / kElectron; }
 
 struct Part;
+struct Screen;  // bus.hpp
+class Hub;
 
 // The four places in the matrix of a current from a to b that depends on the voltage from c to d.
 struct Quad {
@@ -79,6 +83,31 @@ struct Load {
     void   capacity(const Quad& s, double farads) { c[s.ac] += farads, c[s.ad] -= farads, c[s.bc] -= farads, c[s.bd] += farads; }
     // A plain conductance from a to b.
     void   ohmic(const Quad& s, int a, int b, double siemens) { current(a, b, siemens * v(a, b)), slope(s, siemens); }
+};
+
+// The current of an output that carries no more than so much: most * tanh(v / (ohms * most)). Out where that is flat, a round of
+// Newton's method takes far too long a step, lands beyond the other end, and so on, to and fro. So a step that would jump across
+// the middle stops there: from the middle none is too long.
+struct Firm {
+    double was = 0.0;
+    double amps(Load& c, double v, double ohms, double most, double& siemens) {
+        const double x = v / (ohms * most);
+        if (was * x < 0.0 && std::max(std::fabs(was), std::fabs(x)) > 0.5) {
+            was = 0.0, siemens = 1.0 / ohms, c.limited = true;
+            return v / ohms;
+        }
+        was = x;
+        double       slope;
+        const double i = most * level(x, slope);
+        siemens        = slope / ohms;
+        return i;
+    }
+    // From a to b, with s for its slope.
+    void pull(Load& c, const Quad& s, int a, int b, double ohms, double most) {
+        double       siemens;
+        const double i = amps(c, c.v(a, b), ohms, most, siemens);
+        c.current(a, b, i), c.slope(s, siemens);
+    }
 };
 
 // One accepted step: the unknowns at its start, in between and at its end.
@@ -148,8 +177,8 @@ public:
     void set(double inner, double outer, double innerHeat, double outerHeat) { r1_ = inner, r2_ = outer, c1_ = innerHeat, c2_ = outerHeat; }
     void reset() { above1_ = above2_ = 0.0; }
     void warm(double watts, double seconds) {
-        above1_ = watts * r1_ + (above1_ - watts * r1_) * std::exp(-seconds / (r1_ * c1_));
-        above2_ = watts * r2_ + (above2_ - watts * r2_) * std::exp(-seconds / (r2_ * c2_));
+        above1_ = watts * r1_ + (above1_ - watts * r1_) * quickExp(-seconds / (r1_ * c1_));
+        above2_ = watts * r2_ + (above2_ - watts * r2_) * quickExp(-seconds / (r2_ * c2_));
     }
     double above() const { return above1_ + above2_; }  // K above the air: the inside
     double caseAbove() const { return above2_; }
@@ -183,9 +212,11 @@ public:
     virtual void    plan(Plan& p) = 0;
     virtual void    load(Load& c) = 0;
     virtual void    rest(double*) const {}                    // its voltages and unknowns as it is switched on
+    virtual bool    follows() const { return false; }         // its terminals then have the voltages that the others give them
     virtual double  nextBreak(double) const { return kNever; }  // when it will next jump by itself
     virtual double  longestStep() const { return kNever; }
     virtual double  crossing(const View&) { return kNever; }  // when it noticed something in this step that makes it jump
+    virtual bool    digital(int pin) const { return (void)pin, false; }  // this terminal only tells high from low
     virtual bool    accept(const View&, const double*) { return false; }  // the step counts (its currents); true: it jumps now
     virtual bool    settle(const View&) { return false; }     // at rest: takes the state that suits the voltages; true: it was another
     virtual void    ac(AcLoad&) {}
@@ -196,6 +227,12 @@ public:
     virtual double  celsius() const { return ambient; }       // its hottest place
     virtual double  seen(Seen) const { return 0.0; }
     virtual void    inherit(const Device&) {}                 // the circuit was changed: goes on from where the old one was
+    virtual void    join(Hub&) {}                             // where it meets those that it talks to over a bus
+    virtual void    wired(const std::vector<char>&) {}        // which of its terminals a wire leads to
+    virtual const Screen* screen() const { return nullptr; }  // what it shows, if it is a display
+    virtual std::string words() const { return {}; }          // what else there is to say of it now
+    virtual double  share(int pin) const { return (void)pin, 0.0; }  // of an output that pulses: how much of the time it is high
+    virtual double  answered() const { return -1.0; }         // s: when a computer last had an answer from it over a bus
 
 protected:
     void burn(const std::string& what) {

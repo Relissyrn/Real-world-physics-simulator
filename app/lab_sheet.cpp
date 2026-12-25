@@ -3,6 +3,7 @@
 #include "lab.hpp"
 
 #include "../circuit/field.hpp"
+#include "../circuit/modules.hpp"
 
 namespace dpapp {
 
@@ -671,17 +672,23 @@ void Lab::dot(const Point& p, float r, const Colour& c) {
 }
 
 void Lab::drawParts() {
+    ++screenFrame_;
     for (const ckt::Part& p : sheet_.parts) {
         const int live = livePart(p.id);
         drawSymbol(p, live, 1.0f);
-        // Pins that nothing is connected to.
+        // Pins that nothing is connected to. (Of a module only the first ones count: its supply, and what it talks over.)
         const int here = static_cast<int>(&p - sheet_.parts.data());
         if (ckt::isBoard(p.is) || static_cast<size_t>(here) >= nets_.loose.size()) continue;
-        for (size_t k = 0; k < nets_.loose[static_cast<size_t>(here)].size(); ++k) {
+        const size_t count = ckt::isModule(p.is) ? std::min(static_cast<size_t>(ckt::vitalPins(p.is)), nets_.loose[static_cast<size_t>(here)].size()) : nets_.loose[static_cast<size_t>(here)].size();
+        for (size_t k = 0; k < count; ++k) {
             if (!nets_.loose[static_cast<size_t>(here)][k]) continue;
             const ckt::Spot s = p.pin(static_cast<int>(k));
             a_.circle({static_cast<float>(s.x) * kStep, static_cast<float>(s.y) * kStep}, 2.6f, hex(theme::kWarn, 0.95f), 1.2f);
         }
+    }
+    for (auto it = screens_.begin(); it != screens_.end();) {  // (displays that are no longer there)
+        if (it->second.frame == screenFrame_) ++it;
+        else safeRelease(it->second.bitmap), it = screens_.erase(it);
     }
     // Marks at the parts that the review has something to say about.
     std::set<int> told;
@@ -1144,7 +1151,7 @@ std::wstring Lab::hintText(const Under& u) const {
     if (p.is == ckt::Is::Switch || p.is == ckt::Is::Changeover) return L"Click to switch it";
     if (p.is == ckt::Is::Button) return L"Hold it down with the mouse";
     const ckt::Group g = p.kind().group;
-    const int        f = g == ckt::gBasic || g == ckt::gSource || g == ckt::gLoad || g == ckt::gField ? mainField(p) : -1;
+    const int        f = g == ckt::gBasic || g == ckt::gSource || g == ckt::gLoad || g == ckt::gField || g == ckt::gModule || g == ckt::gDisplay ? mainField(p) : -1;
     return f < 0 ? L"" : L"Shift + wheel: " + fromUtf8(p.kind().fields[static_cast<size_t>(f)].label);
 }
 

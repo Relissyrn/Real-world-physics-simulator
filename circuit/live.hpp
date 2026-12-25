@@ -122,6 +122,16 @@ public:
     const Device*  device(int part) const;      // none for a ground, a label, a note, a probe
     Computer*      computer(int part);
     const Computer* computer(int part) const;
+    // The displays, sensors and other parts that a computer's pins lead to and that it can talk to over a bus.
+    const std::vector<int>& partners(int part) const {
+        static const std::vector<int> none;
+        return part >= 0 && part < static_cast<int>(partners_.size()) ? partners_[static_cast<size_t>(part)] : none;
+    }
+    // Bytes have just gone by on this net without their edges, though a scope looks at it: how long each took (s). 0: no.
+    double         hidden(int net) const;
+    // The scope has begun to look for the edges, but a message is still on its way without them: for how long (s). 0: no.
+    double         blind() const;
+    void           skip(double budget);  // past that at once, in long steps: there is nothing to be seen
     double         net(int n) const { return engine_ && n >= 0 && n <= engine_->nets() ? engine_->volts(n) : 0.0; }
     double         volts(int part, int pin) const;
     double         amps(int part, int pin) const;     // flowing into it
@@ -152,6 +162,8 @@ public:
     double         strain(int part) const;            // V: at a transistor's gate, or at its base in reverse
     // Of a computer's pin: the highest voltage so far, against its ground, and the current that its protection diode had to take.
     double         pinPeak(int part, int pin, double& amps) const;
+    // The current that it carries, one that lasts: what charges a wire at an edge is over in nanoseconds.
+    double         pinLoad(int part, int pin) const;
     // Where the energy comes from and goes to, on average over about the scope's window: given = used + kept.
     struct Balance {
         double given = 0.0;            // W: what the sources put in, computers' USB supplies among them
@@ -190,7 +202,10 @@ private:
         double weight = 0.0;                                                 // of the means so far, and their sums: see means()
         Means  sum;
         Gauge  gauge;
-        std::vector<float> pins;                                             // a computer's: see pinPeak()
+        struct Pin {
+            float volts = 0.0f, clamp = 0.0f, flow = 0.0f, load = 0.0f;
+        };
+        std::vector<Pin> pins;                                               // a computer's: see pinPeak() and pinLoad()
     };
     struct Web {  // a net as its wires: how a current spreads in it
         struct Link {
@@ -230,6 +245,7 @@ private:
     Part real(const Part& p) const;       // with its deviation, and the program that runs
     void build(bool keep);
     void weave();                         // the webs
+    void lookAround();                    // tells the computers who looks at their pins, and what hangs there
     void retrace();
     void sample();
     void settleDown();                    // a moment later the voltages and currents fit a change
@@ -237,8 +253,15 @@ private:
 
     Sheet                       sheet_;
     Nets                        nets_;
+    std::unique_ptr<Hub>        hub_;          // where computers and the parts on their buses meet
     std::unique_ptr<Engine>     engine_;
     std::vector<int>            device_;       // by part
+    std::vector<std::vector<int>> partners_;   // by part: see partners()
+    std::vector<char>           carries_;      // by part: it belongs to the wires between a computer and a chip
+    struct Glimpse {
+        int net, part, pin;
+    };
+    std::vector<Glimpse>        glimpses_;     // the nets with a probe that a computer's pin leads to
     std::vector<int>            wireDevice_;   // by wire, with real wires
     std::map<int, std::string>  running_;      // the program of each computer, by id
     std::map<int, std::string>  said_;         // the faults that were reported

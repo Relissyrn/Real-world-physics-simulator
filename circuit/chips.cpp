@@ -7,6 +7,7 @@
 //  Logic, comparators and timers are either on or off: the engine ends a step just
 //  where an input crosses its threshold, and the output follows after the delay.
 // =============================================================================
+#include "bus.hpp"
 #include "devices.hpp"
 
 #include <algorithm>
@@ -117,13 +118,6 @@ struct Later {
 
 constexpr double kWakes = 2e-6;  // s: what a chip needs to wake up when its supply comes
 
-// The open collector of a comparator, the discharge pin of a timer: a transistor to ground with a limit to its current.
-void pullDown(Load& c, const Quad& s, int a, int b, double ohms, double most) {
-    double       slope;
-    const double i = most * level(c.v(a, b) / (ohms * most), slope);
-    c.current(a, b, i), c.slope(s, slope / ohms);
-}
-
 class Comparator : public Device {
     enum { P, N, Out, Up, Down };
 public:
@@ -141,8 +135,8 @@ public:
         c.current(Up, Down, idle), c.slope(supply_, draw_ * slope);
         c.ohmic(out_, Out, Down, 1e-10);
         if (low_.now) {  // its transistor pulls, as far as the supply lets it
-            const double t = level(c.v(Out, Down) / (ohms_ * amps_), slope);
-            c.current(Out, Down, amps_ * on * t), c.slope(out_, on * slope / ohms_), c.slope(wakes_, amps_ * wake * t);
+            const double i = pulls_.amps(c, c.v(Out, Down), ohms_, amps_, slope);
+            c.current(Out, Down, on * i), c.slope(out_, on * slope), c.slope(wakes_, wake * i);
         }
     }
     double nextBreak(double) const override { return low_.due(); }
@@ -163,6 +157,7 @@ private:
     double offset_ = 0.0, delay_ = 1e-6, ohms_ = 50.0, amps_ = 0.016, bias_ = 0.0, draw_ = 4e-4, heat_ = 0.0;
     bool   sees_ = false;  // in+ is below in-
     Later  low_;
+    Firm   pulls_;
     Quad   in_, out_, supply_, pd_, nd_, wakes_;
 };
 
@@ -188,16 +183,16 @@ public:
         c.current(Vcc, Gnd, idle), c.slope(supply_, draw_ * slope);
         const bool on = power_.now;
         if (on && high_.now) {  // pushes from VCC, less what its transistors keep for themselves
-            const double e = c.v(Vcc, Out) - top_, x = e / (ohms_ * most_);
+            const double e = c.v(Vcc, Out) - top_;
             double       s;
-            const double i = x > 0.0 ? most_ * level(x, s) : (s = 1e-3, 1e-3 * e / ohms_);
-            c.current(Vcc, Out, i), c.slope(ov_, s / ohms_);
+            const double i = e > 0.0 || out_.was > 0.5 ? out_.amps(c, e, ohms_, most_, s) : (s = 1e-3 / ohms_, s * e);
+            c.current(Vcc, Out, i), c.slope(ov_, s);
         } else if (on) {
-            pullDown(c, og_, Out, Gnd, ohms_, most_);
+            out_.pull(c, og_, Out, Gnd, ohms_, most_);
         } else {
             c.ohmic(og_, Out, Gnd, 1e-9);
         }
-        if (on && !high_.now) pullDown(c, dg_, Dis, Gnd, dis_, 0.2);
+        if (on && !high_.now) empties_.pull(c, dg_, Dis, Gnd, dis_, 0.2);
         else c.ohmic(dg_, Dis, Gnd, 1e-10);
     }
     double nextBreak(double) const override { return std::min(high_.due(), power_.due()); }
@@ -238,6 +233,7 @@ private:
     bool   low_ = false, over_ = false, reset2_ = false;
     Later  high_, power_;
     Quad   a_, b_, c_, supply_, reset_, trig_, thr_, dg_, og_, ov_;
+    Firm   out_, empties_;
 };
 
 // Every logic gate: its inputs are high or low, its output is a table. The supply is inside.
@@ -399,9 +395,9 @@ public:
         if (most > 1e-18 * amps_) {  // (no jump that would be felt anywhere)
             const double w = 2e-4 * amps_, a = w * bend(want / w, s), t = a / most;
             double       st;
-            const double by1 = most * level(t, st), da = st * s / ohms_;            // by the wanted current
-            const double i = by1 + da * (error - was_);
-            const double dm = (std::tanh(t) - t * st) * amps_ * slope;             // by the headroom
+            const double full = level(t, st), da = st * s / ohms_;                  // by the wanted current
+            const double i = most * full + da * (error - was_);
+            const double dm = (full - t * st) * amps_ * slope;                      // by the headroom
             // The base current of a pnp pass transistor is lost: it goes on to the middle pin.
             c.f[In] += (1.0 + share_) * i, c.f[Out] -= i, c.f[Gnd] -= share_ * i;
             const double by[3] = {dm, da, -da - dm};  // V(in), V(gnd), V(out)
@@ -545,11 +541,16 @@ private:
 // ---- An A/D converter that talks SPI ------------------------------------------------------------------------------------------
 // The MCP3008: after CS falls it waits for a start bit at DIN, takes the kind of measurement and the channel, samples, and
 // shifts the ten bits out at DOUT with the falling edges of the clock.
-class Converter : public Device {
+class Converter : public Device, public Listener {
     enum { Vdd = 8, Ref, Agnd, Clk, Dout, Din, Cs, Dgnd };
 public:
     Converter() { curved = true; }
     void set(const Part& p) override { offset_ = p.get("offset"); }
+    void join(Hub& hub) override { hub.all.push_back(this); }
+    bool ready() const override { return awake_; }
+    char speaks() const override { return 'S'; }
+    bool chosen() const override { return select_; }
+    bool atOnce(size_t) const override { return false; }  // (it measures when it is asked, not at the end of a block)
     void plan(Plan& p) override {
         for (int k = 0; k < 8; ++k) ch_[k] = p.pair(k, Agnd);
         ref_ = p.pair(Ref, Agnd), supply_ = p.pair(Vdd, Dgnd), grounds_ = p.pair(Agnd, Dgnd);
@@ -600,9 +601,11 @@ public:
     }
     double heat() const override { return heat_; }
     double seen(Seen s) const override { return s == kLevel ? value_ : 0.0; }
+    double answered() const override { return told; }
 
 private:
     void sample(const View& v) {
+        told = v.t1;
         const int    ch = word_ & 7;
         const bool   single = (word_ & 8) != 0;
         const double in = single ? v.v(ch, Agnd) : v.v(ch, ch ^ 1), ref = std::max(0.05, v.v(Ref, Agnd));

@@ -12,6 +12,9 @@
 
 namespace ckt {
 
+long long daysOf(int year, int month, int day);  // both in modules.cpp: days since 1 January 1970
+void      dateOf(long long days, int& year, int& month, int& day);
+
 Value number(double x, char kind) { return kind == 'b' ? Value::of(x != 0.0) : kind == 'i' ? Value::of(static_cast<long long>(x)) : Value::of(x); }
 
 namespace {
@@ -31,17 +34,24 @@ std::string trimmed(const std::string& s, const char* which = " \t\r\n") {
     return a == std::string::npos ? "" : s.substr(a, b - a + 1);
 }
 
+// What a method like __int__() of a program's own class gives.
+bool own(Call& c, const Value& v, const char* name, Did& did) {
+    Value said;
+    if (!v.is(Sort::Instance) || !c.m.asks(v, name, {}, said)) return false;
+    return did = c.give(said), true;
+}
 Did toInt(Call& c) {
     const Value* v = c.get(0, "x");
     if (!v) return c.give(Value::of(0));
+    if (Did did; own(c, *v, "__int__", did)) return did;
     if (v->t == Value::tFloat) {
         long long n;
         return c.m.whole(v->f, n) ? c.give(Value::of(n)) : Did::Raise;
     }
     if (v->whole()) return c.give(Value::of(v->i));
-    if (!isText(v)) return needs(c, "int() needs a number or a text");
+    if (!isText(v) && !v->is(Sort::Bytes)) return needs(c, "int() needs a number or a text");
     std::string s;
-    for (char k : trimmed(text(*v)))
+    for (char k : trimmed(isText(v) ? text(*v) : static_cast<Bytes*>(v->o)->text()))
         if (k != '_') s += k;
     int base = static_cast<int>(c.whole(1, "base", 10));
     if (base == 0 || base == 16 || base == 8 || base == 2) {
@@ -64,8 +74,9 @@ Did toFloat(Call& c) {
     const Value* v = c.get(0, "x");
     if (!v) return c.give(Value::of(0.0));
     if (v->number()) return c.give(Value::of(v->real()));
-    if (!isText(v)) return needs(c, "float() needs a number or a text");
-    const std::string s   = trimmed(text(*v));
+    if (Did did; own(c, *v, "__float__", did)) return did;
+    if (!isText(v) && !v->is(Sort::Bytes)) return needs(c, "float() needs a number or a text");
+    const std::string s   = trimmed(isText(v) ? text(*v) : static_cast<Bytes*>(v->o)->text());
     char*             end = nullptr;
     const double      x   = s.empty() ? 0.0 : std::strtod(s.c_str(), &end);
     if (!end || *end || s.find_first_of("xX") != std::string::npos) return c.raise("ValueError", "could not convert string to float: " + c.m.repr(*v));
@@ -73,6 +84,12 @@ Did toFloat(Call& c) {
 }
 Did toText(Call& c) {
     std::string s;
+    if (c.n > 0 && c.pos[0].is(Sort::Bytes) && c.has(1, "encoding")) {  // str(b"...", "utf-8")
+        const Value* how = c.get(1, "encoding");
+        std::string  wrong;
+        s = decoded(static_cast<Bytes*>(c.pos[0].o)->text(), isText(how) ? text(*how) : "utf-8", !c.has(2, "errors"), wrong);
+        return wrong.empty() ? c.give(c.m.str(s)) : c.raise("UnicodeDecodeError", wrong);
+    }
     return c.n > 0 && !c.m.words(c.f, c.pos[0], s) ? Did::Raise : c.give(c.m.str(s));
 }
 Did toBool(Call& c) { return c.give(Value::of(c.n > 0 && c.m.truth(c.pos[0]))); }
@@ -154,11 +171,13 @@ Did fRange(Call& c) {
     return c.give(Value::of(static_cast<Object*>(c.m.make<Range>(a, b, by))));
 }
 Did fAbs(Call& c) {
+    if (Did did; c.n == 1 && own(c, c.pos[0], "__abs__", did)) return did;
     if (c.n != 1 || !c.pos[0].number()) return needs(c, "abs() needs one number");
     return c.give(c.pos[0].t == Value::tFloat ? Value::of(std::fabs(c.pos[0].f)) : Value::of(c.pos[0].i < 0 ? -c.pos[0].i : c.pos[0].i));
 }
 Did fRound(Call& c) {
     const Value *v = c.get(0, "number"), *digits = c.get(1, "ndigits");
+    if (Value said; v && v->is(Sort::Instance) && c.m.asks(*v, "__round__", digits ? std::vector<Value>{*digits} : std::vector<Value>{}, said)) return c.give(said);
     if (!v || !v->number()) return needs(c, "round() needs a number");
     if (digits && !digits->isNone()) {
         if (!digits->whole()) return needs(c, "round() needs a whole number of digits");
@@ -248,6 +267,7 @@ Did fSorted(Call& c) {
     return c.give(c.m.list(std::move(v)));
 }
 Did fReversed(Call& c) {
+    if (Did did; c.n == 1 && own(c, c.pos[0], "__reversed__", did)) return did;
     std::vector<Value> v;
     if (c.n < 1 || !c.m.iterate(c.pos[0], v)) return c.n < 1 ? needs(c, "reversed() needs a list") : Did::Raise;
     std::reverse(v.begin(), v.end());
@@ -335,6 +355,7 @@ Did fChr(Call& c) {
     return c.give(c.m.str(utf8(static_cast<unsigned long>(n))));
 }
 Did fOrd(Call& c) {
+    if (c.n == 1 && c.pos[0].is(Sort::Bytes) && static_cast<Bytes*>(c.pos[0].o)->size() == 1) return c.give(Value::of(static_cast<int>(static_cast<unsigned char>(*static_cast<Bytes*>(c.pos[0].o)->data()))));
     if (c.n != 1 || !isText(&c.pos[0]) || text(c.pos[0]).empty()) return needs(c, "ord() needs one character");
     const std::string& s = text(c.pos[0]);
     const auto         b = static_cast<unsigned char>(s[0]);
@@ -362,6 +383,11 @@ Did fFormat(Call& c) {
     std::string       s;
     return (spec.empty() ? c.m.words(c.f, v, s) : c.m.format(v, spec, s)) ? c.give(c.m.str(s)) : Did::Raise;
 }
+Did fHash(Call& c) {
+    if (c.n != 1) return needs(c, "hash() needs one value");
+    return c.give(Value::of(c.pos[0].whole() ? c.pos[0].i : static_cast<long long>(c.m.hash(c.pos[0]))));
+}
+Did fId(Call& c) { return c.give(Value::of(c.n > 0 && c.pos[0].t == Value::tObject ? static_cast<long long>(reinterpret_cast<std::uintptr_t>(c.pos[0].o)) : 0ll)); }
 Did fCallable(Call& c) { return c.give(Value::of(c.n > 0 && isCall(&c.pos[0]))); }
 Did fSetattr(Call& c) {
     Did did;
@@ -404,6 +430,17 @@ Did fSuper(Call& c) { return c.raise("RuntimeError", "super() can only be used i
 Did fType(Call& c);
 Did fSet(Call& c);
 Did fIsinstance(Call& c);
+Did fSlice(Call& c);
+template <Special::Kind K>
+Did fSpecial(Call& c) {
+    const Value *get = c.get(0, "fget"), *set = c.get(1, "fset");
+    if (!isCall(get)) return needs(c, "a function is needed here");
+    Special*    p    = c.m.make<Special>(K);
+    const Value held = Value::of(static_cast<Object*>(p));
+    p->get = *get;
+    if (set && isCall(set)) p->set = *set;
+    return c.give(held);
+}
 
 struct Named {
     const char* name;
@@ -414,14 +451,16 @@ const Named kFunctions[] = {
     {"tuple", toList<Sort::Tuple>}, {"dict", toDict}, {"abs", fAbs}, {"round", fRound}, {"min", fBest<kLess>}, {"max", fBest<kGreater>}, {"sum", fSum}, {"sorted", fSorted},
     {"reversed", fReversed}, {"enumerate", fEnumerate}, {"zip", fZip}, {"map", fMap<false>}, {"filter", fMap<true>}, {"any", fEvery<false>}, {"all", fEvery<true>}, {"divmod", fDivmod},
     {"pow", fPow}, {"chr", fChr}, {"ord", fOrd}, {"hex", fBased<'x'>}, {"bin", fBased<'b'>}, {"oct", fBased<'o'>}, {"repr", fRepr}, {"format", fFormat}, {"callable", fCallable},
-    {"exit", fExit}, {"quit", fExit}, {"hasattr", fHasattr}, {"getattr", fGetattr}, {"super", fSuper}, {"type", fType}, {"isinstance", fIsinstance}, {"set", fSet},
-    {"iter", fIter}, {"next", fNext}, {"setattr", fSetattr}};
+    {"exit", fExit}, {"quit", fExit}, {"hasattr", fHasattr}, {"getattr", fGetattr}, {"super", fSuper}, {"type", fType}, {"isinstance", fIsinstance}, {"set", fSet}, {"slice", fSlice},
+    {"property", fSpecial<Special::Property>}, {"staticmethod", fSpecial<Special::Static>}, {"classmethod", fSpecial<Special::Whole>},
+    {"iter", fIter}, {"next", fNext}, {"setattr", fSetattr}, {"hash", fHash}, {"id", fId}, {"bytes", toBytes<Bytes::Fixed>}, {"bytearray", toBytes<Bytes::Array>}, {"memoryview", toBytes<Bytes::View>}};
 
 const char* const kErrors[][2] = {  // each with what it is a special case of
     {"BaseException", nullptr}, {"Exception", "BaseException"}, {"KeyboardInterrupt", "BaseException"}, {"SystemExit", "BaseException"}, {"ArithmeticError", "Exception"},
     {"ZeroDivisionError", "ArithmeticError"}, {"OverflowError", "ArithmeticError"}, {"LookupError", "Exception"}, {"IndexError", "LookupError"}, {"KeyError", "LookupError"},
     {"ValueError", "Exception"}, {"TypeError", "Exception"}, {"AttributeError", "Exception"}, {"NameError", "Exception"}, {"UnboundLocalError", "NameError"}, {"RuntimeError", "Exception"},
-    {"NotImplementedError", "RuntimeError"}, {"RecursionError", "RuntimeError"}, {"OSError", "Exception"}, {"IOError", "OSError"}, {"TimeoutError", "OSError"}, {"ImportError", "Exception"},
+    {"UnicodeError", "ValueError"}, {"UnicodeDecodeError", "UnicodeError"}, {"UnicodeEncodeError", "UnicodeError"}, {"struct.error", "Exception"}, {"EOFError", "Exception"},
+    {"NotImplementedError", "RuntimeError"}, {"RecursionError", "RuntimeError"}, {"OSError", "Exception"}, {"IOError", "OSError"}, {"TimeoutError", "OSError"}, {"FileNotFoundError", "OSError"}, {"PermissionError", "OSError"}, {"ImportError", "Exception"},
     {"ModuleNotFoundError", "ImportError"}, {"MemoryError", "Exception"}, {"AssertionError", "Exception"}, {"StopIteration", "Exception"}, {"StatisticsError", "ValueError"}, {"BadPinFactory", "Exception"},
     {"GPIOPinInUse", "Exception"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
 
@@ -445,7 +484,27 @@ bool isOne(const Machine& m, const Value& v, const Value& cls, int depth = 0) {
     const char* name = static_cast<Native*>(cls.o)->name;
     return std::strcmp(name, m.typeName(v)) == 0 || (std::strcmp(name, "int") == 0 && v.t == Value::tBool);
 }
-Did fSet(Call& c) { return c.raise("NotImplementedError", "sets are not supported here: use a list, or the keys of a dict"); }
+Did fSet(Call& c) {
+    std::vector<Value> v;
+    if (c.n > 0 && !c.m.iterate(c.pos[0], v)) return Did::Raise;
+    Dict*       d    = c.m.make<Dict>(Sort::Set);
+    const Value held = Value::of(static_cast<Object*>(d));
+    for (const Value& x : v) c.m.toil(sizeof(Value)), c.m.store(*d, x, Value::none());
+    return c.give(held);
+}
+Did fSlice(Call& c) {  // slice(stop), slice(start, stop), slice(start, stop, step)
+    if (c.n < 1 || c.n > 3) return needs(c, "slice() needs one, two or three values");
+    const Value no = Value::none(), s = c.m.list({c.n > 1 ? c.pos[0] : no, c.n > 1 ? c.pos[1] : c.pos[0], c.n > 2 ? c.pos[2] : no}, Sort::Tuple);
+    static_cast<List*>(s.o)->slice = true;
+    return c.give(s);
+}
+Did sIndices(Call& c) {  // where it begins and ends in a row of n, and its steps
+    const std::vector<Value>& v = items(c.self);
+    long long                 from, to, step;
+    if (c.n != 1 || !c.pos[0].whole()) return needs(c, "indices() needs a whole number: how long the row is");
+    if (!c.m.cut(c.pos[0].i, v[0], v[1], v[2], from, to, step)) return Did::Raise;
+    return c.give(c.m.list({Value::of(from), Value::of(to), Value::of(step)}, Sort::Tuple));
+}
 Did fIsinstance(Call& c) {
     if (c.n != 2) return needs(c, "isinstance() needs a value and a type");
     return c.give(Value::of(isOne(c.m, c.pos[0], c.pos[1])));
@@ -514,6 +573,63 @@ Did sSplit(Call& c) {
         }
     }
     return c.give(c.m.list(std::move(v)));
+}
+// The same from the end on: it matters if not all is to be split.
+Did sSplitRight(Call& c) {
+    long long most = c.whole(1, "maxsplit", -1);
+    if (most < 0) return sSplit(c);
+    const std::string  s   = mine(c);
+    const Value*       by  = c.get(0, "sep");
+    const std::string  sep = isText(by) ? text(*by) : "";
+    const auto         gap = [](char k) { return std::strchr(" \t\r\n", k) != nullptr && k != 0; };
+    std::vector<Value> v;
+    size_t             end = s.size();
+    if (isText(by) && sep.empty()) return c.raise("ValueError", "empty separator");
+    if (!sep.empty()) {
+        for (size_t at; most-- > 0 && end >= sep.size() && (at = s.rfind(sep, end - sep.size())) != std::string::npos; end = at) v.push_back(c.m.str(s.substr(at + sep.size(), end - at - sep.size())));
+        v.push_back(c.m.str(s.substr(0, end)));
+    } else {
+        while (true) {
+            while (end > 0 && gap(s[end - 1])) --end;
+            if (end == 0) break;
+            size_t from = end;
+            if (most-- > 0) while (from > 0 && !gap(s[from - 1])) --from;
+            else from = 0;  // (the rest as it is)
+            v.push_back(c.m.str(s.substr(from, end - from)));
+            end = from;
+        }
+    }
+    c.m.toil(s.size());
+    std::reverse(v.begin(), v.end());
+    return c.give(c.m.list(std::move(v)));
+}
+template <bool Last>
+Did sPartition(Call& c) {
+    if (c.n < 1 || !isText(&c.pos[0])) return needs(c, "a text is needed");
+    const std::string s = mine(c), by = text(c.pos[0]);
+    if (by.empty()) return c.raise("ValueError", "empty separator");
+    size_t at = c.m.search(s, by, 0);
+    if constexpr (Last) at = at == std::string::npos ? at : s.rfind(by);
+    if (at == std::string::npos) return c.give(c.m.list({c.m.str(Last ? "" : s), c.m.str(""), c.m.str(Last ? s : "")}, Sort::Tuple));
+    return c.give(c.m.list({c.m.str(s.substr(0, at)), c.m.str(by), c.m.str(s.substr(at + by.size()))}, Sort::Tuple));
+}
+template <bool End>
+Did sRemove(Call& c) {
+    if (c.n < 1 || !isText(&c.pos[0])) return needs(c, "a text is needed");
+    const std::string s = mine(c), &t = text(c.pos[0]);
+    if (t.size() > s.size() || s.compare(End ? s.size() - t.size() : 0, t.size(), t) != 0) return c.give(c.m.str(s));
+    return c.give(c.m.str(End ? s.substr(0, s.size() - t.size()) : s.substr(t.size())));
+}
+Did sSwapcase(Call& c) {
+    std::string s = mine(c);
+    for (char& k : s) k = k >= 'a' && k <= 'z' ? static_cast<char>(k - 32) : k >= 'A' && k <= 'Z' ? static_cast<char>(k + 32) : k;
+    return c.give(c.m.str(s));
+}
+template <bool Upper>
+Did sCased(Call& c) {
+    const std::string s = mine(c);
+    const auto        has = [&s](char a, char z) { return std::any_of(s.begin(), s.end(), [&](char k) { return k >= a && k <= z; }); };
+    return c.give(Value::of(Upper ? has('A', 'Z') && !has('a', 'z') : has('a', 'z') && !has('A', 'Z')));
 }
 Did sSplitlines(Call& c) {
     std::vector<Value> v;
@@ -637,7 +753,27 @@ Did sIs(Call& c) {
     }
     return c.give(Value::of(yes));
 }
-Did sSame(Call& c) { return c.give(c.self); }  // encode, decode: texts are bytes here
+Did sEncode(Call& c) {
+    const Value*      how = c.get(0, "encoding");
+    const std::string s = mine(c), code = isText(how) ? text(*how) : "utf-8";
+    const bool        ascii = code == "ascii" || code == "us-ascii" || code == "ASCII", latin = code == "latin-1" || code == "latin1" || code == "iso-8859-1";
+    if (!ascii && !latin) return code == "utf-8" || code == "utf8" || code == "UTF-8" ? c.give(c.m.data(s)) : c.raise("LookupError", "unknown encoding: " + code);
+    const Value* errors = c.get(1, "errors");
+    const bool   strict = !isText(errors) || text(*errors) == "strict", marks = isText(errors) && text(*errors) == "replace";
+    std::string  r;
+    long long    n = 0;
+    for (size_t i = 0; i < s.size(); ++n) {
+        const auto    b    = static_cast<unsigned char>(s[i]);
+        const size_t  more = b < 0x80 ? 0 : b < 0xE0 ? 1 : b < 0xF0 ? 2 : 3;
+        unsigned long u    = b < 0x80 ? b : b < 0xE0 ? b & 31u : b < 0xF0 ? b & 15u : b & 7u;
+        for (size_t k = 1; k <= more && i + k < s.size(); ++k) u = u << 6 | (static_cast<unsigned char>(s[i + k]) & 63u);
+        i += more + 1;
+        if (u < (latin ? 256u : 128u)) r += static_cast<char>(u);
+        else if (strict) return c.raise("UnicodeEncodeError", "'" + code + "' codec can't encode character '" + utf8(u) + "' in position " + std::to_string(n) + ": ordinal not in range(" + (latin ? "256)" : "128)"));
+        else if (marks) r += '?';
+    }
+    return c.give(c.m.data(std::move(r)));
+}
 // str.format(): {} {1} {name} {0.x} {d[key]} {x!r} {x:>{width}}
 struct Filling {
     Call&                                      c;
@@ -737,7 +873,9 @@ const Named kTextMethods[] = {
     {"upper", sUpper}, {"lower", sLower}, {"capitalize", sCapitalize}, {"title", sTitle}, {"strip", sStrip<0>}, {"lstrip", sStrip<-1>}, {"rstrip", sStrip<1>}, {"split", sSplit},
     {"splitlines", sSplitlines}, {"join", sJoin}, {"replace", sReplace}, {"find", sFind<false, false>}, {"index", sFind<true, false>}, {"startswith", sStarts<false>}, {"endswith", sStarts<true>},
     {"count", sCount}, {"ljust", sAlign<'<'>}, {"rjust", sAlign<'>'>}, {"center", sAlign<'^'>}, {"zfill", sAlign<'0'>}, {"isdigit", sIs<0>}, {"isnumeric", sIs<0>}, {"isalpha", sIs<1>},
-    {"isalnum", sIs<2>}, {"isspace", sIs<3>}, {"rfind", sFind<false, true>}, {"rindex", sFind<true, true>}, {"encode", sSame}, {"decode", sSame}, {"format", sFormat}};
+    {"isalnum", sIs<2>}, {"isspace", sIs<3>}, {"rfind", sFind<false, true>}, {"rindex", sFind<true, true>}, {"encode", sEncode}, {"format", sFormat},
+    {"partition", sPartition<false>}, {"rpartition", sPartition<true>}, {"rsplit", sSplitRight}, {"removeprefix", sRemove<false>}, {"removesuffix", sRemove<true>}, {"casefold", sLower}, {"swapcase", sSwapcase},
+    {"isupper", sCased<true>}, {"islower", sCased<false>}};
 
 // ---- Methods of lists and dicts ----------------------------------------------------------------------------------------------------------
 // A deque that is full loses what is at its other end.
@@ -881,11 +1019,66 @@ Did dUpdate(Call& c) { return fill(c, own(c)) ? c.nothing() : Did::Raise; }
 Did dClear(Call& c) { return own(c).v.clear(), own(c).places.clear(), c.nothing(); }
 Did dCopy(Call& c) {
     c.m.hold(own(c).v.size() * sizeof(own(c).v[0]));
-    Dict* d = c.m.make<Dict>();
+    Dict* d = c.m.make<Dict>(c.self.o->sort);
     d->v    = own(c).v;
     return c.give(Value::of(static_cast<Object*>(d)));
 }
 const Named kDictMethods[] = {{"get", dGet}, {"setdefault", dSetdefault}, {"keys", dAll<0>}, {"values", dAll<1>}, {"items", dAll<2>}, {"pop", dPop}, {"update", dUpdate}, {"clear", dClear}, {"copy", dCopy}};
+
+// ---- Methods of sets
+bool setOf(Call& c, const Value& v, Value& set) {  // what is no set yet becomes one
+    if (v.is(Sort::Set)) return set = v, true;
+    std::vector<Value> all;
+    if (!c.m.iterate(v, all)) return false;
+    Dict* d = c.m.make<Dict>(Sort::Set);
+    set     = Value::of(static_cast<Object*>(d));
+    for (const Value& x : all) c.m.toil(sizeof(Value)), c.m.store(*d, x, Value::none());
+    return true;
+}
+template <int Op>  // union, intersection, difference, symmetric_difference
+Did eJoined(Call& c) {
+    Value all = c.self, other;
+    if (c.n == 0) return dCopy(c);
+    for (int i = 0; i < c.n; ++i)
+        if (!setOf(c, c.pos[i], other) || !c.m.binary(Op, all, other, all)) return Did::Raise;
+    return c.give(all);
+}
+template <int Op>
+Did eChanged(Call& c) {  // update and the like: the same, but the set itself becomes it
+    const Did d = eJoined<Op>(c);
+    if (d != Did::Done) return d;
+    own(c).v = static_cast<Dict*>(c.out.o)->v, own(c).places.clear();
+    return c.nothing();
+}
+template <int Op>
+Did eCompared(Call& c) {
+    Value other;
+    bool  r = false;
+    if (c.n != 1) return needs(c, "another set is needed");
+    return setOf(c, c.pos[0], other) && c.m.compare(Op, c.self, other, r) ? c.give(Value::of(r)) : Did::Raise;
+}
+Did eDisjoint(Call& c) {
+    if (eJoined<kAnd>(c) != Did::Done) return Did::Raise;
+    return c.give(Value::of(static_cast<Dict*>(c.out.o)->v.empty()));
+}
+Did eAdd(Call& c) { return c.n != 1 ? needs(c, "add() needs one value") : (c.m.store(own(c), c.pos[0], Value::none()), c.nothing()); }
+template <bool Must>
+Did eRemove(Call& c) {
+    if (c.n != 1) return needs(c, "a value is needed");
+    const int i = c.m.find(own(c), c.pos[0]);
+    if (i >= 0) c.m.remove(own(c), i);
+    else if (Must) return c.m.blame("KeyError", c.pos[0]), Did::Raise;
+    return c.nothing();
+}
+Did ePop(Call& c) {
+    if (own(c).v.empty()) return c.m.blame("KeyError", c.m.str("pop from an empty set")), Did::Raise;
+    const Value x = own(c).v.front().first;
+    c.m.remove(own(c), 0);
+    return c.give(x);
+}
+const Named kSetMethods[] = {{"add", eAdd}, {"discard", eRemove<false>}, {"remove", eRemove<true>}, {"pop", ePop}, {"clear", dClear}, {"copy", dCopy}, {"union", eJoined<kOr>}, {"intersection", eJoined<kAnd>},
+                             {"difference", eJoined<kSub>}, {"symmetric_difference", eJoined<kXor>}, {"update", eChanged<kOr>}, {"intersection_update", eChanged<kAnd>}, {"difference_update", eChanged<kSub>},
+                             {"issubset", eCompared<kLessEqual>}, {"issuperset", eCompared<kGreaterEqual>}, {"isdisjoint", eDisjoint}};
 
 template <size_t N>
 NativeFn among(const Named (&all)[N], const std::string& name) {
@@ -902,17 +1095,19 @@ Did tSleep(Call& c) {
     const Value* v = c.get(0, nullptr);
     if (!v || !v->number()) return needs(c, "sleep() needs a number");
     const double s = v->real() * (Unit == 0 ? 1.0 : Unit == 1 ? 1e-3 : 1e-6);
+    if (std::isnan(s)) return c.raise("ValueError", "Invalid value NaN (not a number)");
     if (s < 0.0) return c.raise("ValueError", "sleep length must be non-negative");
+    if (s > 9.2e9) return c.raise("OverflowError", "timestamp out of range for platform time_t");
     c.f.clock += s + (c.m.language == Language::Python ? 6e-5 : 0.0);  // (Linux always sleeps a little longer)
     return c.nothing();
 }
 Did tTime(Call& c) { return c.give(Value::of(kNoon + c.f.clock)); }
 Did tMonotonic(Call& c) { return c.give(Value::of(c.f.clock)); }
 template <bool Date>
-Did tNanos(Call& c) { return c.give(Value::of((Date ? static_cast<long long>(kNoon) * 1000000000 : 0) + static_cast<long long>(c.f.clock * 1e9))); }
+Did tNanos(Call& c) { return c.give(Value::of((Date ? static_cast<long long>(kNoon) * 1000000000 : 0) + static_cast<long long>(std::min(c.f.clock * 1e9, 7e18)))); }
 constexpr long long kTicks = 1ll << 30;  // where MicroPython's ticks begin again
 template <int Unit>
-Did tTicks(Call& c) { return c.give(Value::of(static_cast<long long>((c.f.clock - c.m.began) * (Unit == 1 ? 1e3 : 1e6)) % kTicks)); }
+Did tTicks(Call& c) { return c.give(Value::of(static_cast<long long>(std::fmod((c.f.clock - c.m.began) * (Unit == 1 ? 1e3 : 1e6), static_cast<double>(kTicks))))); }
 Did tTicksDiff(Call& c) {
     const long long d = (c.whole(0, nullptr, 0) - c.whole(1, nullptr, 0)) & (kTicks - 1);
     return c.give(Value::of(d >= kTicks / 2 ? d - kTicks : d));
@@ -922,23 +1117,48 @@ struct Date {
     int year, month, day, hour, minute, second, weekday, yearday;
 };
 Date dateOf(double t) {
-    const long long s = static_cast<long long>(std::floor(t)), days = s / 86400;
-    Date            d{1970, 1, 1, static_cast<int>(s / 3600 % 24), static_cast<int>(s / 60 % 60), static_cast<int>(s % 60), static_cast<int>((days + 3) % 7), 0};
-    long long       left = days;
-    auto            leap = [](int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; };
-    while (left >= (leap(d.year) ? 366 : 365)) left -= leap(d.year) ? 366 : 365, ++d.year;
-    d.yearday = static_cast<int>(left) + 1;
-    const int lengths[] = {31, leap(d.year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    for (int m = 0; m < 12 && left >= lengths[m]; ++m) left -= lengths[m], ++d.month;
-    d.day = static_cast<int>(left) + 1;
+    const long long s = static_cast<long long>(std::floor(t)), days = s >= 0 ? s / 86400 : -((86399 - s) / 86400), rest = s - days * 86400;
+    Date            d{0, 0, 0, static_cast<int>(rest / 3600), static_cast<int>(rest / 60 % 60), static_cast<int>(rest % 60), static_cast<int>(((days + 3) % 7 + 7) % 7), 0};
+    ckt::dateOf(days, d.year, d.month, d.day);
+    d.yearday = static_cast<int>(days - daysOf(d.year, 1, 1)) + 1;
     return d;
 }
+// The time that a function is given, or the present one. False: it is none, or in no year from 1 to 9999.
+bool dateIn(Call& c, Date& d) {
+    const Value* v = c.get(0, nullptr);
+    if (v && v->t != Value::tNone && !v->number()) return needs(c, "a time is a number of seconds"), false;
+    const double t = v && v->number() ? v->real() : kNoon + c.f.clock;
+    if (std::isnan(t)) return c.raise("ValueError", "Invalid value NaN (not a number)"), false;
+    if (t < -62135596800.0 || t >= 253402300800.0) return c.raise("OverflowError", "timestamp out of range for platform time_t"), false;
+    return d = dateOf(t), true;
+}
 Did tLocaltime(Call& c) {
-    const Date         d = dateOf(c.num(0, nullptr, kNoon + c.f.clock));
+    Date d;
+    if (!dateIn(c, d)) return Did::Raise;
     std::vector<Value> v;
     for (int k : {d.year, d.month, d.day, d.hour, d.minute, d.second, d.weekday, d.yearday}) v.push_back(Value::of(k));
     if (c.m.language == Language::Python) v.push_back(Value::of(0));
     return c.give(c.m.list(std::move(v), Sort::Tuple));
+}
+Did tStruct(Call& c) {  // struct_time((2026, 1, 31, 12, 0, 0, 0, 0, -1))
+    std::vector<Value> v;
+    if (c.n < 1 || !c.m.iterate(c.pos[0], v)) return c.n < 1 ? needs(c, "struct_time() needs nine numbers") : Did::Raise;
+    if (v.size() < 8) return c.raise("TypeError", "time.struct_time() takes an at least 9-sequence (" + std::to_string(v.size()) + "-sequence given)");
+    return c.give(c.m.list(std::move(v), Sort::Tuple));
+}
+Did tMktime(Call& c) {
+    std::vector<Value> v;
+    if (c.n < 1 || !c.m.iterate(c.pos[0], v)) return c.n < 1 ? needs(c, "mktime() needs a time") : Did::Raise;
+    if (v.size() < 8) return needs(c, "Tuple or struct_time argument required");
+    long long n[6];
+    for (size_t k = 0; k < 6; ++k) {
+        if (!v[k].whole()) return needs(c, "an integer is required");
+        n[k] = std::clamp(v[k].i, -1000000000000ll, 1000000000000ll);
+    }
+    const long long months = n[0] * 12 + n[1] - 1;  // (month 13 is January of the next year)
+    if (months < 12 || months >= 10000 * 12) return c.raise("OverflowError", "mktime argument out of range");
+    const long long s = (daysOf(static_cast<int>(months / 12), static_cast<int>(months % 12) + 1, 1) + n[2] - 1) * 86400 + n[3] * 3600 + n[4] * 60 + n[5];
+    return c.give(c.m.language == Language::Python ? Value::of(static_cast<double>(s)) : Value::of(s));
 }
 std::string dateText(const std::string& f, const Date& d) {
     static const char* const kDays[]   = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
@@ -992,16 +1212,23 @@ Did tStrftime(Call& c) {
     Date d = dateOf(kNoon + c.f.clock);
     if (c.n > 1 && c.pos[1].is(Sort::Tuple) && items(c.pos[1]).size() >= 8) {
         int* const at[] = {&d.year, &d.month, &d.day, &d.hour, &d.minute, &d.second, &d.weekday, &d.yearday};
-        for (size_t i = 0; i < 8; ++i) *at[i] = static_cast<int>(items(c.pos[1])[i].i);
+        for (size_t i = 0; i < 8; ++i) {
+            const Value& v = items(c.pos[1])[i];
+            if (!v.whole()) return needs(c, "an integer is required");
+            *at[i] = static_cast<int>(std::clamp(v.i, -99999ll, 99999ll));
+        }
     }
     return c.give(c.m.str(dateText(text(c.pos[0]), d)));
 }
-Did tCtime(Call& c) { return c.give(c.m.str(dateText("%c", dateOf(c.num(0, nullptr, kNoon + c.f.clock))))); }
+Did tCtime(Call& c) {
+    Date d;
+    return dateIn(c, d) ? c.give(c.m.str(dateText("%c", d))) : Did::Raise;
+}
 const std::vector<Entry> kTime = {
     {"sleep", tSleep<0>, 0, 0}, {"sleep_ms", tSleep<1>, 0, 0}, {"sleep_us", tSleep<2>, 0, 0}, {"time", tTime, 0, 0}, {"monotonic", tMonotonic, 0, 0}, {"perf_counter", tMonotonic, 0, 0},
     {"monotonic_ns", tNanos<false>, 0, 0}, {"perf_counter_ns", tNanos<false>, 0, 0}, {"time_ns", tNanos<true>, 0, 0}, {"ticks_ms", tTicks<1>, 0, 0}, {"ticks_us", tTicks<2>, 0, 0},
     {"ticks_diff", tTicksDiff, 0, 0}, {"ticks_add", tTicksAdd, 0, 0}, {"localtime", tLocaltime, 0, 0}, {"gmtime", tLocaltime, 0, 0}, {"strftime", tStrftime, 0, 0},
-    {"ctime", tCtime, 0, 0}};
+    {"ctime", tCtime, 0, 0}, {"struct_time", tStruct, 0, 0}, {"mktime", tMktime, 0, 0}};
 
 // ---- math ------------------------------------------------------------------------------------------------------------------------------------
 template <class F>
@@ -1276,14 +1503,14 @@ const std::vector<Entry> kCollections = {{"deque", qDeque, 0, 0}};
 const std::vector<Entry> kStatistics  = {{"mean", qStatistics<0>, 0, 0}, {"median", qStatistics<1>, 0, 0}, {"stdev", qStatistics<2>, 0, 0}};
 const std::vector<Entry> kNone;
 
-enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mSpidev, mCollections, mStatistics, mStdout };
+enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw };
 const struct {
     const char* name;
     int         id;
     int         where;  // 1: only on a Raspberry Pi, 2: only with MicroPython
-} kModules[] = {{"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"gc", mGc, 0}, {"collections", mCollections, 0}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"signal", mSignal, 1},
-                {"threading", mThreading, 1}, {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"spidev", mSpidev, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
-                {"machine", mMachine, 2}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}};
+} kModules[] = {{"_wires", mWires, 0}, {"_draw", mDraw, 0}, {"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"gc", mGc, 0}, {"collections", mCollections, 0}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"signal", mSignal, 1},
+                {"threading", mThreading, 1}, {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
+                {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"ucollections", mCollections, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}};
 const std::vector<Entry>& entriesOf(int module) {
     switch (module) {
         case mTime: return kTime;
@@ -1302,7 +1529,10 @@ const std::vector<Entry>& entriesOf(int module) {
         case mGpiozero: return gpiozeroEntries();
         case mGpio: return gpioEntries();
         case mMachine: return machineEntries();
-        case mSpidev: return spidevEntries();
+        case mStruct: return structEntries();
+        case mHex: return hexEntries();
+        case mWires: return wiresEntries();
+        case mDraw: return drawEntries();
         default: return kNone;
     }
 }
@@ -1314,6 +1544,11 @@ bool builtin(Machine& m, int id, Value& out) {
     const auto known = m.builtins.find(id);
     if (known != m.builtins.end()) return out = known->second, true;
     const std::string s = m.nameOf(id);
+    if (const size_t of = s.rfind(':'); of != std::string::npos) {  // (a library's names begin with its own: they lead to the same things)
+        if (s.compare(of + 1, std::string::npos, "__name__") == 0) return out = m.str(s.substr(0, of)), true;
+        if (!builtin(m, m.name(s.substr(of + 1)), out)) return false;
+        return m.builtins[id] = out, true;
+    }
     for (const Named& k : kFunctions) {
         if (s != k.name) continue;
         out = native(m, k.fn, k.name);
@@ -1340,7 +1575,8 @@ bool moduleNamed(Machine& m, const std::string& name, Value& out) {
         out = Value::of(static_cast<Object*>(m.make<Module>(k.id)));
         return true;
     }
-    return false;
+    if (!bookNamed(name, m.language) && !packageNamed(name, m.language)) return false;
+    return out = Value::of(static_cast<Object*>(m.make<Module>(kBook, name))), true;
 }
 std::string moduleHint(const Machine& m, const std::string& name) {
     if (m.language == Language::Python && (name == "machine" || name == "utime" || name == "picozero")) return " (it belongs to MicroPython; a Raspberry Pi has gpiozero and RPi.GPIO)";
@@ -1349,35 +1585,49 @@ std::string moduleHint(const Machine& m, const std::string& name) {
 }
 bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Value& out) {
     if (mod.id == mRpi && name == "GPIO") return moduleNamed(m, "RPi.GPIO", out);
+    if (mod.id == kBook) {
+        const Value v = m.globals[static_cast<size_t>(m.name(mod.name + ":" + name))];
+        return v.nothing() ? moduleNamed(m, mod.name + "." + name, out) : (out = v, true);
+    }
     if (mod.id == mSys && (name == "stdout" || name == "stderr")) return out = Value::of(static_cast<Object*>(m.make<Module>(mStdout))), true;
     if (mod.id == mSys && name == "argv") return out = m.list({m.str("program.py")}), true;
     if (mod.id == mSys && name == "platform") return out = m.str(m.language == Language::Python ? "linux" : "rp2"), true;
     if (mod.id == mSys && name == "version") return out = m.str("3.13 (simulated)"), true;
     if (mod.id == mStatistics && name == "StatisticsError") return builtin(m, m.name(name), out);
+    if (mod.id == mStruct && name == "error") return builtin(m, m.name("struct.error"), out);
     if (mod.id == mMath && name == "nan") return out = Value::of(std::nan("")), true;
-    for (const Entry& e : entriesOf(mod.id)) {
-        if (name != e.name) continue;
-        out = e.fn ? native(m, e.fn, e.name) : number(e.number, e.kind);
-        return true;
-    }
+    for (const std::vector<Entry>* all : {&entriesOf(mod.id), mod.id == mMachine ? &machinePorts() : &kNone})
+        for (const Entry& e : *all) {
+            if (name != e.name) continue;
+            out = e.fn ? native(m, e.fn, e.name) : number(e.number, e.kind);
+            return true;
+        }
     return false;
 }
-void moduleNames(const Module& mod, std::vector<std::string>& names) {
+void moduleNames(const Machine& m, const Module& mod, std::vector<std::string>& names) {
+    if (mod.id == kBook) names = m.namesIn(mod.name);
     for (const Entry& e : entriesOf(mod.id)) names.push_back(e.name);
+    if (mod.id == mMachine)
+        for (const Entry& e : machinePorts()) names.push_back(e.name);
 }
-bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value& out) {
-    if (name == "__name__") return out = m.str(n.name), true;  // (of a type: type(3).__name__)
+bool constantOf(const char* type, const std::string& name, int& number) {
     static const struct {
         const char *of, *name;
         int         number;
     } kAll[] = {{"Pin", "IN", 0}, {"Pin", "OUT", 1}, {"Pin", "OPEN_DRAIN", 2}, {"Pin", "PULL_UP", 1}, {"Pin", "PULL_DOWN", 2}, {"Pin", "IRQ_FALLING", 4}, {"Pin", "IRQ_RISING", 8},
                 {"Timer", "ONE_SHOT", 0}, {"Timer", "PERIODIC", 1}, {"ADC", "ATTN_0DB", 0}, {"ADC", "ATTN_2_5DB", 1}, {"ADC", "ATTN_6DB", 2}, {"ADC", "ATTN_11DB", 3}, {"ADC", "WIDTH_9BIT", 9},
-                {"ADC", "WIDTH_10BIT", 10}, {"ADC", "WIDTH_11BIT", 11}, {"ADC", "WIDTH_12BIT", 12}};
+                {"ADC", "WIDTH_10BIT", 10}, {"ADC", "WIDTH_11BIT", 11}, {"ADC", "WIDTH_12BIT", 12}, {"SPI", "MSB", 0}, {"SPI", "LSB", 1}, {"SoftSPI", "MSB", 0}, {"SoftSPI", "LSB", 1}};
     for (const auto& k : kAll)
-        if (std::strcmp(n.name, k.of) == 0 && name == k.name) return out = Value::of(k.number), true;
+        if (std::strcmp(type, k.of) == 0 && name == k.name) return number = k.number, true;
+    return false;
+}
+bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value& out) {
+    if (name == "__name__") return out = m.str(n.name), true;  // (of a type: type(3).__name__)
+    if (int k; constantOf(n.name, name, k)) return out = Value::of(k), true;
+    if (const NativeFn fn = bytesFunction(n, name)) return out = native(m, fn, "method"), true;
     // str.lower, as in sorted(names, key=str.lower)
-    const Sort     of = n.fn == toText ? Sort::Str : n.fn == toList<Sort::List> ? Sort::List : n.fn == toDict ? Sort::Dict : Sort::Native;
-    const NativeFn method = of == Sort::Str ? among(kTextMethods, name) : of == Sort::List ? among(kListMethods, name) : of == Sort::Dict ? among(kDictMethods, name) : nullptr;
+    const Sort     of = n.fn == toText ? Sort::Str : n.fn == toList<Sort::List> ? Sort::List : n.fn == toDict ? Sort::Dict : n.fn == fSet ? Sort::Set : Sort::Native;
+    const NativeFn method = of == Sort::Set ? among(kSetMethods, name) : of == Sort::Str ? among(kTextMethods, name) : of == Sort::List ? among(kListMethods, name) : of == Sort::Dict ? among(kDictMethods, name) : nullptr;
     if (!method) return false;
     Native* f = m.make<Native>(method, "method");
     f->of     = of;
@@ -1386,8 +1636,11 @@ bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value
 NativeFn methodOf(const Value& v, const std::string& name) {
     if (v.is(Sort::Str)) return among(kTextMethods, name);
     if (v.is(Sort::List)) return static_cast<List*>(v.o)->queue ? among(kQueueMethods, name) : among(kListMethods, name);
+    if (v.is(Sort::Tuple) && static_cast<List*>(v.o)->slice) return name == "indices" ? sIndices : nullptr;
     if (v.is(Sort::Tuple)) return name == "index" ? lIndex : name == "count" ? lCount : nullptr;
     if (v.is(Sort::Dict)) return among(kDictMethods, name);
+    if (v.is(Sort::Set)) return among(kSetMethods, name);
+    if (v.is(Sort::Bytes) || v.number()) return bytesMethod(v, name);
     if (v.is(Sort::Gadget)) return gadgetMethod(*static_cast<Gadget*>(v.o), name);
     return nullptr;
 }
@@ -1398,7 +1651,9 @@ void colourLine(const std::string& line, Language language, int& state, std::vec
                                                   "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with"};
     static const std::set<std::string> kSketch = {"if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "int", "long", "short", "char", "byte", "bool",
                                                   "boolean", "float", "double", "void", "unsigned", "signed", "const", "static", "volatile", "true", "false", "String", "word", "enum", "struct",
-                                                  "uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t", "size_t", "auto", "constexpr"};
+                                                  "uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t", "uint64_t", "int64_t", "size_t", "auto", "constexpr", "class", "public",
+                                                  "private", "protected", "virtual", "override", "final", "operator", "this", "new", "delete", "nullptr", "typedef", "using", "union", "inline",
+                                                  "extern", "sizeof", "static_cast", "const_cast", "reinterpret_cast", "explicit", "friend", "mutable", "noexcept"};
     const bool python = language != Language::Arduino;
     ink.assign(line.size(), Ink::Plain);
     size_t i = 0;

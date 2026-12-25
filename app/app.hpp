@@ -51,6 +51,7 @@ private:
     void  polyline(const std::vector<D2D1_POINT_2F>& pts, const D2D1_COLOR_F& c, float width, ID2D1StrokeStyle* style);
     void  polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& edge, float width = 1.0f);
     void  text(const std::wstring& s, const D2D1_RECT_F& r, FontId f, const D2D1_COLOR_F& c);
+    void  image(ID2D1Bitmap* b, const D2D1_RECT_F& r, int version, float alpha = 1.0f);  // version: another one whenever its contents have changed
     float textWidth(const std::wstring& s, FontId f);
     const TextEntry* shapedText(const std::wstring& s, FontId f);
     void  trimTextCache(bool all);

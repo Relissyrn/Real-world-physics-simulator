@@ -620,6 +620,23 @@ void Lab::drawTraceList(const Box& r, const std::vector<int>& places, double t0,
         }
         y += rowH;
     }
+    // A wire whose messages are handed over whole seems to rest: that has to be said.
+    std::wstring names;
+    double       each = 0.0;
+    for (int k : places) {
+        const ckt::Channel& c = live_.channels()[static_cast<size_t>(k)];
+        const int           p = livePart(c.part);
+        if (p < 0 || c.what != ckt::kTraceVolts || live_.sheet().parts[static_cast<size_t>(p)].is != ckt::Is::Probe) continue;
+        const double s = live_.hidden(live_.nets().pins[static_cast<size_t>(p)][0]);
+        if (s > 0.0) names += (names.empty() ? L"" : L", ") + fromUtf8(live_.sheet().parts[static_cast<size_t>(p)].name), each = std::max(each, s);
+    }
+    const std::wstring bits = L"Show the bits";
+    const float        wide = widthOf(bits, kFontSmall) + 16.0f;
+    if (names.empty() || y + 32.0f > r.bottom || W < wide) return;
+    const std::wstring most = labValue(round125(1500.0 * each), "s", 1, true);
+    chip(r.right - wide, y + 8.0f, {wScope, 14, 0}, bits, false, [this, each] { setWindow(round125(10.0 * each)); },
+         (L"Once a message has gone over the wires bit by bit, and has been understood, the next ones are handed over whole: that saves much time. With " + most + L" or less on the scope every bit is sent; then the time goes on much slower.").c_str());
+    if (W - wide > 120.0f) write(cut(names + L": without the bits, to save time", W - wide - 10.0f, kFontSmall), {r.left, y + 8.0f, r.right - wide - 8.0f, y + 30.0f}, kFontSmall, hex(theme::kMuted));
 }
 
 // The other traces against the first one.

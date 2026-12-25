@@ -1147,6 +1147,146 @@ struct AppChecks {
         return bad;
     }
 
+    // All words that a layer has written there.
+    static std::string wordsOn(const RetainedLayer& layer, const D2D1_RECT_F& r) {
+        std::string all;
+        for (size_t i = 0; i < layer.count; ++i) {
+            const DrawCall& d = layer.calls[i];
+            const float     y = 0.5f * (d.v[1] + d.v[3]) * d.transform._11 + d.transform._32;
+            if (d.kind == DrawCall::kText && y > r.top && y < r.bottom) all += toUtf8(d.text) + "|";
+        }
+        return all;
+    }
+
+    // Computers that talk: what the displays show, what the side panel lists, and what the scope says about it.
+    static void labTalks() {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "there is something to draw on");
+        a.loadPreset(1);
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {
+            for (int i = 0; i < 2000 && seconds > 0.0; ++i) {
+                const double from = l.live_.time();
+                frame(a, 1.0 / 60.0), seconds -= l.live_.time() - from;
+            }
+        };
+        struct Dot {
+            int c[3];  // red, green, blue
+        };
+        auto seen = [&](const std::vector<uint8_t>& p, Point at) {
+            const size_t i = (static_cast<size_t>(at.y) * a.target_->GetPixelSize().width + static_cast<size_t>(at.x)) * 4;
+            return i + 2 < p.size() ? Dot{{p[i + 2], p[i + 1], p[i]}} : Dot{{0, 0, 0}};
+        };
+        auto place = [&](const char* name) {
+            const ckt::Part* p = part(a, name);
+            return p ? l.livePart(p->id) : -1;
+        };
+
+        // Each light of the ring has the colour that its chip was given.
+        openExample(a, "ring"), l.fit(), run(1.0), frame(a, 0.0, false);  // (nothing kept from an earlier frame)
+        {
+            const ckt::Part*    u = part(a, "U1");
+            const ckt::Screen*  s = l.live_.device(place("U1"))->screen();
+            const auto          p = pixels(a);
+            int                 good = 0;
+            std::string         bad;
+            for (int i = 0; i < 24; ++i) {
+                const float         t = 2.0f * static_cast<float>(kPi) * static_cast<float>(i) / 24.0f;
+                const Dot           d = seen(p, l.toWindow(static_cast<float>(u->at.x) + 4.7f * std::sin(t), static_cast<float>(u->at.y) - 4.7f * std::cos(t)));
+                const std::uint32_t c = s->dots[static_cast<size_t>(i)];
+                const int           w[3] = {static_cast<int>(c >> 16 & 255), static_cast<int>(c >> 8 & 255), static_cast<int>(c & 255)};
+                bool                same = c != 0;
+                for (int j = 0; j < 3; ++j)
+                    for (int k = 0; k < 3; ++k) same = same && (w[j] < w[k] + 8 || d.c[j] > d.c[k] + 5);
+                good += same;
+                if (!same) bad += fmt(" light %d is %d %d %d instead of %d %d %d;", i, d.c[0], d.c[1], d.c[2], w[0], w[1], w[2]);
+            }
+            check(good == 24, "the 24 lights of a ring are drawn in the colours that their chips were given", bad.c_str());
+        }
+        // The scope leaves the bits out while its window is wide, says so, and shows them if it is asked to.
+        {
+            const bool said = wordsOn(a.scopeLayer_, l.scope_).find("DIN: without the bits") != std::string::npos || wordsOn(a.overlayLayer_, l.scope_).find("DIN: without the bits") != std::string::npos ||
+                              wordsOn(a.phaseLayer_, l.scope_).find("DIN: without the bits") != std::string::npos;
+            const bool asked  = clickWidget(a, Lab::wScope, 14, 0);
+            const double window = l.live_.window();
+            run(0.002);
+            Point      at{};
+            const bool gone = !widget(a, Lab::wScope, 14, 0, at);
+            // (until the next picture goes to the ring: then the wire moves 24 times for each light)
+            double low = 1e9, high = -1e9;
+            int    edges = 0;
+            for (int i = 0; i < 1500 && edges < 100; ++i) {
+                frame(a, 1.0 / 60.0);
+                const double v = l.live_.net(l.live_.nets().pins[static_cast<size_t>(place("U1"))][static_cast<size_t>(part(a, "U1")->kind().pin("DIN"))]);
+                low = std::min(low, v), high = std::max(high, v);
+                const ckt::Record::Figures f = l.live_.record.figures(1, std::max(0.0, l.live_.time() - window), l.live_.time());
+                if (f.any && f.hertz > 7.9e5 && f.hertz < 8.1e5) edges = 100;
+            }
+            check(said && asked && std::fabs(window - 1e-4) < 1e-9 && gone && edges == 100, fmt("the scope says that bits are left out; asked for them it shows %.0f us, with 800,000 pulses a second", 1e6 * window).c_str(),
+                  fmt("%d %d %d, %d edges, %.2f to %.2f V", said, asked, gone, edges, low, high).c_str());
+        }
+        // In the middle of a long message to a display time is slowed down to a thousandth, and only then the scope looks closely:
+        // the rest of that message would take many seconds, without a single bit to be seen.
+        openExample(a, "weather"), run(2.0);
+        {
+            const int  scl = l.live_.nets().pins[static_cast<size_t>(place("SCL"))][0];
+            int        still = 0;
+            for (int i = 0; i < 2000 && still < 3; ++i) l.live_.run(1e-3, 1.0), still = l.live_.net(scl) < 0.5 ? still + 1 : 0;  // (its clock stays down for 3 ms: a long one has begun)
+            l.setSpeed(1e-3), l.setWindow(2e-4);
+            const double rest   = l.live_.blind();
+            int          frames = 0;
+            for (; frames < 100 && l.live_.blind() > 0.0; ++frames) frame(a, 1.0 / 60.0);
+            const double after = l.live_.blind();
+            // And the next one has all its bits.
+            double hertz = 0.0;
+            l.setSpeed(0.05);
+            for (int i = 0; i < 3000 && hertz < 3.5e5; ++i) {
+                frame(a, 1.0 / 60.0);
+                const ckt::Record::Figures f = l.live_.record.figures(0, l.live_.time() - 1e-4, l.live_.time());
+                if (f.any) hertz = f.hertz;
+            }
+            check(still == 3 && rest > 5e-3 && after <= 0.0 && frames < 30 && hertz > 3.5e5 && hertz < 4.1e5, "a scope that begins to look closely in the middle of a long message does not wait for its end, and shows the bits of the next one",
+                  fmt("%.1f ms of it were left, over after %d frames at a thousandth of the speed; then %.0f kHz", 1e3 * rest, frames, 1e-3 * hertz).c_str());
+        }
+        // The needle of the instrument follows the knob.
+        openExample(a, "dial"), l.fit(), run(1.0);
+        {
+            auto needle = [&] {
+                const ckt::Part* u    = part(a, "U1");
+                const Point      from = l.toWindow(static_cast<float>(u->at.x) - 10.0f, static_cast<float>(u->at.y) - 7.5f), to = l.toWindow(static_cast<float>(u->at.x) + 10.0f, static_cast<float>(u->at.y) + 7.5f);
+                const auto       p    = pixels(a);
+                double           x = 0.0, n = 0.0;
+                for (float yy = from.y; yy < to.y; yy += 1.0f)
+                    for (float xx = from.x; xx < to.x; xx += 1.0f)
+                        if (const Dot d = seen(p, {xx, yy}); d.c[0] > 180 && d.c[1] > 180 && d.c[2] < 70) x += (xx - from.x) / (to.x - from.x), n += 1.0;
+                return std::pair<double, double>{n > 0.0 ? x / n : -1.0, n};
+            };
+            const auto left = needle();
+            l.sheet_.parts[static_cast<size_t>(l.sheet_.part(part(a, "RV1")->id))].put("turn", 80.0), l.values(), run(0.5);
+            const auto right = needle();
+            check(left.second > 25.0 && right.second > 25.0 && left.first < 0.5 && right.first > left.first + 0.1, "the needle on the colour display follows the knob", fmt("%.0f dots at %.2f, then %.0f at %.2f", left.second, left.first, right.second, right.first).c_str());
+        }
+        // The Buses tab: who is there, and the last that was said.
+        openExample(a, "gps"), run(2.4);
+        {
+            l.picked_ = {part(a, "PI1")->id}, l.boardTab_ = 3, frame(a), run(0.1);
+            const std::string w = wordsOn(a.overlayLayer_, l.side_);
+            std::string       bad;
+            for (const char* want : {"U1  GPS receiver", "speaks", "U2  ", "hears it", "SPI", "serial", "GPGLL,4851.5"})
+                if (w.find(want) == std::string::npos) bad += std::string(" no '") + want + "';";
+            // Thermometers whose wires were pulled off: the computer calls them, and nobody is there.
+            openExample(a, "warmest");
+            for (ckt::Part& p : l.sheet_.parts)
+                if (p.is == ckt::Is::Dallas) p.at.x += 40;
+            l.changed(), l.picked_ = {part(a, "PICO1")->id}, l.boardTab_ = 3, run(0.3), l.saidFor_ = 0, frame(a);  // (the list is renewed five times a second, by the clock)
+            const std::string nobody = wordsOn(a.overlayLayer_, l.side_);
+            if (nobody.find("nobody answers") == std::string::npos) bad += " without its sensors: " + nobody.substr(0, 300) + ";";
+            l.boardTab_ = 0;
+            check(bad.empty(), "the side panel lists who hangs on a computer's pins and what was said last, and that nobody answers", bad.c_str());
+        }
+    }
+
     static void circuitLab() {
         std::printf("Circuit lab\n");
         wchar_t temp[MAX_PATH] = L"";
@@ -1161,6 +1301,7 @@ struct AppChecks {
             if (a.dc_) labOn(a, home);
         }
         labLarge(home);
+        labTalks();
         for (const wchar_t* name : {L"\\last.circuit", L"\\one.circuit", L"\\bad.circuit", L"\\unreadable.circuit"}) DeleteFileW((home + name).c_str());
         RemoveDirectoryW(home.c_str());
         gSettingsHome = homeWas;
@@ -1583,7 +1724,7 @@ struct AppChecks {
                 s.parts.back().id = 1, s.parts.back().name = "X1";
                 l.load(std::move(s), L"a part");
                 l.picked_ = {1};
-                for (int tab = 0; tab < (ckt::isBoard(kind.is) ? 3 : 1); ++tab) {
+                for (int tab = 0; tab < (ckt::isBoard(kind.is) ? 4 : 1); ++tab) {
                     l.boardTab_ = tab;
                     frame(a), frame(a, 1.0 / 60.0), frame(a);
                     const std::string u = untidy(a, a.overlayLayer_, l.side_);

@@ -106,6 +106,8 @@ Lab::Lab(App& app) : a_(app) { now_ = nowSeconds(); }
 void Lab::discard() {
     safeRelease(field_.bitmap);
     for (ID2D1Bitmap1*& b : thumbs_) safeRelease(b);
+    for (auto& s : screens_) safeRelease(s.second.bitmap);
+    screens_.clear();
 }
 
 // ---- Changes, and back ---------------------------------------------------------------------------------------------------
@@ -165,6 +167,7 @@ void Lab::load(ckt::Sheet s, const std::wstring& what) {
     run_   = ++count;  // (never the number of one that undo goes back to)
     sheet_ = std::move(s);
     picked_.clear();
+    steady_.clear();  // (its parts may have the same numbers)
     log_.clear();
     file_.clear();
     group_.clear();
@@ -200,9 +203,16 @@ void Lab::restart() {
     consoleFor_                = 0;
 }
 
+// Time goes on; how much of it could be calculated. When the scope has just begun to look for the bits of a message that is on
+// its way without them, the rest of that message goes by at once, however slowly time goes.
+double Lab::goOn(double seconds, double budget) {
+    live_.skip(budget);
+    return live_.run(seconds, budget);
+}
+
 void Lab::step() {
     paused_ = true;
-    live_.run(speed_ / 60.0, 0.05);
+    goOn(speed_ / 60.0, 0.05);
 }
 
 void Lab::setSpeed(double v) {
@@ -264,7 +274,7 @@ void Lab::frame(double dt) {
     if (runs) {
         const double want = std::min(dt, 0.1) * speed_;
         if (!live_.engine() || live_.engine()->count() == 0) pace_ = 1.0;  // (nothing to calculate, nothing to be late with)
-        else if (want > 0.0) pace_ += (live_.run(want, kBudget) / want - pace_) * std::min(1.0, dt / 0.4);
+        else if (want > 0.0) pace_ += (goOn(want, kBudget) / want - pace_) * std::min(1.0, dt / 0.4);
     }
     for (const ckt::Event& e : live_.events()) event(e);
     live_.measureWires(runs);

@@ -174,6 +174,17 @@ void App::polygon(const D2D1_POINT_2F* pts, UINT32 n, const D2D1_COLOR_F& fill, 
     safeRelease(geometry);
 }
 
+void App::image(ID2D1Bitmap* b, const D2D1_RECT_F& r, int version, float alpha) {
+    if (!b) return;
+    if (DrawCall* d = recordCall(DrawCall::kImage)) {
+        setFloats(*d, r.left, r.top, r.right, r.bottom, alpha, static_cast<float>(version & 0xffffff));
+        d->image = b;
+        return commitCall();
+    }
+    PROFILE(++gProfile.shapes);
+    dc_->DrawBitmap(b, &r, alpha, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, nullptr, nullptr);
+}
+
 const TextEntry* App::shapedText(const std::wstring& s, FontId f) {
     std::unordered_map<std::wstring, TextEntry>& cache = textCache_[f];
     auto it = cache.find(s);
@@ -263,6 +274,7 @@ DrawCall* App::recordCall(DrawCall::Kind kind) {
     std::fill(std::begin(d.v), std::end(d.v), 0.0f);
     d.color = d.edge = D2D1_COLOR_F{};
     d.style          = nullptr;
+    d.image          = nullptr;
     d.text.clear();
     d.points.clear();
     d.clip = live_ ? (recClips_.empty() ? rec_->area : intersection(rec_->area, recClips_.back())) : D2D1_RECT_F{};
@@ -304,6 +316,7 @@ void App::play(const DrawCall& d) {
     case DrawCall::kPolyline: polyline(d.points, d.color, d.v[5], d.style); break;
     case DrawCall::kPolygon: polygon(d.points.data(), static_cast<UINT32>(d.points.size()), d.color, d.edge, d.v[5]); break;
     case DrawCall::kText: text(d.text, r, static_cast<FontId>(d.font), d.color); break;
+    case DrawCall::kImage: image(d.image, r, static_cast<int>(d.v[5]), d.v[4]); break;
     }
 }
 

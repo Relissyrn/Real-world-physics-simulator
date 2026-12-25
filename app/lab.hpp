@@ -5,6 +5,7 @@
 //   lab.cpp          time, undo, files, the mouse, keys, settings
 //   lab_sheet.cpp    the sheet: what is under the mouse, moving, wiring; the wires, their voltages and currents
 //   lab_symbols.cpp  the symbols of the parts, and the pictures of the mini-computers
+//   lab_modules.cpp  the pictures of the modules that computers talk to, what displays show, and the list of what is said
 //   lab_panel.cpp    the bar at the top, the shelf of parts, menus, tooltips and the ready circuits
 //   lab_side.cpp     what is picked: its values, readings and limits, the program of a computer
 //   lab_scope.cpp    the instruments: scope, spectrum, frequency response, sweep, noise
@@ -79,6 +80,7 @@ private:
     void restart();
     void pause(bool on) { paused_ = on; }
     void step();                      // a little further, and pauses
+    double goOn(double seconds, double budget);
     void autoTime();                  // the scope's window and the speed that suit the circuit
     void setSpeed(double v);
     void setWindow(double seconds);
@@ -382,6 +384,21 @@ private:
     struct Pen;      // draws in a part's own coordinates, as it lies on the sheet
     void drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* only = nullptr, bool tiny = false);  // live: its place in the running circuit, or -1
     void drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
+    void drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
+    void drawKit(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha);
+    void drawScreen(const Pen& pen, const ckt::Part& p, const ckt::Screen& s, float x0, float y0, float x1, float y1, float alpha);
+    struct Shown {  // what a display shows, as the graphics card has it
+        ID2D1Bitmap* bitmap = nullptr;
+        int          cell = 0, picture = -1, look = -1, version = 0;  // pixels to a dot; which picture, and in which light
+        int          frame = 0;                                       // when it was needed last
+    };
+    std::map<int, Shown> screens_;               // by the part's id
+    std::vector<uint32_t> pixels_;
+    int       screenCount_ = 0, screenFrame_ = 0;
+    struct Chatter {  // the light of a module that a computer talks to
+        double told = -1.0, until = 0.0;
+    };
+    std::map<int, Chatter> chatter_;             // by the part's id
     void drawTile(ckt::Is is, const Box& r);
     void words(const std::wstring& s, float x, float y, FontId font, const Colour& c, int side);  // side: -1 ends at x, 0 centred, 1 begins
 
@@ -404,6 +421,7 @@ private:
     void drawCode(const Box& r, const ckt::Part& p, int live);
     void drawConsole(const Box& r, const ckt::Part& p, int live);
     void drawPins(const ckt::Part& p, int live, float& y);
+    void drawBuses(const ckt::Part& p, int live, float& y);  // (lab_modules.cpp)
     void drawBoardTabs(const ckt::Part& p, float& y);
     static double toSlider(const ckt::Field& f, double v);        // 0 to 1
     static double fromSlider(const ckt::Field& f, double u);
@@ -424,7 +442,10 @@ private:
     std::wstring seenText(const ckt::Part& p, int live) const;
     float    sideScroll_ = 0.0f, sideMost_ = 0.0f, sideX_ = 0.0f, sideW_ = 0.0f;  // (where it begins and how wide it is, without its margins)
     int      sideFor_ = -1;                      // the part that it was last scrolled for
-    int      boardTab_ = 0;                      // 0: the program, 1: the pins, 2: its values
+    int      boardTab_ = 0;                      // 0: the program, 1: the pins, 2: its values, 3: its buses
+    std::vector<ckt::Spoken> said_;              // what the list of conversations shows, the newest first
+    int      saidFor_ = 0;
+    double   saidRate_ = 0.0;                    // how many there are in a second
     TextEdit code_;
     int      codeFor_ = 0;                       // whose program it is
     std::string codeWas_;                        // as the sheet has it
@@ -526,6 +547,7 @@ private:
 };
 
 std::wstring labValue(double v, const char* unit, int digits = 3, bool trim = false);  // "4.7 kΩ"
+inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is); }        // drawn as the board that it is, in its colours
 std::wstring clipboardText(HWND window);
 bool         setClipboardText(HWND window, const std::wstring& t);
 

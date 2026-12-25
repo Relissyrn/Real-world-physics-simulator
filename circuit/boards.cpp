@@ -150,7 +150,7 @@ std::vector<Board> makeBoards() {
         b.language = Language::Arduino, b.starter = kArduinoBlink;
         column(b, "- - IOREF RESET 3V3 5V GND GND VIN - A0=14 A1=15 A2=16 A3=17 A4/SDA=18 A5/SCL=19", -8, -8, 0, 0);
         column(b, "AREF GND 13/SCK=13 12/MISO=12 ~11/MOSI=11 ~10/CS=10 ~9=9 8=8 - 7=7 ~6=6 ~5=5 4=4 ~3=3 2=2 1/TX=1 0/RX=0", 8, -8, 0, 0);
-        b.led = 13, b.pwm = {3, 5, 6, 9, 10, 11}, b.adc = {14, 15, 16, 17, 18, 19};
+        b.led = 13, b.usbIn = 0, b.usbOut = 1, b.pwm = {3, 5, 6, 9, 10, 11}, b.adc = {14, 15, 16, 17, 18, 19};
         b.logic = 5.0, b.rises = 2.7, b.falls = 2.2, b.ohms = 25.0, b.pull = 35e3, b.pinAmps = 0.020, b.pinMost = 0.040, b.allAmps = 0.200;
         b.usbAmps = 0.5, b.draws = 0.045, b.brown = 2.7;
         b.first  = {5.0, 0.8, 0.1, 0.0, 1.8, false};
@@ -177,7 +177,7 @@ std::vector<Board> makeBoards() {
         column(b, "D23/MOSI=23 D22/SCL=22 TX0=1 RX0=3 D21/SDA=21 D19/MISO=19 D18/SCK=18 D5/CS=5 TX2=17 RX2=16 D4=4 D2=2 D15=15 GND 3V3", 8, -7, 0, 0);
         for (HeaderPin& p : b.pins)
             if (p.name == "VIN") p.foot = Foot::Five;  // (it lies behind the diode of the USB socket)
-        b.led = 2, b.adc = {36, 39, 34, 35, 32, 33, 25, 26, 27, 14, 12, 13, 4, 2, 15}, b.dac = {25, 26}, b.inputs = {34, 35, 36, 39};
+        b.led = 2, b.usbOut = 1, b.adc = {36, 39, 34, 35, 32, 33, 25, 26, 27, 14, 12, 13, 4, 2, 15}, b.dac = {25, 26}, b.inputs = {34, 35, 36, 39};
         b.rises = 1.9, b.falls = 1.4, b.ohms = 20.0, b.pull = 45e3, b.pinAmps = 0.020, b.pinMost = 0.040, b.allAmps = 1.200;
         b.usbAmps = 0.5, b.usbVolts = 4.7, b.draws = 0.06, b.brown = 2.43, b.most5 = 12.5;
         b.second = {3.3, 0.8, 0.05, 0.0, 1.15, false};
@@ -197,9 +197,68 @@ struct Line {  // a GPIO
     bool          high = false;                             // what it drives now
     double        hertz = 0.0, duty = 0.0, from = 0.0, due = kNever;  // PWM: where its periods begin, its next edge
     double        share = 0.0;                              // DAC
+    std::shared_ptr<std::deque<double>> wave;               // the edges that are to come
     bool          state = false;                            // what the input sees
     bool          dead  = false;
     double        hurt  = 0.0;                              // how far it is from dying: 1
+};
+
+// The receiver of a serial port: it looks at the wire in the middle of each bit.
+struct Ear : public Listener {
+    Listening   how;
+    Inbox       in;
+    double      upTo = 0.0, start = 0.0;  // it has listened up to here; the byte that is coming in began there
+    int         bit = -1, byte = 0, ones = 0;
+    bool        high = true;             // the wire, when it last looked
+    Hub*        hub = nullptr;
+    bool        on  = false;
+    std::string words;                   // what has come in since it was last listed
+    double      since = 0.0, last = 0.0;
+    bool        broken = false;
+    bool ready() const override { return on && how.gpio >= 0; }
+    void hears(int b, double t) override {
+        if (words.empty()) since = t;
+        words += static_cast<char>(b), last = t, broken = broken || (b & 0x100) != 0;
+        if (in.got.size() >= how.room) return void(in.lost = true);
+        in.got.push_back({t, b & 0xff, (b & 0x100) != 0});
+    }
+    // Listens on up to 'end', or 'next': until one more byte is complete.
+    template <class Falls, class Level>
+    void follow(double end, bool next, Falls falls, Level level) {
+        const int stop = 1 + how.bits + (how.parity ? 1 : 0);
+        while (upTo < end) {
+            if (bit < 0) {
+                // (The step may have been calculated once more since it last looked, and the wire falls a little earlier now.)
+                const double t = high && !level(upTo) ? upTo : falls(upTo, end);
+                if (t > end) return void((high = level(end), upTo = end));
+                bit = 0, byte = 0, ones = 0, start = t;
+            }
+            const double t = start + (bit + 0.5) / how.baud;
+            if (t > end) return void(upTo = end);
+            upTo = std::max(upTo, t), high = level(upTo);
+            if (bit == 0 && high) {  // only a spike
+                bit = -1;
+                continue;
+            }
+            if (bit >= 1 && bit < stop && high) ++ones, byte |= bit <= how.bits ? 1 << (bit - 1) : 0;
+            if (bit++ < stop) continue;
+            const int b = byte | (high && (how.parity == 0 || ones % 2 == how.parity % 2) ? 0 : 0x100);
+            bit = -1;
+            hears(b, t);
+            if (hub) hub->note(this, t, b);
+            if (next) return;
+        }
+    }
+    // A line, or what came without a pause, is one entry in the list of what was said.
+    bool heard(double now, Spoken& s) {
+        if (words.empty() || (words.back() != '\n' && words.size() < 48 && now < last + 2e-3 + 20.0 / how.baud)) return false;
+        s = {since, 'U', how.gpio, static_cast<int>(how.baud + 0.5), true, broken ? 2 : 0, std::move(words)};
+        words.clear(), broken = false;
+        return true;
+    }
+    void quiet() {
+        how.gpio = -1, bit = -1, in = Inbox(), words.clear(), broken = false;
+    }
 };
 
 class Brain : public PinHost {
@@ -220,14 +279,32 @@ public:
     View         view;         // what can be looked at now; x0 == nullptr: nothing
     struct Act {
         double at;
-        int    gpio;
+        int    gpio;           // -1: only that the step ends here
         Line   line;
     };
     std::vector<Act> acts;     // what the program has done, but the circuit has not heard of
+    struct Due {
+        double                at;
+        std::function<void()> what;
+    };
+    std::vector<Due> dues;     // what happens by itself, in the order of time
+    std::deque<Spoken> said;   // over buses
+    Ear              ears[4];  // serial ports
+    Hub*             meets = nullptr;
+    double           looks[64]  = {};
+    char             lonely[64] = {};
+    std::vector<Listener*> there[64];
+    struct Hurry {
+        double seconds = 0.0, at = 0.0, ends = 0.0;
+    };
+    Hurry            hurry[64];       // the last bytes that have gone by without their edges
+    bool             always = false;  // every edge over a bus is to be a real one
+    bool             anew   = false;  // the program wants the computer to start again
 
     void read(const std::string& words, Language l, double instruction) {
         Pace pace        = board.pace;
         pace.instruction = instruction;
+        pace.board       = board.is == Is::Nano ? "NANO" : board.is == Is::Esp32 ? "ESP32" : board.is == Is::Pico ? "PICO" : board.is == Is::Pi5 ? "PI5" : board.is == Is::Pi4 ? "PI4" : board.is == Is::PiZero ? "PI0" : "UNO";
         if (l == Language::Arduino && board.language != Language::Arduino) pace.instruction *= 0.05, pace.pin *= 0.2, pace.pwmBits = 8, pace.adcBits = board.is == Is::Esp32 ? 12 : 10;  // (C++ is quicker)
         good = program.load(words, l, *this, pace, bad);
         if (good) bad = {};
@@ -235,7 +312,8 @@ public:
     }
     void restart() { read(text, language, rate); }
     void quiet() {  // the pins as they are without a program
-        acts.clear();
+        acts.clear(), dues.clear(), said.clear(), anew = false;
+        for (Ear& e : ears) e.quiet();
         for (int g = 0; g < 64; ++g) {
             Line fresh;
             fresh.pull = usual(g), fresh.dead = lines[g].dead, fresh.hurt = lines[g].hurt, fresh.state = lines[g].state;
@@ -248,11 +326,20 @@ public:
         const Line  was  = l;
         l                = to;
         l.state = was.state, l.dead = was.dead, l.hurt = was.hurt;
+        if (l.mode == PinLook::Wave) {
+            if (was.mode == PinLook::Wave) l.high = was.high;
+            return beat(l, t);
+        }
         if (l.mode != PinLook::Pwm) return;
         l.from = same ? was.from : t;  // a new share of the time does not begin a new period
         beat(l, t);
     }
     static void beat(Line& l, double t) {  // is it high now, and when does it change?
+        if (l.mode == PinLook::Wave) {
+            for (; !l.wave->empty() && l.wave->front() <= t; l.wave->pop_front()) l.high = !l.high;
+            l.due = l.wave->empty() ? kNever : l.wave->front();
+            return;
+        }
         if (l.duty <= 0.0 || l.duty >= 1.0) {
             l.high = l.duty >= 1.0, l.due = kNever;
             return;
@@ -264,6 +351,7 @@ public:
 
     // ---- What the program sees and does
     bool exists(int g) const override { return g >= 0 && g < 64 && (board.pinOf(g) >= 0 || has(board.inside, g)); }
+    static bool beyond(int g) { return g < 0 || g > 63; }  // (the libraries ask before they use a pin; if one does not, nothing happens)
     int  named(const std::string& s) const override {
         if (s == "LED") return board.led;
         for (const char* k : {"GPIO", "BCM", "GP", "BOARD", "J8:", "D"}) {
@@ -287,6 +375,7 @@ public:
     bool   canDac(int g) const override { return has(board.dac, g); }
     double ownHertz(int g) const override { return board.logic > 4.0 && (g == 5 || g == 6) ? 980.0 : board.hertz; }
     bool   input(int g, Pull pull, double at) override {
+        if (beyond(g)) return false;
         Line l = latest(g);
         if (l.mode == PinLook::Input && l.pull == pull) return false;
         l      = Line();
@@ -294,6 +383,7 @@ public:
         return act(g, l, at);
     }
     bool output(int g, bool high, double at) override {
+        if (beyond(g)) return false;
         Line l = latest(g);
         if (l.mode == PinLook::Output && l.high == high) return false;
         l      = Line();
@@ -301,6 +391,7 @@ public:
         return act(g, l, at);
     }
     bool pwm(int g, double hertz, double duty, double at) override {
+        if (beyond(g)) return false;
         Line l = latest(g);
         if (l.mode == PinLook::Pwm && l.hertz == hertz && l.duty == duty) return false;
         l      = Line();
@@ -308,6 +399,7 @@ public:
         return act(g, l, at);
     }
     bool analog(int g, double part, double at) override {
+        if (beyond(g)) return false;
         Line l = latest(g);
         if (l.mode == PinLook::Analog && l.share == part) return false;
         l      = Line();
@@ -315,26 +407,91 @@ public:
         return act(g, l, at);
     }
     bool release(int g, double at) override {
+        if (beyond(g)) return false;
         Line l = latest(g);
         if (l.mode == PinLook::Free) return false;
         l      = Line();
         l.pull = usual(g);
         return act(g, l, at);
     }
+    bool drain(int g, bool low, Pull pull, double at) override {
+        if (beyond(g)) return false;
+        Line l = latest(g);
+        if (l.mode == PinLook::Drain && l.high == !low && l.pull == pull) return false;
+        l      = Line();
+        l.mode = PinLook::Drain, l.high = !low, l.pull = pull;
+        return act(g, l, at);
+    }
+    bool wave(int g, bool first, const std::vector<double>& edges, double at) override {
+        if (beyond(g)) return false;
+        Line l = latest(g);
+        if (l.mode != PinLook::Wave) l = Line(), l.mode = PinLook::Wave, l.high = first, l.wave = std::make_shared<std::deque<double>>();
+        l.wave->insert(l.wave->end(), edges.begin(), edges.end());
+        return act(g, l, at);
+    }
+    void later(double at, double now, std::function<void()> what) override {
+        auto after = dues.begin();
+        while (after != dues.end() && after->at <= at) ++after;
+        dues.insert(after, {at, std::move(what)});
+        acts.push_back({now, -1, Line()});
+    }
+    void reboot(double at) override {
+        later(at, at, [this] { anew = true; });
+    }
+    Hub* hub() override { return meets; }
+    bool wired(int g) const override { return g >= 0 && g < 64 && foot[g] >= 0; }
+    void spoke(Spoken what) override {
+        if (what.bus != 'I' && !beyond(what.pin) && foot[what.pin] < 0) {  // nobody hears it
+            if (what.bus == 'U' && what.pin == board.usbOut) return;          // (but what a program prints is not worth a line)
+            what.end = 1;
+        }
+        what.size = what.bytes.size();
+        if (what.bytes.size() > 64) what.bytes.resize(64);
+        if (what.bus != 'I')
+            for (const Listener* l : at(what.pin))
+                if (!what.who && (what.bus != 'S' || (l->speaks() == 'S' && l->chosen()))) what.who = l;
+        auto after = said.end();
+        while (after != said.begin() && std::prev(after)->at > what.at) --after;
+        said.insert(after, std::move(what));
+        if (said.size() > 500) said.pop_front();
+    }
+    const std::vector<Listener*>& at(int g) const override { return beyond(g) ? there[0] : there[g]; }
+    // (With 3000 bytes across a scope's picture nobody can tell one from the next.)
+    bool quick(int g, double seconds) const override { return !always && !beyond(g) && (foot[g] < 0 || (lonely[g] && (looks[g] <= 0.0 || looks[g] > 3000.0 * seconds))); }
+    void hurries(int g, double seconds, double at, double ends) override {
+        if (!beyond(g)) hurry[g] = {seconds, at, ends};
+    }
+    void hearken(int port, const Listening& how, double at) override {
+        Ear& e = ears[port & 3];
+        e.how = how, e.how.baud = std::clamp(how.baud, 50.0, 5e6), e.bit = -1, e.upTo = at, e.high = true;
+    }
+    double listen(int port, double to, bool next) override {
+        Ear&      e = ears[port & 3];
+        const int g = e.how.gpio;
+        if (!e.ready() || beyond(g) || foot[g] < 0) return to;  // (nothing can come in)
+        const double end = std::min(to, seen());
+        if (end > e.upTo) e.follow(end, next, [&](double from, double by) { return edge(g, false, from, by); }, [&](double t) { return level(g, t); });
+        if (Spoken s; e.heard(e.upTo, s)) spoke(std::move(s));
+        return std::min(to, e.upTo);
+    }
+    Inbox* heard(int port) override { return &ears[port & 3].in; }
     double seen() const override { return !view.x0 ? -kNever : acts.empty() ? view.t1 : std::min(view.t1, acts.front().at); }
     bool   level(int g, double at) override {
+        if (beyond(g)) return false;
         if (foot[g] < 0) return alone(lines[g], at);
         const bool s = lines[g].state, half = turns(g, s, view.t0, view.tm) <= at ? !s : s;
         return turns(g, half, view.tm, view.t1) <= at ? !half : half;  // (so that it agrees with edge() to the last bit)
     }
+    double volts(int g, double at) override { return beyond(g) ? 0.0 : foot[g] >= 0 ? across(g, at) : alone(lines[g], at) ? board.logic : 0.0; }
     double share(int g, double at) override {
+        if (beyond(g)) return 0.0;
         if (foot[g] < 0) return alone(lines[g], at) ? 1.0 : 0.0;
-        const double all = std::max(0.5, view.at(rail, at) - view.at(ground, at)), v = volts(g, at);
+        const double all = std::max(0.5, view.at(rail, at) - view.at(ground, at)), v = across(g, at);
         if (board.is == Is::Esp32) return std::clamp((v - 0.1) / (0.965 * all - 0.1), 0.0, 1.0);  // blind at both ends
         return std::clamp(v / all, 0.0, 1.0);
     }
     double edge(int g, bool rising, double from, double to) override {
-        if (foot[g] < 0 || !view.x0) return kNever;
+        if (beyond(g) || foot[g] < 0 || !view.x0) return kNever;
         bool   s = lines[g].state;
         double a = view.t0;
         for (double b : {view.tm, view.t1}) {
@@ -349,7 +506,7 @@ public:
     }
     // When the state of a pin changes between two moments of the step in view, or kNever.
     double turns(int g, bool s, double a, double b) const {
-        const double va = volts(g, a), vb = volts(g, b);
+        const double va = across(g, a), vb = across(g, b);
         if (follow(s, vb) == s) return kNever;
         return std::fabs(vb - va) < 1e-12 ? a : std::clamp(a + (b - a) * ((s ? board.falls : board.rises) - va) / (vb - va), a, b);
     }
@@ -373,9 +530,15 @@ private:
             beat(now, t);
             return now.high;
         }
-        return l.mode == PinLook::Output ? l.high : l.mode == PinLook::Analog ? l.share * board.logic > board.rises : l.pull == Up;
+        if (l.mode == PinLook::Wave) {
+            Line now = l;
+            now.wave = std::make_shared<std::deque<double>>(*l.wave);
+            beat(now, t);
+            return now.high;
+        }
+        return l.mode == PinLook::Output ? l.high : l.mode == PinLook::Drain ? l.high && l.pull == Up : l.mode == PinLook::Analog ? l.share * board.logic > board.rises : l.pull == Up;
     }
-    double volts(int g, double at) const { return view.at(foot[g], at) - view.at(ground, at); }
+    double across(int g, double at) const { return view.at(foot[g], at) - view.at(ground, at); }
 };
 
 // ---- The device -----------------------------------------------------------------------------------------------------------------------
@@ -386,6 +549,7 @@ public:
     void set(const Part& p) override {
         usb_   = p.get("usb") > 0.5 ? p.get("volts") : 0.0;
         draws_ = p.get("draws"), ohms_ = p.get("ohms"), boot_ = p.get("boot");
+        brain_->always = every_ = p.get("buses") > 0.5;
         const Language l    = languageOf(p);
         const double   rate = 1.0 / p.get("rate");
         if (p.text == brain_->text && l == brain_->language && rate == brain_->rate && brain_->rate > 0.0) return;
@@ -486,8 +650,9 @@ public:
             const double below = clamp(c.v(G, k), 0.1, g);
             c.current(G, k, below), c.slope(f.down, g);
             if (b_.fixed > 0.0 && (f.gpio == 2 || f.gpio == 3)) c.ohmic(f.up, k, logic_, 1.0 / b_.fixed);
-            switch (l.mode) {
-                case PinLook::Output: case PinLook::Pwm: {
+            if (f.gpio == b_.usbIn) c.ohmic(f.up, k, logic_, 1e-3);
+            switch (l.mode == PinLook::Drain && !l.high ? PinLook::Output : l.mode) {
+                case PinLook::Output: case PinLook::Pwm: case PinLook::Wave: {
                     // A transistor: a resistance as long as the current is small; more than its size allows does not flow.
                     const double most = 3.5 * b_.pinMost, r = ohms_;
                     const int    to = l.high ? logic_ : G;
@@ -516,7 +681,7 @@ public:
         double t = kNever;
         for (const Leg& f : feet_)
             if (f.gpio >= 0) t = std::min(t, brain_->lines[f.gpio].due);
-        return t;
+        return brain_->dues.empty() ? t : std::min(t, brain_->dues.front().at);
     }
     double crossing(const View& v) override {
         double t = v.passes(logic_, G, on_ ? b_.brown : b_.brown + 0.15, !on_);
@@ -530,9 +695,25 @@ public:
         const auto dt   = v.t1 - v.t0;
         // What the program did up to now, and the edges of the PWM signals.
         size_t done = 0;
-        for (; done < m.acts.size() && m.acts[done].at <= v.t1 + 1e-12; ++done) m.put(m.acts[done].line, m.acts[done].gpio, v.t1), jump = true;
+        for (; done < m.acts.size() && m.acts[done].at <= v.t1 + 1e-12; ++done)
+            if (m.acts[done].gpio >= 0) m.put(m.acts[done].line, m.acts[done].gpio, v.t1), jump = true;
         m.acts.erase(m.acts.begin(), m.acts.begin() + static_cast<std::ptrdiff_t>(done));
         const double near = std::max(1e-13, 1e-15 * v.t1);
+        while (!m.dues.empty() && m.dues.front().at <= v.t1 + near) {
+            const std::function<void()> what = std::move(m.dues.front().what);
+            m.dues.erase(m.dues.begin());
+            what(), jump = true;
+        }
+        m.view = v;
+        for (int k = 0; k < 4; ++k) m.listen(k, v.t1, false);
+        m.view = View{};
+        if (m.anew) {
+            const std::string said = m.program.printed();
+            const long long   all  = m.program.printedInAll();
+            m.restart(), m.quiet(), m.program.goesOn(said, all);
+            m.program.start(v.t1 + boot_);
+            jump = true;
+        }
         for (const Leg& f : feet_) {
             if (f.gpio < 0) continue;
             Line& l = m.lines[f.gpio];
@@ -561,6 +742,7 @@ public:
         }
         if (power && !on_) lowest_ = five;
         on_ = power, held_ = held;
+        for (Ear& e : m.ears) e.on = on_;
         if (on_) lowest_ = std::min(lowest_, five);
         // What the inputs see, and how the pins fare.
         for (const Leg& f : feet_) {
@@ -609,12 +791,24 @@ public:
         int foot[64];
         std::copy(brain_->foot, brain_->foot + 64, foot);
         const int ground = brain_->ground, rail = brain_->rail;
+        Hub* const meets = brain_->meets;
+        leave();
         brain_ = o.brain_;  // the program goes on
         std::copy(foot, foot + 64, brain_->foot);
-        brain_->ground = ground, brain_->rail = rail;
+        brain_->ground = ground, brain_->rail = rail, brain_->always = every_;
+        if (meets) join(*meets);
         for (const Brain::Act& a : brain_->acts) brain_->put(a.line, a.gpio, a.at);  // (what was under way is carried out)
         brain_->acts.clear();
         on_ = o.on_, held_ = o.held_, fresh_ = o.fresh_;
+    }
+
+    void join(Hub& hub) override {
+        brain_->meets = &hub;
+        for (Ear& e : brain_->ears) e.hub = &hub, hub.all.push_back(&e);
+    }
+    void watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<std::vector<Listener*>>& there) override {
+        for (size_t k = 0; k < b_.pins.size() && k < looks.size(); ++k)
+            if (const int g = b_.pins[k].gpio; g >= 0) brain_->looks[g] = looks[k], brain_->lonely[g] = lonely[k], brain_->there[g] = there[k];
     }
 
     // ---- The program goes on
@@ -639,17 +833,36 @@ public:
     bool               on() const override { return on_; }
     int                restarts() const override { return fell_; }
     double             lowest() const override { return lowest_; }
+    const std::deque<Spoken>& spoken() const override { return brain_->said; }
+    double             hidden(int pin, double now) const override {
+        const int g = b_.pins[static_cast<size_t>(pin)].gpio;
+        if (g < 0 || brain_->looks[g] <= 0.0 || !brain_->quick(g, brain_->hurry[g].seconds)) return 0.0;
+        return now > brain_->hurry[g].at - 1.0 && now < brain_->hurry[g].at + 3.0 ? brain_->hurry[g].seconds : 0.0;
+    }
+    double             blind(int pin, double now) const override {
+        const int g = b_.pins[static_cast<size_t>(pin)].gpio;
+        if (g < 0 || brain_->looks[g] <= 0.0 || brain_->quick(g, brain_->hurry[g].seconds)) return 0.0;
+        return now >= brain_->hurry[g].at && now < brain_->hurry[g].ends ? brain_->hurry[g].ends - now : 0.0;
+    }
+    bool               listens(int gpio) const override {
+        return gpio >= 0 && std::any_of(std::begin(brain_->ears), std::end(brain_->ears), [gpio](const Ear& e) { return e.how.gpio == gpio; });
+    }
     PinLook            look(int pin) const override {
         PinLook          p;
         const HeaderPin& h = b_.pins[static_cast<size_t>(pin)];
         if (h.gpio < 0) return p;
         const Line& l = brain_->lines[h.gpio];
         p.mode = l.mode, p.pull = l.pull, p.duty = l.duty, p.hertz = l.hertz, p.dead = l.dead;
-        p.high = l.mode == PinLook::Output || l.mode == PinLook::Pwm ? l.high : l.mode == PinLook::Analog ? l.share > 0.5 : brain_->foot[h.gpio] >= 0 ? l.state : l.pull == PinHost::Up;
+        p.high = l.mode == PinLook::Output || l.mode == PinLook::Pwm || l.mode == PinLook::Wave ? l.high : l.mode == PinLook::Analog ? l.share > 0.5 : brain_->foot[h.gpio] >= 0 ? l.state : l.pull == PinHost::Up;
         return p;
     }
 
 private:
+    void leave() {
+        if (!brain_->meets) return;
+        auto& all = brain_->meets->all;
+        for (const Ear& e : brain_->ears) all.erase(std::remove(all.begin(), all.end(), static_cast<const Listener*>(&e)), all.end());
+    }
     struct Leg {  // a pin that something is connected to
         int  pin = 0, gpio = -1;
         Foot foot = Foot::Gpio;
@@ -667,8 +880,8 @@ private:
         double    s0 = 0.0, s1, s2;
         const double most = from < 0 ? r.amps : r.amps * awake(c.v(in, against), r.from, r.full, s0);
         if (most < 1e-9 * r.amps) return;
-        const double w = 2e-4 * r.amps, a = w * bend((r.volts - c.v(out, G)) / r.ohms / w, s1), t = a / most, i = most * level(t, s2);
-        const double da = s2 * s1 / r.ohms, dm = (std::tanh(t) - t * s2) * r.amps * s0;
+        const double w = 2e-4 * r.amps, a = w * bend((r.volts - c.v(out, G)) / r.ohms / w, s1), t = a / most, full = level(t, s2), i = most * full;
+        const double da = s2 * s1 / r.ohms, dm = (full - t * s2) * r.amps * s0;
         double       by[4] = {da, 0.0, 0.0, 0.0};  // how the current changes with each rail
         by[to] -= da;
         if (from >= 0) by[from] += dm, by[against - G] -= dm;
@@ -698,7 +911,7 @@ private:
     int                    G = 0, In = 1, Five = 2, Three = 3, logic_ = 3;
     int                    s_[4][4] = {};
     double                 usb_ = 5.0, draws_ = 0.05, ohms_ = 40.0, boot_ = 0.0, heat_ = 0.0, strain_ = 0.0, lowest_ = 5.0;
-    bool                   on_ = false, held_ = false, enabled_ = true, fresh_ = true;
+    bool                   on_ = false, held_ = false, enabled_ = true, fresh_ = true, every_ = false;
     int                    fell_ = 0;
 };
 
@@ -741,6 +954,7 @@ Kind boardKind(const Board& b) {
     k.fields.push_back({"draws", "Needs for itself", "A", 1e-3, 3.0, b.draws, sLog, false, "Without anything connected to its pins."});
     k.fields.push_back({"ohms", "Resistance of an output", kOhm, 5.0, 500.0, b.ohms, sLog, false, "Of the transistor that joins the pin to its supply or to ground."});
     k.fields.push_back({"boot", "Time to start", "s", 1e-3, 60.0, 0.0, sLogZero, false, "From power to the first line of the program. A real Raspberry Pi takes about 20 s."});
+    k.fields.push_back({"buses", "Buses", "", 0.0, 1.0, 0.0, sChoice, false, "I\xc2\xb2" "C, SPI and serial ports are simulated edge by edge. Quick: once a conversation has gone over the wires that way, and both sides have understood each other, what follows is handed over in one go: it takes just as long, but your computer has far less to do. While a probe looks closely at a wire, every edge is a real one anyway.", "Quick|Edge by edge"});
     k.fields.push_back({"rate", "Instructions per second", "", 1e5, 5e7, 1.0 / b.pace.instruction, sLog, false, "How quickly the program runs. More of them need more of your computer's time."});
     return k;
 }

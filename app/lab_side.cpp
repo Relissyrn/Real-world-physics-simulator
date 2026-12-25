@@ -2,6 +2,8 @@
 // mini-computer with its console; and, with nothing picked, the circuit as a whole: what is wrong with it, and its energy.
 #include "lab.hpp"
 
+#include "../circuit/modules.hpp"
+
 namespace dpapp {
 
 namespace {
@@ -188,6 +190,7 @@ void Lab::drawSide() {
     clip({side_.left + 1.0f, top - 4.0f, side_.right, side_.bottom});
     y -= sideScroll_;
     if (board && boardTab_ == 1) drawPins(*p, livePart(p->id), y);
+    else if (board && boardTab_ == 3) drawBuses(*p, livePart(p->id), y);
     else if (p) drawPart(*p, y);
     else if (picked_.size() == 1 && sheet_.wire(*picked_.begin()) >= 0) drawWireInfo(sheet_.wires[static_cast<size_t>(sheet_.wire(*picked_.begin()))], y);
     else if (!picked_.empty()) drawMany(y);
@@ -393,6 +396,11 @@ void Lab::drawBands(const ckt::Part& p, float& y) {
 // What else there is to tell of a part: how fast it turns, how hot it is, what its shape makes of it.
 std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& p, int live) const {
     using ckt::Is;
+    auto oneLine = [](const std::string& s) {  // what a module says, with commas instead of new lines
+        std::wstring t = fromUtf8(s);
+        for (size_t at = t.find(L'\n'); at != std::wstring::npos; at = t.find(L'\n')) t.replace(at, 1, L", ");
+        return t;
+    };
     std::vector<std::pair<std::wstring, std::wstring>> t;
     const ckt::Device* d = live_.device(live);
     if (!d) return t;
@@ -441,9 +449,39 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
         case Is::FlipFlop: say(p.is == Is::FlipFlop ? L"Q" : L"Output", seen(ckt::kLevel) > 0.5 ? L"high" : L"low"); break;
         case Is::Regulator: say(L"State", seen(ckt::kLevel) > 0.5 ? L"regulates" : L"too hot, and off"); break;
         case Is::Adc: say(L"Last measured", wfmt(L"%.0f of 1023", seen(ckt::kLevel))); break;
+        case Is::Oled: say(L"Display", seen(ckt::kGlow) > 0.0 ? L"on" : L"off"); break;
+        case Is::TextLcd: say(L"Light behind it", seen(ckt::kGlow) > 0.5 ? L"on" : L"off"); break;
+        case Is::Motion: say(L"State", d->words().empty() ? L"measures" : L"asleep: a program must wake it"); break;
+        case Is::Clock: say(L"Its time", oneLine(d->words())); break;
+        case Is::Volts16: say(L"Last measured", d->words().empty() ? L"nothing yet" : oneLine(d->words())); break;
+        case Is::Power: say(L"It measures", oneLine(d->words())); break;
+        case Is::Gps:
+            if (d->words().empty()) say(L"State", L"looks for satellites");
+            else say(L"It is at", oneLine(d->words()));
+            break;
+        case Is::Damp: say(L"Last measured", d->words().empty() ? L"nothing yet" : oneLine(d->words())); break;
+        case Is::Dallas: say(L"Its number", fromUtf8(d->words())); break;
+        case Is::Tft: say(L"Light behind it", seen(ckt::kGlow) > 0.5 ? L"on" : L"off"); break;
+        case Is::Digits8:
+        case Is::Digits4: say(L"It shows", seen(ckt::kGlow) > 0.5 ? fromUtf8(d->screen()->words) : L"nothing: a program must wake it"); break;
+        case Is::Matrix:
+        case Is::Banner: say(L"State", seen(ckt::kGlow) > 0.5 ? L"awake" : L"asleep: a program must wake it"); break;
+        case Is::Strip:
+        case Is::Ring:
+        case Is::Square: say(L"Brightness", share(seen(ckt::kGlow) * seen(ckt::kGlow))); break;
+        case Is::Dac12: say(L"Its number", fromUtf8(d->words()) + L" of 4095"); break;
+        case Is::Servos16: say(L"Its pulses", fromUtf8(d->words())); break;
+        case Is::Expander: {
+            std::wstring bits;
+            for (int k = 7; k >= 0; --k) bits += static_cast<int>(seen(ckt::kLevel)) >> k & 1 ? L'1' : L'0';
+            say(L"P7 to P0", bits);
+            break;
+        }
         default: break;
     }
     const double hot = d->celsius();
+    if (ckt::isModule(p.is))
+        if (const int a = ckt::addressOf(d); a >= 0) say(L"Address on the bus", fromUtf8(ckt::addressText(a)));
     if (std::fabs(hot - d->ambient) > 0.3 && !ckt::isBoard(p.is)) say(p.is == Is::Lamp ? L"Its wire" : L"Temperature", labValue(hot, ckt::kCelsius, 3));
     return t;
 }
@@ -727,14 +765,17 @@ void Lab::drawCircuit(float& y) {
 
 // ---- The mini-computers: their program --------------------------------------------------------------------------------------------------
 void Lab::drawBoardTabs(const ckt::Part&, float& y) {
-    static const wchar_t* const kNames[3] = {L"Program", L"Pins", L"Board"};
-    static const wchar_t* const kTips[3]  = {L"What it does: write it, run it, read what it prints.", L"What each pin is doing now, with its voltage and its current.", L"Its supply, its limits, and what there is to know about it."};
+    static const wchar_t* const kNames[4] = {L"Program", L"Pins", L"Buses", L"Board"};
+    static const int            kWhich[4] = {0, 1, 3, 2};
+    static const wchar_t* const kTips[4]  = {L"What it does: write it, run it, read what it prints.", L"What each pin is doing now, with its voltage and its current.",
+                                           L"Which displays, sensors and other modules it can talk to, and what is being said.", L"Its supply, its limits, and what there is to know about it."};
     float x = sideX_;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
+        const int   n = kWhich[i];
         const float w = widthOf(kNames[i], kFontButton) + 22.0f;
-        const Id    id{wTabs, 10 + i, 0};
-        const bool  on = i == boardTab_;
-        hot(boxOf(x, y, w, 27.0f), id, [this, i] { boardTab_ = i, sideScroll_ = 0.0f, codeFocus_ = false; }).tip = kTips[i];
+        const Id    id{wTabs, 10 + n, 0};
+        const bool  on = n == boardTab_;
+        hot(boxOf(x, y, w, 27.0f), id, [this, n] { boardTab_ = n, sideScroll_ = 0.0f, codeFocus_ = false; }).tip = kTips[i];
         write(kNames[i], boxOf(x, y, w, 25.0f), kFontButton, hex(on || over(id) ? theme::kText : theme::kMuted));
         if (on) fill({x + 5.0f, y + 25.0f, x + w - 5.0f, y + 27.0f}, hex(theme::kAccent));
         x += w;
@@ -1057,6 +1098,8 @@ void Lab::drawPins(const ckt::Part& p, int live, float& y) {
                 case ckt::PinLook::Output: what = s.high ? L"output, high" : L"output, low"; break;
                 case ckt::PinLook::Pwm: what = wfmt(L"PWM %.0f %%, ", 100.0 * s.duty) + labValue(s.hertz, "Hz", 3, true); break;
                 case ckt::PinLook::Analog: what = wfmt(L"analog, %.0f %%", 100.0 * s.duty); break;
+                case ckt::PinLook::Drain: what = L"I\u00B2C"; break;
+                case ckt::PinLook::Wave: what = L"a signal of its own"; break;
                 case ckt::PinLook::Input: what = s.pull == ckt::PinHost::Up ? L"input, pulled up" : s.pull == ckt::PinHost::Down ? L"input, pulled down" : L"input"; break;
                 default: what = L"not used"; break;
             }

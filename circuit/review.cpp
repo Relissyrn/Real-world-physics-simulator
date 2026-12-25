@@ -3,9 +3,12 @@
 // =============================================================================
 #include "review.hpp"
 
+#include "modules.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <queue>
+#include <set>
 
 namespace ckt {
 
@@ -106,6 +109,34 @@ struct Map {
         }
         return -1;
     }
+    // Ground, or something that feeds the circuit, is at this net.
+    bool feeds(int here) const {
+        if (here == 0 && n.ground) return true;
+        for (const Tap& t : on(here)) {
+            const Part& p = part(t.part);
+            const Foot  f = isBoard(p.is) ? boardOf(p.is).pins[static_cast<size_t>(t.pin)].foot : Foot::Gpio;
+            if (isSource(p.is) || (p.is == Is::Regulator && t.pin == 2) || f == Foot::Ground || f == Foot::Five || f == Foot::Three || f == Foot::Input || f == Foot::Rail) return true;
+        }
+        return false;
+    }
+    // The nets that a signal gets to from one, itself and those behind resistors.
+    std::vector<int> reach(int from) const {
+        std::vector<int> all{from};
+        for (size_t k = 0; k < all.size() && k < 40; ++k)
+            for (const Tap& t : on(all[k])) {
+                if (part(t.part).is != Is::Resistor || loose(t.part, 1 - t.pin)) continue;
+                const int to = net(t.part, 1 - t.pin);
+                if (!feeds(to) && std::find(all.begin(), all.end(), to) == all.end()) all.push_back(to);
+            }
+        return all;
+    }
+    // Which pin of a computer is this GPIO? -1: none that is connected.
+    int pinOf(int board, int gpio) const {
+        const std::vector<HeaderPin>& pins = boardOf(part(board).is).pins;
+        for (size_t k = 0; k < pins.size(); ++k)
+            if (pins[k].gpio == gpio && gpio >= 0) return loose(board, static_cast<int>(k)) ? -1 : static_cast<int>(k);
+        return -1;
+    }
     // Does a net lead, perhaps over a resistor, to a load that a computer's pin cannot feed?
     int heavy(int from) const {
         for (const Tap& t : on(from)) {
@@ -143,6 +174,10 @@ void openPins(const Map& m, int i, Writer& w) {
         for (const char* pin : pins)
             if (open(pin)) w.add(Finding::Warning, p.id, "The input " + std::string(pin) + " of " + n + " is not connected.", why);
     };
+    auto wire = [&](std::initializer_list<const char*> pins, const char* why) {
+        for (const char* pin : pins)
+            if (open(pin)) w.add(Finding::Warning, p.id, std::string(pin) + " of " + n + " is not connected.", why);
+    };
     auto pull = [&](const char* pin, const char* to, const char* text, const char* why) {
         if (!open(pin)) return;
         Finding& f = w.add(Finding::Warning, p.id, std::string(text) + " of " + n + " is not connected.", why);
@@ -158,6 +193,16 @@ void openPins(const Map& m, int i, Writer& w) {
         case Is::Adc: supply({"VDD", "VREF", "AGND", "DGND"}), input({"CLK", "DIN", "CS"}, "The computer cannot ask it."); break;
         case Is::Servo: supply({"+", "-"}); break;
         case Is::Ultrasonic: supply({"VCC", "GND"}); break;
+        case Is::Oled: case Is::TextLcd: case Is::Climate: case Is::Motion: case Is::Lux: case Is::Clock: case Is::Volts16: case Is::Power: case Is::Dac12: case Is::Expander: case Is::Servos16: case Is::Memory:
+            supply({"VCC", "GND"}), input({"SCL", "SDA"}, "Both lines of the bus have to lead to the computer: over them the two talk.");
+            break;
+        case Is::Gps: supply({"VCC", "GND"}), wire({"TX"}, "There it says where it is: TX leads to RX of the computer."); break;
+        case Is::Damp: supply({"VCC", "GND"}), wire({"DATA"}, "Over this one wire the computer asks, and it answers."); break;
+        case Is::Dallas: supply({"VCC", "GND"}), wire({"DQ"}, "Over this one wire the computer asks, and it answers."); break;
+        case Is::Tft: supply({"VCC", "GND"}), input({"SCK", "MOSI", "DC", "CS"}, "It takes four signals to write on it. (CS may lie at ground if the display is alone.)"); break;
+        case Is::Matrix: case Is::Banner: case Is::Digits8: supply({"VCC", "GND"}), input({"DIN", "CS", "CLK"}, "It needs all three: the data, their clock, and CS, which says when they are complete."); break;
+        case Is::Digits4: supply({"VCC", "GND"}), wire({"CLK", "DIO"}, "It needs both: the clock, and the data."); break;
+        case Is::Strip: case Is::Ring: case Is::Square: supply({"VCC", "GND"}), input({"DIN"}, "That is where the colours come in. DOUT leads on to the next ones."); break;
         default:
             if (isGate(p.is) || p.is == Is::FlipFlop) {
                 for (size_t k = 0; k < p.kind().pins.size(); ++k) {
@@ -364,14 +409,383 @@ void running(const Map& m, Writer& w) {
             } else if (peak > b.logic + 0.45 && clamp > 5e-4) {
                 Finding& f = w.add(Finding::Problem, p.id, name + " got " + showValue(peak, "V", 3) + ". It stands " + showValue(b.logic, "V", 2) + ".", "The current through its protection diode destroys the pin in time. A resistor keeps it small; two divide the voltage.");
                 f.fix = Finding::Series, f.pin = pin, f.value = 10e3, f.offer = "Put " + ohms(10e3) + " in series";
-            } else if (std::fabs(l.amps(i, pin)) > 1.05 * b.pinAmps) {
+            } else if (l.pinLoad(i, pin) > 1.05 * b.pinAmps) {
                 const int load = m.heavy(m.net(i, pin));
-                Finding&  f    = w.add(Finding::Problem, p.id, name + " carries " + showValue(std::fabs(l.amps(i, pin)), "A", 3) + ". " + showValue(b.pinAmps, "A", 2) + " is what it may.",
+                Finding&  f    = w.add(Finding::Problem, p.id, name + " carries " + showValue(l.pinLoad(i, pin), "A", 3) + ". " + showValue(b.pinAmps, "A", 2) + " is what it may.",
                                        load >= 0 ? "A pin gives a signal, not power: let it switch a transistor, and that " + m.part(load).name + "." : "A resistor in series makes the current smaller.");
                 f.pin = pin;
                 const double want = nextE12(b.logic / (0.5 * b.pinAmps));
                 if (load < 0) f.fix = Finding::Series, f.value = want, f.offer = "Put " + ohms(want) + " in series";
             }
+        }
+    }
+}
+
+// ---- What goes wrong on a bus ----------------------------------------------------------------------------------------------------
+// An address that a computer calls in vain; not when it only looks who is there, one address after the other. -1: none.
+int calledInVain(const Computer& c) {
+    const std::deque<Spoken>& all = c.spoken();
+    std::set<int>             known;
+    for (const Spoken& s : all)
+        if (s.bus == 'I' && s.end != 1) known.insert(s.address);
+    for (size_t k = all.size(); k-- > 0;) {
+        const Spoken& s = all[k];
+        if (s.bus != 'I' || s.end != 1 || known.count(s.address)) continue;
+        if (k + 1 < all.size() && all[k + 1].address == s.address + 1) continue;
+        if (k > 0 && all[k - 1].address == s.address - 1) continue;
+        return s.address;
+    }
+    return -1;
+}
+
+// A module that has VCC and GND, and does not run all the same.
+void asleep(const Map& m, int i, Writer& w) {
+    const Part&  p     = m.part(i);
+    const int    vcc   = p.kind().pin("VCC"), gnd = p.kind().pin("GND");
+    const double volts = m.l.volts(i, vcc) - m.l.volts(i, gnd);
+    if (m.l.time() > 1e-3 && !m.loose(i, vcc) && !m.loose(i, gnd))
+        w.add(Finding::Problem, p.id, p.name + " does not run: it has " + showValue(volts, "V", 3) + " between VCC and GND.",
+              volts < -0.5 ? "Its supply is the wrong way round. That destroys it in a moment." : "It needs " + showValue(leastVolts(m.l.device(i)), "V", 2) + " at least. Does VCC lead to the supply, and GND to ground?");
+}
+
+void buses(const Map& m, Writer& w) {
+    const Live& l = m.l;
+    if (!l.error().empty() && l.time() <= 0.0) return;
+    struct Member {
+        int part, data, clock, address;  // SDA's net and SCL's; -1: it is not awake
+    };
+    std::vector<Member> all;
+    std::set<int>       joined;
+    auto boardAt = [&](const Tap& t) { return isBoard(m.part(t.part).is) && boardOf(m.part(t.part).is).pins[static_cast<size_t>(t.pin)].foot == Foot::Gpio; };
+    auto pinOf   = [&](const Tap& t) -> const HeaderPin& { return boardOf(m.part(t.part).is).pins[static_cast<size_t>(t.pin)]; };
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int     i = static_cast<int>(k);
+        const Part&   p = m.part(i);
+        const Device* d = l.device(i);
+        if (!onTwoWires(p.is) || !d || d->burnt) continue;
+        const int data = p.kind().pin("SDA"), clock = p.kind().pin("SCL");
+        if (m.loose(i, data) || m.loose(i, clock)) continue;
+        const int sda = m.net(i, data), scl = m.net(i, clock);
+        if (sda == scl) {
+            if (joined.insert(sda).second) w.add(Finding::Problem, p.id, "SDA and SCL of " + p.name + " are joined.", "The bus is two wires: the clock on one, the data on the other. Look for a place where they touch.");
+            continue;
+        }
+        const Listener* chip  = dynamic_cast<const Listener*>(d);
+        const bool      awake = chip && chip->ready();
+        all.push_back({i, sda, scl, awake ? addressOf(d) : -1});
+        // Its supply, unless the computer has none either.
+        bool dark = false;
+        for (const Tap& t : m.on(sda))
+            if (boardAt(t)) dark = dark || !l.computer(t.part)->on();
+        if (!awake && !dark) asleep(m, i, w);
+        // Is it at the pins where the computer has its bus?
+        for (const Tap& t : m.on(sda)) {
+            if (!boardAt(t)) continue;
+            const Part&  c = m.part(t.part);
+            const Board& b = boardOf(c.is);
+            int          other = -1;  // the GPIO at the clock's wire
+            for (const Tap& q : m.on(scl))
+                if (q.part == t.part && boardAt(q)) other = pinOf(q).gpio;
+            if (b.both) {
+                // (An ESP32 can have its bus at any two pins; a Pico has SDA at even numbers and SCL at odd ones, but for buses made by a program.)
+                if (b.is == Is::Pico && pinOf(t).gpio % 2 == 1 && other >= 0 && other % 2 == 0 && c.text.find("SoftI2C") == std::string::npos)
+                    w.add(Finding::Problem, p.id, "SDA and SCL of " + p.name + " are swapped.", "On a Pico only an even GP can be SDA, and only an odd one SCL.");
+                continue;
+            }
+            std::string right[2];
+            for (const HeaderPin& h : b.pins)
+                for (int side = 0; side < 2; ++side)
+                    if (h.also == (side ? "SCL" : "SDA")) right[side] = h.name;
+            const std::string where = c.name + " has its bus at " + right[0] + " (SDA) and " + right[1] + " (SCL).";
+            if (pinOf(t).also == "SCL") w.add(Finding::Problem, p.id, "SDA and SCL of " + p.name + " are swapped.", where);
+            else if (pinOf(t).also != "SDA") w.add(Finding::Problem, p.id, p.name + "." "SDA is at " + c.name + "." + pinOf(t).name + ", where no bus is.", where);
+        }
+    }
+    std::set<std::pair<int, int>> seen;
+    for (const Member& a : all) {
+        const Part& p = m.part(a.part);
+        // ---- One address twice
+        std::set<int> taken;
+        for (const Member& b : all)
+            if (b.data == a.data && b.clock == a.clock) taken.insert(b.address);
+        for (const Member& b : all) {
+            if (&b == &a) break;
+            if (a.address < 0 || b.address != a.address || b.data != a.data || b.clock != a.clock) continue;
+            const Part& q = m.part(b.part);
+            Finding&    f = w.add(Finding::Problem, p.id, q.name + " and " + p.name + " both answer at " + addressText(a.address) + ".", "When the computer calls, both talk at once, and what arrives is neither.");
+            for (const Part* one : {&p, &q}) {
+                if (!f.offer.empty()) break;
+                for (int address = 3; address < 0x78; ++address) {
+                    const int k = taken.count(address) ? -1 : settingFor(*one, address);
+                    if (k < 0) continue;
+                    f.fix = Finding::Set, f.other = one->id, f.key = "address", f.value = k, f.offer = "Let " + one->name + " answer at " + addressText(address);
+                    break;
+                }
+            }
+            if (!f.offer.empty()) break;
+            for (const Part* one : {&p, &q}) {
+                if (one->is == Is::Motion && !taken.count(0x69)) f.why += " Join AD0 of " + one->name + " to its supply: it then answers at 0x69.";
+                else if (one->is == Is::Lux && !taken.count(0x5c)) f.why += " Join ADDR of " + one->name + " to its supply: it then answers at 0x5C.";
+                else if (one->is == Is::Volts16 && !taken.count(0x49)) f.why += " Join ADDR of " + one->name + " to its supply: it then answers at 0x49.";
+                else continue;
+                break;
+            }
+            break;
+        }
+        // ---- What lifts the lines
+        if (!seen.insert({a.data, a.clock}).second) continue;
+        int          computer = -1;
+        const double none     = -1.0;
+        double       logic    = none;
+        for (const Tap& t : m.on(a.data))
+            if (boardAt(t)) computer = t.part, logic = boardOf(m.part(t.part).is).logic;
+        if (computer < 0) continue;
+        auto lifted = [&](int net, int without) {
+            for (const Tap& t : m.on(net)) {
+                const Part& q = m.part(t.part);
+                if (t.part == without) continue;
+                if (isModule(q.is) ? onTwoWires(q.is) && q.get("pull") > 0.0 && !m.loose(t.part, q.kind().pin("VCC")) : isBoard(q.is) ? boardOf(q.is).fixed > 0.0 && (pinOf(t).gpio == 2 || pinOf(t).gpio == 3) : true) return true;
+            }
+            return false;
+        };
+        if (!lifted(a.data, -1) || !lifted(a.clock, -1)) {
+            Finding&     f = w.add(Finding::Warning, p.id, "Only the weak pull-ups inside " + m.part(computer).name + " lift SDA and SCL.", "The chips can only pull the two lines down. What lifts them again are resistors to the supply, usually 4.7 k" + std::string(kOhmSign) + ". Weak ones are slow: a quick bus then makes mistakes.");
+            const double usual = p.kind().fields[static_cast<size_t>(p.kind().field("pull"))].start;
+            f.fix = Finding::Set, f.key = "pull", f.value = usual > 0.0 ? usual : 4700.0, f.offer = "Switch on the pull-ups of " + p.name;
+        }
+        for (const Member& b : all) {
+            const Part& q = m.part(b.part);
+            if (b.data != a.data || b.address < 0 || q.get("pull") <= 0.0) continue;
+            const double volts = l.volts(b.part, q.kind().pin("VCC"));
+            if (volts < logic + 0.5) continue;
+            Finding& f = w.add(Finding::Warning, q.id, q.name + " lifts the bus towards " + showValue(volts, "V", 2) + ". " + m.part(computer).name + " is made for " + showValue(logic, "V", 2) + ".",
+                               "So little current comes through its pull-ups that it often goes well, but the maker of the computer does not allow it.");
+            if (lifted(b.data, b.part) && lifted(b.clock, b.part)) f.fix = Finding::Set, f.key = "pull", f.value = 0.0, f.offer = "Switch off the pull-ups of " + q.name;
+            else f.why += " Pull-ups to " + showValue(logic, "V", 2) + " instead of these would do.";
+        }
+    }
+    // ---- What the computers hear
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const Computer* c = l.computer(static_cast<int>(k));
+        if (!c || !c->on() || c->spoken().empty()) continue;
+        const Part& p = m.part(static_cast<int>(k));
+        const Spoken& last = c->spoken().back();
+        if (last.bus == 'I' && last.end == 3) {
+            w.add(Finding::Problem, p.id, "The bus of " + p.name + " is stuck: a line stays low.", "Something holds it down, or nothing lifts it: look for a short circuit, a module without a supply, and pull-ups.");
+            continue;
+        }
+        const int called = calledInVain(*c);
+        if (called < 0) continue;
+        const Part* could = nullptr;
+        std::string there;
+        for (const Member& a : all) {
+            bool here = false;
+            for (const Tap& t : m.on(a.data)) here = here || (t.part == static_cast<int>(k) && boardAt(t));
+            if (!here || a.address < 0) continue;
+            const Part& q = m.part(a.part);
+            there += (there.empty() ? "" : ", ") + q.name + " at " + addressText(a.address);
+            if (settingFor(q, called) >= 0) could = &q;
+        }
+        Finding& f = w.add(Finding::Problem, p.id, p.name + " calls " + addressText(called) + ", and nobody answers.",
+                           there.empty() ? "No module that runs is on its bus. Does SDA lead to SDA, SCL to SCL, and has the module its supply?" : "On its bus there " + std::string(there.find(',') == std::string::npos ? "is " : "are ") + there + ". Has the program the right address?");
+        if (could) f.fix = Finding::Set, f.other = could->id, f.key = "address", f.value = settingFor(*could, called), f.offer = "Let " + could->name + " answer at " + addressText(called);
+    }
+}
+
+// ---- And over the other wires: SPI, one wire, a string of lights, a serial port ------------------------------------------------------
+// The modules that hang there.
+void modules(const Map& m, Writer& w) {
+    const Live& l = m.l;
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int       i    = static_cast<int>(k);
+        const Part&     p    = m.part(i);
+        const Listener* chip = dynamic_cast<const Listener*>(l.device(i));
+        if (!isModule(p.is) || !chip || l.device(i)->burnt) continue;
+        const int vcc = p.kind().pin("VCC"), gnd = p.kind().pin("GND");
+        if (m.loose(i, vcc) || m.loose(i, gnd)) continue;
+        int computer = -1;  // the one that talks to it
+        for (size_t c = 0; c < m.s.parts.size() && computer < 0; ++c) {
+            const std::vector<int>& mates = l.partners(static_cast<int>(c));
+            if (std::find(mates.begin(), mates.end(), i) != mates.end()) computer = static_cast<int>(c);
+        }
+        const bool   lights = p.is == Is::Strip || p.is == Is::Ring || p.is == Is::Square;
+        const double volts  = l.volts(i, vcc) - l.volts(i, gnd);
+        if (chip->drops > 1) {
+            std::string why;
+            if (lights && l.device(i)->screen()) {
+                const int n = l.device(i)->screen()->w;
+                why = "In white its " + std::to_string(n) + " lights need " + showValue(n * (p.get("type") > 0.5 ? 0.08 : 0.06), "A", 2) + ". ";
+            }
+            for (const Tap& t : m.on(m.net(i, vcc)))
+                if (isBoard(m.part(t.part).is) && m.part(t.part).get("usb") > 0.5) why += "The USB cable of " + m.part(t.part).name + " gives " + showValue(boardOf(m.part(t.part).is).usbAmps, "A", 2) + " for everything. ";
+            w.add(Finding::Problem, p.id, "The supply of " + p.name + " has broken down " + std::to_string(chip->drops) + " times.", why + "Something draws more than the supply gives: feed large loads from one of their own, with a common ground.");
+            continue;
+        }
+        if (onTwoWires(p.is)) continue;
+        if (!chip->ready()) {
+            if (computer < 0 || l.computer(computer)->on()) asleep(m, i, w);
+            continue;
+        }
+        if (computer < 0) continue;
+        if (p.is == Is::Gps && !m.loose(i, p.kind().pin("TX")) && l.time() > 1.5) {  // does anybody listen to it?
+            std::string deaf;
+            bool        heard = false;
+            for (int here : m.reach(m.net(i, p.kind().pin("TX"))))
+                for (const Tap& t : m.on(here)) {
+                    const Computer* q = l.computer(t.part);
+                    if (!q) continue;
+                    const HeaderPin& h = boardOf(m.part(t.part).is).pins[static_cast<size_t>(t.pin)];
+                    if (h.foot != Foot::Gpio || !q->on()) continue;
+                    heard = heard || q->listens(h.gpio) || q->look(t.pin).mode != PinLook::Free;
+                    if (deaf.empty()) deaf = m.part(t.part).name + "." + h.name;
+                }
+            if (!heard && !deaf.empty()) w.add(Finding::Warning, p.id, p.name + " speaks to " + deaf + ", but the program does not listen there.", "Its serial port has to be told this pin as its RX.");
+        }
+        const Part&  c     = m.part(computer);
+        if (const std::string why = chip->puzzled(); !why.empty()) {
+            const int clk = p.kind().pin(p.is == Is::Tft ? "SCK" : "CLK");
+            for (const Spoken& s : l.computer(computer)->spoken()) {
+                const int pin = s.bus == 'S' ? m.pinOf(computer, s.pin) : -1;
+                if (pin < 0 || clk < 0 || m.net(i, clk) != m.net(computer, pin)) continue;
+                w.add(Finding::Warning, p.id, p.name + " is told something, and nothing comes of it.", why);
+                break;
+            }
+        }
+        const double logic = boardOf(c.is).logic;
+        const bool   wants = lights || p.is == Is::Matrix || p.is == Is::Banner || p.is == Is::Digits8;
+        if (wants && 0.7 * volts > logic + 0.05)
+            w.add(Finding::Note, p.id, p.name + " runs at " + showValue(volts, "V", 2) + ", and " + c.name + " speaks with " + showValue(logic, "V", 2) + ".",
+                  "That works here, and nearly always in reality. But its data sheet only promises it from " + showValue(0.7 * volts, "V", 2) + " on: a level shifter such as the 74AHCT125 in between makes it certain.");
+        // ---- One wire, and what lifts it
+        const char* const wire = p.is == Is::Damp ? "DATA" : p.is == Is::Dallas ? "DQ" : p.is == Is::Digits4 ? "DIO" : nullptr;
+        if (!wire || m.loose(i, p.kind().pin(wire))) continue;
+        const int  here = m.net(i, p.kind().pin(wire));
+        const bool own  = p.is == Is::Digits4 || p.get("pull") > 0.0;
+        if (own && volts > logic + 0.5) {
+            w.add(Finding::Warning, p.id, p.name + " lifts " + wire + " to " + showValue(volts, "V", 2) + ". " + c.name + " is made for " + showValue(logic, "V", 2) + ".",
+                  "So little current comes through its pull-up that it often goes well, but the maker of the computer does not allow it. It runs with " + showValue(logic, "V", 2) + " as well: connect its VCC there.");
+        }
+        bool lifted = own;
+        for (const Tap& t : m.on(here)) {
+            const Part& q = m.part(t.part);
+            if (q.is == Is::Resistor) lifted = lifted || m.feeds(m.net(t.part, 1 - t.pin));
+            else if (q.is == Is::Dallas || q.is == Is::Damp) lifted = lifted || q.get("pull") > 0.0;
+            else if (isBoard(q.is) && boardOf(q.is).fixed > 0.0) lifted = lifted || boardOf(q.is).pins[static_cast<size_t>(t.pin)].gpio == 2 || boardOf(q.is).pins[static_cast<size_t>(t.pin)].gpio == 3;
+        }
+        if (lifted) continue;
+        Finding&     f     = w.add(Finding::Warning, p.id, "Nothing lifts " + std::string(wire) + " of " + p.name + " but perhaps a weak pull-up inside " + c.name + ".",
+                                   "The sensor and the computer can only pull the wire down. A resistor from it to the supply lifts it again: 4.7 k" + std::string(kOhmSign) + " is usual.");
+        const double usual = p.kind().fields[static_cast<size_t>(p.kind().field("pull"))].start;
+        f.fix = Finding::Set, f.key = "pull", f.value = usual, f.offer = "Switch on the pull-up of " + p.name;
+    }
+}
+
+// What the computers say, and what they hear.
+void talks(const Map& m, Writer& w) {
+    const Live& l = m.l;
+    auto        named = [&](int board, int pin) { return m.part(board).name + "." + boardOf(m.part(board).is).pins[static_cast<size_t>(pin)].name; };
+    auto        speed = [](double baud) { return std::to_string(static_cast<int>(baud + 0.5)); };
+    // Who speaks on these nets over a serial port, besides 'not_'? And how quickly?
+    struct Voice {
+        int    part = -1, pin = -1;
+        double baud = 0.0;
+    };
+    auto voice = [&](const std::vector<int>& nets, int not_) {
+        for (int here : nets)
+            for (const Tap& t : m.on(here)) {
+                const Part& q = m.part(t.part);
+                if (t.part == not_) continue;
+                if (q.is == Is::Gps && t.pin == q.kind().pin("TX")) {
+                    static const double kBauds[] = {9600.0, 4800.0, 38400.0, 115200.0};
+                    return Voice{t.part, t.pin, kBauds[std::clamp(static_cast<int>(q.get("baud")), 0, 3)]};
+                }
+                const Computer* c = l.computer(t.part);
+                if (!c || !c->on()) continue;
+                const int gpio = boardOf(q.is).pins[static_cast<size_t>(t.pin)].gpio;
+                for (auto s = c->spoken().rbegin(); s != c->spoken().rend() && gpio >= 0; ++s)
+                    if (s->bus == 'U' && !s->read && s->pin == gpio) return Voice{t.part, t.pin, static_cast<double>(s->address)};
+            }
+        return Voice{};
+    };
+    // Two that both lift the same wire and pull it down.
+    auto drives = [&](const Tap& t) {
+        const Part&     q = m.part(t.part);
+        const Computer* c = l.computer(t.part);
+        if (q.is == Is::Gps) return t.pin == q.kind().pin("TX") && dynamic_cast<const Listener*>(l.device(t.part))->ready();
+        if (!c || !c->on() || boardOf(q.is).pins[static_cast<size_t>(t.pin)].foot != Foot::Gpio) return false;
+        const PinLook::Mode mode = c->look(t.pin).mode;
+        return mode == PinLook::Output || mode == PinLook::Wave || mode == PinLook::Pwm;
+    };
+    for (size_t net = 0; net < m.at.size(); ++net) {
+        const Tap* first = nullptr;
+        for (const Tap& t : m.on(static_cast<int>(net))) {
+            if (!drives(t)) continue;
+            if (!first) { first = &t; continue; }
+            const auto serial = [&](const Tap& x) { return !l.computer(x.part) || l.computer(x.part)->look(x.pin).mode == PinLook::Wave; };
+            const auto called = [&](const Tap& x) { return l.computer(x.part) ? named(x.part, x.pin) : m.part(x.part).name + ".TX"; };
+            w.add(Finding::Problem, m.part(first->part).id, called(*first) + " and " + called(t) + " are joined, and both are outputs.",
+                  serial(*first) || serial(t) ? "TX of each side has to lead to RX of the other one." : "When one is high and the other low, a large current flows from one to the other.");
+            break;
+        }
+    }
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int       i = static_cast<int>(k);
+        const Part&     p = m.part(i);
+        const Computer* c = l.computer(i);
+        if (!c || !c->on()) continue;
+        const Board&                  b = boardOf(p.is);
+        std::set<std::pair<int, int>> known;  // only the last word at each pin counts
+        for (size_t q = c->spoken().size(); q-- > 0;) {
+            const Spoken& s = c->spoken()[q];
+            if (s.bus == 'I' || !known.insert({s.bus * 2 + (s.read ? 1 : 0), s.pin}).second) continue;
+            const int   pin  = m.pinOf(i, s.pin);
+            std::string name = "GPIO " + std::to_string(s.pin);
+            for (const HeaderPin& h : b.pins)
+                if (h.gpio == s.pin) name = h.name;
+            if (s.bus == 'S' && !s.read && !s.who) {
+                bool here = false;  // somebody could listen
+                for (int part : l.partners(i)) {
+                    const Listener* chip = dynamic_cast<const Listener*>(l.device(part));
+                    const int       clk  = m.part(part).kind().pin(m.part(part).is == Is::Tft ? "SCK" : "CLK");
+                    here = here || (pin >= 0 && chip && chip->speaks() == 'S' && clk >= 0 && m.net(part, clk) == m.net(i, pin));
+                }
+                std::string chosen;
+                for (const HeaderPin& h : b.pins)
+                    if (h.gpio == s.address && s.address >= 0) chosen = h.name;
+                if (s.end || pin < 0) w.add(Finding::Problem, p.id, p.name + " speaks SPI, but its clock, " + name + ", leads nowhere.", "CLK (or SCK) of the module has to be there.");
+                else if (here) w.add(Finding::Problem, p.id, p.name + " speaks SPI, and nobody listens: no chip select is low.", chosen.empty() ? "CS of the module has to be low while the program sends. Does it lead to the right pin?" : "The program chooses with " + chosen + ": CS of the module has to lead there.");
+            } else if (s.bus == 'L' && (s.end || pin < 0)) {
+                w.add(Finding::Problem, p.id, p.name + " sends colours at " + name + ", where nothing is connected.", "DIN of the lights has to lead there.");
+            } else if (s.bus == 'O' && s.read && s.end) {
+                w.add(Finding::Problem, p.id, p.name + " asks at " + name + ", and nobody answers.", pin < 0 ? "Nothing is connected there: DATA or DQ of the sensor has to lead to it." : "Has the sensor its supply? Does DATA or DQ lead to this pin, and has the program the right kind of sensor?");
+            } else if (s.bus == 'U' && !s.read && pin < 0) {
+                if (s.pin == b.usbOut) continue;
+                const bool own = p.is == Is::Esp32 && (s.pin == 25 || s.pin == 27);  // (as the makers of its software chose them)
+                w.add(Finding::Problem, p.id, p.name + " speaks at " + name + " with " + speed(s.address) + " bits a second, and nothing is connected there.",
+                      own ? "Without pins of its own, Serial2.begin() takes 25 (TX) and 4 (RX), and Serial1.begin() 27 and 26. Name yours: Serial2.begin(9600, SERIAL_8N1, 16, 17) with RX first." : "RX of the other side has to lead there.");
+            } else if (s.bus == 'U' && pin >= 0) {
+                const Voice v = voice(m.reach(m.net(i, pin)), i);
+                if (s.read && v.part >= 0 && std::fabs(v.baud / std::max(1, s.address) - 1.0) > 0.03)
+                    w.add(Finding::Problem, p.id, p.name + " listens at " + name + " with " + speed(s.address) + " bits a second, and " + m.part(v.part).name + " speaks with " + speed(v.baud) + ".", "What arrives is rubbish: both sides need the same speed.");
+                else if (s.read && s.end) w.add(Finding::Warning, p.id, "What " + p.name + " hears at " + name + " is broken.", "Both sides need the same speed, the same number of bits, and a common ground.");
+            }
+        }
+        // An Uno and a Nano have a single serial port, and it is also the way to the computer's screen.
+        if (b.usbIn < 0 || p.text.find("Serial.") == std::string::npos) continue;
+        for (int gpio : {0, 1}) {
+            const int pin = m.pinOf(i, gpio);
+            if (pin < 0) continue;
+            int  other = -1;
+            bool meant = false;
+            for (int here : m.reach(m.net(i, pin)))
+                for (const Tap& t : m.on(here)) {
+                    if (t.part == i) continue;
+                    if (isBoard(m.part(t.part).is) || m.part(t.part).is == Is::Gps) meant = true;
+                    else if (other < 0 || m.part(other).is == Is::Resistor) other = t.part;
+                }
+            if (meant || other < 0) continue;
+            w.add(Finding::Warning, p.id, named(i, pin) + " belongs to Serial, and " + m.part(other).name + " is there, too.", "What the program prints goes out at pin 1, and pin 0 listens. Take another pin, or do without Serial.");
+            break;
         }
     }
 }
@@ -580,6 +994,8 @@ std::vector<Finding> review(const Live& l) {
     const Map m(l);
     running(m, w);
     drawing(m, w);
+    buses(m, w);
+    if (l.error().empty() || l.time() > 0.0) modules(m, w), talks(m, w);
     std::stable_sort(w.all.begin(), w.all.end(), [](const Finding& a, const Finding& b) { return a.level > b.level; });
     return std::move(w.all);
 }

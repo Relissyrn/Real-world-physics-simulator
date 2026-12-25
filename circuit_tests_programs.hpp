@@ -1292,6 +1292,643 @@ True 5 x 2 2.5
 full
 1000 0
 )_"},
+    // ---- bytes and struct
+    {"bytes and struct", ckt::Language::Python, 32,
+    R"_(import struct, binascii
+b = b"\x01A\n'\xff\\"
+print(b, repr(b), len(b), b[0], b[-1], b[1:3], b[::-1], list(b))
+print(bytes(3), bytes([1, 2, 255]), bytes("hé", "utf-8"), bytearray(b"ab"), bytes(range(5)))
+ba = bytearray(b"hello")
+ba[0] = 72; ba += b"!!"; ba.append(33); ba.extend([1, 2]); print(ba, len(ba))
+ba[1:3] = b"EL"; print(ba); ba[1:3] = b"xyz"; print(ba); del ba[0]; print(ba); del ba[0:2]; print(ba)
+ba[::2] = b"....."[:len(ba[::2])]; print(ba)
+print(b"abc" + b"def", b"ab" * 3, 3 * b"-", b"a" in b"cat", 97 in b"cat", b"x" == bytearray(b"x"), b"a" == "a")
+print(b"abc" < b"abd", hash(b"abc") == hash(b"abc"), {b"k": 1}[b"k"])
+print(b"a,b,,c".split(b","), b"  hi there ".split(), b" x ".strip(), b"abcabc".replace(b"b", b"--"), b"-".join([b"a", b"b"]))
+print(b"abcabc".find(b"c"), b"abcabc".rfind(b"c"), b"abcabc".index(b"b"), b"abcabc".count(b"bc"), b"abc".startswith(b"ab"), b"abc".endswith(b"bc"), b"abc".find(98))
+print(b"abc".hex(), b"abc".hex(" "), b"abc".hex("-"), bytes.fromhex("01 ff 20"), bytearray.fromhex("0a"))
+print("hé€".encode(), "hé€".encode("utf-8").decode(), b"h\xe9".decode("latin-1"), "hé".encode("latin-1"), str(b"abc", "utf-8"), str(b"abc"))
+print((1000).to_bytes(2, "big"), (1000).to_bytes(4, "little"), (-2).to_bytes(2, "big", signed=True), int.from_bytes(b"\x03\xe8", "big"), int.from_bytes(b"\xfe\xff", "little", signed=True), int.from_bytes([1, 0], "big"))
+print((37).bit_length(), (0).bit_length(), (-5).bit_length(), (255).bit_count(), (2.0).is_integer(), 2.5.is_integer())
+for f, v in (("<hBB", (-2, 1, 255)), (">I", (0xdeadbeef,)), ("<f", (1.5,)), (">d", (-0.1,)), ("4s2x3s", (b"ab", b"cdef")), ("bhi", (1, 2, 3)), ("<bhi", (1, 2, 3)), ("?c", (True, b"z")), ("<e", (0.333,)), ("<3H", (1, 2, 3)), ("!q", (-5,)), ("<Q", (2**62,)), ("@bd", (1, 2.0))):
+    p = struct.pack(f, *v)
+    print(f, p, struct.unpack(f, p), struct.calcsize(f))
+print(struct.unpack_from("<h", b"\x00\x01\x02\x03", 1), struct.unpack_from(">H", b"\x00\x01\x02\x03"), list(struct.iter_unpack("<H", b"\x01\x00\x02\x00")))
+buf = bytearray(6); struct.pack_into("<hH", buf, 2, -1, 7); print(buf)
+print(binascii.hexlify(b"\x12\xab"), binascii.unhexlify("12ab"), binascii.crc32(b"123456789"))
+m = memoryview(buf); m[0] = 9; print(buf[0], len(m), bytes(m[2:4]), m[4], m[1:3].tolist()); m[0:2] = b"\x05\x06"; print(buf)
+def t(f):
+    try: print("fine", f())
+    except Exception as e: print(type(e).__name__, e)
+t(lambda: b"a" + "b"); t(lambda: "a" + b"b"); t(lambda: b"abc"[5]); t(lambda: bytes("x")); t(lambda: b"\xff".decode()); t(lambda: b"ab\xc3".decode("utf-8"))
+t(lambda: struct.pack("B", 300)); t(lambda: struct.pack("<h", 40000)); t(lambda: struct.unpack("<H", b"a")); t(lambda: struct.pack("<HH", 1)); t(lambda: (300).to_bytes(1, "big")); t(lambda: (-1).to_bytes(1, "big"))
+t(lambda: b"a".decode("nix")); t(lambda: hash(bytearray(1))); t(lambda: b"abc".index(b"z")); t(lambda: struct.pack("z", 1)); t(lambda: struct.unpack("<f", 5))
+def setit():
+    x = b"abc"; x[0] = 1
+t(setit)
+def setit2():
+    x = bytearray(b"abc"); x[0] = 256
+t(setit2)
+print(int(b"12"), float(b"1.5"), sum(b"\x01\x02"), max(b"az"), sorted(b"cab"), ord(b"A"), type(b"") is bytes, isinstance(ba, bytearray), isinstance(b"", (bytes, bytearray)), type(ba).__name__)
+print("%s %r" % (b"a", b"b"), f"{b'x'!r} {b'xy'.hex()}", "{}".format(b"q"))
+print(b'it\'s', b"say \"hi\"", b"both ' \"", b"\x7f\x80\x1f ~", b"\101\0\12")
+)_",
+    R"_(b"\x01A\n'\xff\\" b"\x01A\n'\xff\\" 6 1 92 b'A\n' b"\\\xff'\nA\x01" [1, 65, 10, 39, 255, 92]
+b'\x00\x00\x00' b'\x01\x02\xff' b'h\xc3\xa9' bytearray(b'ab') b'\x00\x01\x02\x03\x04'
+bytearray(b'Hello!!!\x01\x02') 10
+bytearray(b'HELlo!!!\x01\x02')
+bytearray(b'Hxyzlo!!!\x01\x02')
+bytearray(b'xyzlo!!!\x01\x02')
+bytearray(b'zlo!!!\x01\x02')
+bytearray(b'.l.!.!.\x02')
+b'abcdef' b'ababab' b'---' True True True False
+True True 1
+[b'a', b'b', b'', b'c'] [b'hi', b'there'] b'x' b'a--ca--c' b'a-b'
+2 5 1 2 True True 1
+616263 61 62 63 61-62-63 b'\x01\xff ' bytearray(b'\n')
+b'h\xc3\xa9\xe2\x82\xac' hé€ hé b'h\xe9' abc b'abc'
+b'\x03\xe8' b'\xe8\x03\x00\x00' b'\xff\xfe' 1000 -2 256
+6 0 3 8 True False
+<hBB b'\xfe\xff\x01\xff' (-2, 1, 255) 4
+>I b'\xde\xad\xbe\xef' (3735928559,) 4
+<f b'\x00\x00\xc0?' (1.5,) 4
+>d b'\xbf\xb9\x99\x99\x99\x99\x99\x9a' (-0.1,) 8
+4s2x3s b'ab\x00\x00\x00\x00cde' (b'ab\x00\x00', b'cde') 9
+bhi b'\x01\x00\x02\x00\x03\x00\x00\x00' (1, 2, 3) 8
+<bhi b'\x01\x02\x00\x03\x00\x00\x00' (1, 2, 3) 7
+?c b'\x01z' (True, b'z') 2
+<e b'T5' (0.3330078125,) 2
+<3H b'\x01\x00\x02\x00\x03\x00' (1, 2, 3) 6
+!q b'\xff\xff\xff\xff\xff\xff\xff\xfb' (-5,) 8
+<Q b'\x00\x00\x00\x00\x00\x00\x00@' (4611686018427387904,) 8
+@bd b'\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00@' (1, 2.0) 16
+(513,) (1,) [(1,), (2,)]
+bytearray(b'\x00\x00\xff\xff\x07\x00')
+b'12ab' b'\x12\xab' 3421780262
+9 6 b'\xff\xff' 7 [0, 255]
+bytearray(b'\x05\x06\xff\xff\x07\x00')
+TypeError can't concat str to bytes
+TypeError can only concatenate str (not "bytes") to str
+IndexError index out of range
+TypeError string argument without an encoding
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xc3 in position 2: unexpected end of data
+error ubyte format requires 0 <= number <= 255
+error short format requires -32768 <= number <= 32767
+error unpack requires a buffer of 2 bytes
+error pack expected 2 items for packing (got 1)
+OverflowError int too big to convert
+OverflowError can't convert negative int to unsigned
+LookupError unknown encoding: nix
+TypeError unhashable type: 'bytearray'
+ValueError subsection not found
+error bad char in struct format
+TypeError a bytes-like object is required, not 'int'
+TypeError 'bytes' object does not support item assignment
+ValueError byte must be in range(0, 256)
+12 1.5 3 122 [97, 98, 99] 65 True True True bytearray
+b'a' b'b' b'x' 7879 b'q'
+b"it's" b'say "hi"' b'both \' "' b'\x7f\x80\x1f ~' b'A\x00\n'
+)_"},
+    // ---- sets, keyword arguments, slices
+    {"sets, keyword arguments, slices", ckt::Language::Python, 32,
+    R"_(s = {3, 1, 2, 3}
+print(len(s), 2 in s, 5 in s, sorted(s), {1}, set(), {x % 3 for x in range(9)} == {0, 1, 2}, type(s).__name__)
+a, b = {1, 2, 3}, {3, 4}
+print(sorted(a | b), sorted(a & b), sorted(a - b), sorted(a ^ b), a <= a, a < a, {1} < a, a >= {2}, a == {3, 2, 1}, a != b, a.isdisjoint(b), {1}.issubset(a), a.issuperset([1]))
+a.add(9); a.discard(1); a.discard(77); a.remove(2); print(sorted(a)); a |= {5}; a.update([6, 7], (8,)); print(sorted(a), len(a))
+a &= {5, 6, 7, 100}; print(sorted(a)); a -= {5}; print(sorted(a)); a ^= {6, 1}; print(sorted(a))
+print(sorted(a.union([1, 2], {3})), sorted({1, 2, 3}.intersection([2, 3, 4])), sorted({1, 2}.difference([1])), sorted({1, 2}.symmetric_difference({2, 3})))
+def t(f):
+    try: print("fine", f())
+    except Exception as e: print(type(e).__name__, e)
+t(lambda: {1}.remove(5)); t(lambda: set().pop()); t(lambda: {[1]}); t(lambda: {1} + {2}); t(lambda: hash({1})); t(lambda: {1}[0])
+def k(a, b=2, *rest, c, d=4, **more): return (a, b, rest, c, d, sorted(more.items()))
+print(k(1, c=3), k(1, 5, 6, 7, c=0, d=1, e=2, f=3))
+t(lambda: k(1)); t(lambda: k(c=1)); t(lambda: k(1, 2, a=3, c=1))
+def o(*, x=1): return x
+print(o(), o(x=5)); t(lambda: o(5)); t(lambda: o(y=1))
+def q(**kw): return kw
+print(q(), q(a=1, b="x"))
+opts = {"c": 10, "zz": 5}
+print(k(1, **opts), k(*[1, 2], **opts), k(*(1,), c=2, **{"q": 1}))
+t(lambda: q(**{1: 2}))
+def wrap(f):
+    def inner(*args, **kw):
+        return f(*args, **kw)
+    return inner
+@wrap
+def add(a, b=10, *, scale=1): return (a + b) * scale
+print(add(1), add(1, 2), add(1, b=3), add(1, scale=2), add(a=5, b=6, scale=3))
+l = list(range(10))
+l[2:5] = ["a"]; print(l); l[1:1] = [7, 8]; print(l); l[::3] = [0] * len(l[::3]); print(l); del l[2:4]; print(l); del l[::2]; print(l); l[:] = [1, 2]; print(l); l[5:] = [3]; print(l); l[-1:] = []; print(l)
+def bad():
+    x = [1, 2, 3]; x[::2] = [1]
+t(bad)
+def bad2():
+    x = (1, 2); x[0:1] = [1]
+t(bad2)
+d = {"a": 1, "b": 2}
+print({**d, "c": 3}, {"a": 0, **d}, {**d, **{"b": 9}}, d | {"b": 5, "e": 1}); d |= {"x": 1}; print(d)
+print({*[1, 2], 3} == {1, 2, 3}, len({*"hello"}), {(1, 2), "a"} == {"a", (1, 2)})
+f = lambda *a, k=1, **kw: (a, k, kw)
+print(f(1, 2, k=3, z=4), "\033[1m".encode(), "\x41\101", len("\0"))
+def pos(a, b, /, c): return a + b + c
+print(pos(1, 2, c=3), pos(1, 2, 3))
+print(sorted({"b", "a"}), max({1, 5, 2}), sum({1, 2}), list({7}), [x for x in {4}], any({0}), bool(set()), bool({0}), str({1}), repr({"a"}))
+class P:
+    def __init__(self, **kw):
+        for k, v in kw.items(): setattr(self, k, v)
+    def __repr__(self): return "P"
+p = P(x=1, y=2); print(p.x + p.y, {p}, [p, {"a": p}])
+)_",
+    R"_(3 True False [1, 2, 3] {1} set() True set
+[1, 2, 3, 4] [3] [1, 2] [1, 2, 4] True False True True True True False True True
+[3, 9]
+[3, 5, 6, 7, 8, 9] 6
+[5, 6, 7]
+[6, 7]
+[1, 7]
+[1, 2, 3, 7] [2, 3] [2] [1, 3]
+KeyError 5
+KeyError 'pop from an empty set'
+TypeError unhashable type: 'list'
+TypeError unsupported operand type(s) for +: 'set' and 'set'
+TypeError unhashable type: 'set'
+TypeError 'set' object is not subscriptable
+(1, 2, (), 3, 4, []) (1, 5, (6, 7), 0, 1, [('e', 2), ('f', 3)])
+TypeError k() missing 1 required keyword-only argument: 'c'
+TypeError k() missing 1 required positional argument: 'a'
+TypeError k() got multiple values for argument 'a'
+1 5
+TypeError o() takes 0 positional arguments but 1 was given
+TypeError o() got an unexpected keyword argument 'y'
+{} {'a': 1, 'b': 'x'}
+(1, 2, (), 10, 4, [('zz', 5)]) (1, 2, (), 10, 4, [('zz', 5)]) (1, 2, (), 2, 4, [('q', 1)])
+TypeError keywords must be strings
+11 3 4 22 33
+[0, 1, 'a', 5, 6, 7, 8, 9]
+[0, 7, 8, 1, 'a', 5, 6, 7, 8, 9]
+[0, 7, 8, 0, 'a', 5, 0, 7, 8, 0]
+[0, 7, 'a', 5, 0, 7, 8, 0]
+[7, 5, 7, 0]
+[1, 2]
+[1, 2, 3]
+[1, 2]
+ValueError attempt to assign sequence of size 1 to extended slice of size 2
+TypeError 'tuple' object does not support item assignment
+{'a': 1, 'b': 2, 'c': 3} {'a': 1, 'b': 2} {'a': 1, 'b': 9} {'a': 1, 'b': 5, 'e': 1}
+{'a': 1, 'b': 2, 'x': 1}
+True 4 True
+((1, 2), 3, {'z': 4}) b'\x1b[1m' AA 1
+6 6
+['a', 'b'] 5 3 [7] [4] False False True {1} {'a'}
+3 {P} [P, {'a': P}]
+)_"},
+    // ---- special methods
+    {"special methods", ckt::Language::Python, 32,
+    R"_(class P:
+    def __init__(self, x, y): self.x, self.y = x, y
+    def __eq__(self, o): return isinstance(o, P) and (self.x, self.y) == (o.x, o.y)
+    def __hash__(self): return hash((self.x, self.y))
+    def __format__(self, how): return "<" + format(self.x, how) + "|" + format(self.y, how) + ">" if how else "plain"
+    def __bytes__(self): return bytes([self.x, self.y])
+    def __int__(self): return self.x * 10 + self.y
+    def __float__(self): return self.x + self.y / 10
+    def __abs__(self): return P(abs(self.x), abs(self.y))
+    def __round__(self, n=None): return ("rounded", n)
+    def __invert__(self): return P(~self.x, ~self.y)
+    def __pos__(self): return P(+self.x, 0)
+    def __reversed__(self): return iter([self.y, self.x])
+    def __repr__(self): return "P(%d, %d)" % (self.x, self.y)
+    def __rand__(self, o): return ("rand", o)
+    def __ior__(self, o):
+        self.x |= o
+        return self
+d = {P(1, 2): "a", P(3, 4): "b"}
+print(d[P(1, 2)], d.get(P(3, 4)), P(9, 9) in d, len({P(1, 1), P(1, 1), P(1, 2)}))
+for k in range(20):
+    d[P(k, k)] = k
+print(d[P(7, 7)], len(d), P(19, 19) in d)
+p = P(3, 7)
+print(f"{p:03d} {p!r} {p:>4}", "{0:x}".format(p), format(p, "05.1f"))
+print(bytes(p), int(p), float(p), abs(P(-3, -4)), round(p), round(p, 2), ~p, +p, list(reversed(p)))
+print(5 & p)
+p |= 8
+print(p)
+class Q:
+    def __eq__(self, o): return True
+try:
+    {Q(): 1}
+except TypeError as e:
+    print(e)
+class Lazy:
+    def __init__(self): self.real = 1
+    def __getattr__(self, name):
+        if name.startswith("x"):
+            return name * 2
+        raise AttributeError("no " + name)
+z = Lazy()
+print(z.real, z.xy, hasattr(z, "xa"), hasattr(z, "qq"), getattr(z, "qq", "none"))
+try:
+    z.other
+except AttributeError as e:
+    print("AttributeError:", e)
+class T:
+    a, b = 0, 1
+    c = [n * 2 for n in range(3)]
+    double = lambda self, v: v * 2
+    def _g(self): return self.a + 100
+    prop = property(_g)
+    names = ("x", "y")
+    table = dict(zip(names, (1, 2)))
+t = T()
+print(T.a, T.b, t.c, t.double(4), t.prop, t.table)
+class E(Exception):
+    def __init__(self, msg, code):
+        super().__init__(msg)
+        self.code = code
+try:
+    raise E("bad thing", 7)
+except E as e:
+    print(e, e.code, e.args)
+class W:
+    def __enter__(self): print("in"); return "it"
+    def __exit__(self, kind, value, trace):
+        print("out", kind is None, value)
+        return kind is ValueError
+with W() as w:
+    print(w)
+with W() as w:
+    raise ValueError("lost")
+for n in range(3):
+    if n == 5: break
+else:
+    print("no break")
+print("abc".rfind("c"), "a".ljust(4, ".") + "|", "b".rjust(4) + "|", "c".center(5, "*"), f"{255:#x} {255:#010b}", type(3) is int, "{0.a} {1[1]} {n.b}".format(t, "xyz", n=t))
+)_",
+    R"_(a b False 2
+7 22 True
+<003|007> P(3, 7) <   3|   7> <3|7> <003.0|007.0>
+b'\x03\x07' 37 3.7 P(3, 4) ('rounded', None) ('rounded', 2) P(-4, -8) P(3, 0) [7, 3]
+('rand', 5)
+P(11, 7)
+unhashable type: 'Q'
+1 xyxy True False none
+AttributeError: no other
+0 1 [0, 2, 4] 8 100 {'x': 1, 'y': 2}
+bad thing 7 ('bad thing',)
+in
+it
+out True None
+in
+out False lost
+no break
+2 a...|    b| **c** 0xff 0b11111111 True 0 y 1
+)_"},
+    // ---- objects like lists
+    {"objects like lists", ckt::Language::Python, 32,
+    R"_(class Row:
+    def __init__(self, n):
+        self.v = list(range(n))
+    def __len__(self):
+        return len(self.v)
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            print("get", k.start, k.stop, k.step, k.indices(len(self.v)))
+            return self.v[k]
+        return self.v[k]
+    def __setitem__(self, k, x):
+        if isinstance(k, slice):
+            print("set", k, x)
+            self.v[k] = x
+        else:
+            self.v[k] = x
+r = Row(10)
+print(r[2:5], r[:3], r[::2], r[-3:], r[5], r[::-1])
+r[1:3] = [7, 8, 9]
+r[0] = 5
+print(r.v, len(r))
+s = slice(1, 9, 3)
+print(s, s.start, s.stop, s.step, s.indices(5), s.indices(100), slice(4), slice(2, 3), type(s).__name__, isinstance(s, tuple), isinstance(s, slice))
+print([0, 1, 2, 3, 4, 5, 6, 7, 8, 9][s], "abcdefghij"[s], b"abcdefghij"[s], (1, 2, 3, 4, 5)[slice(1, None)])
+a = list(range(8))
+a[slice(2, 5)] = "xy"
+print(a, s == slice(1, 9, 3), s == slice(1, 9))
+try:
+    [1, 2][slice("a", 3)]
+except TypeError as e:
+    print("TypeError")
+try:
+    {}[1:2]
+except (TypeError, KeyError) as e:
+    print("no slices of a dict")
+class Pixels:
+    def __init__(self, n):
+        self.n, self.b = n, bytearray(3 * n)
+    def _one(self, k, c):
+        self.b[3 * k:3 * k + 3] = bytes(c)
+    def __setitem__(self, k, c):
+        if isinstance(k, slice):
+            for i, x in zip(range(*k.indices(self.n)), c):
+                self._one(i, x)
+        else:
+            self._one(k, c)
+p = Pixels(5)
+p[1:4:2] = [(1, 2, 3), (4, 5, 6)]
+p[-1:] = [(9, 9, 9)]
+p[0] = (7, 7, 7)
+print(p.b)
+)_",
+    R"_(get 2 5 None (2, 5, 1)
+get None 3 None (0, 3, 1)
+get None None 2 (0, 10, 2)
+get -3 None None (7, 10, 1)
+get None None -1 (9, -1, -1)
+[2, 3, 4] [0, 1, 2] [0, 2, 4, 6, 8] [7, 8, 9] 5 [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+set slice(1, 3, None) [7, 8, 9]
+[5, 7, 8, 9, 3, 4, 5, 6, 7, 8, 9] 11
+slice(1, 9, 3) 1 9 3 (1, 5, 3) (1, 9, 3) slice(None, 4, None) slice(2, 3, None) slice False True
+[1, 4, 7] beh b'beh' (2, 3, 4, 5)
+[0, 1, 'x', 'y', 5, 6, 7] True False
+TypeError
+no slices of a dict
+bytearray(b'\x07\x07\x07\x01\x02\x03\x00\x00\x00\x04\x05\x06\t\t\t')
+)_"},
+    // ---- arrays
+    {"arrays", ckt::Language::Python, 32,
+    R"_(from array import array
+import array as arr
+a = array('h', [1, 2, -3, 400])
+print(a, len(a), a[2], a[-1], a[1:3], list(a), a.tolist(), a.itemsize, a.typecode)
+a.append(5); a.extend([6, 7]); a[0] = -32768; a.insert(1, 9)
+print(a, sum(a), max(a), 9 in a, a.index(9), a.count(7), a.pop(), a.pop(0))
+print(a.tobytes(), bytes(a), bytes(array('B', [1, 2, 255])))
+b = arr.array('B', b'\x01\x02\x03')
+b.frombytes(b'\xff')
+print(b, b == array('B', [1, 2, 3, 255]), b + b, b * 2)
+b[1:3] = array('B', [9, 9, 9])
+print(b, array('H', b'\x01\x00\x02\x00'), array('i'), array('d', [1.5, 2]))
+f = array('f', [0.1, 2.5])
+print(round(f[0], 9), f[1], f.tobytes())
+for bad in (lambda: array('B', [256]), lambda: array('b', [-129]), lambda: array('B', [1.5]), lambda: array('x', [])):
+    try:
+        bad()
+        print("fine")
+    except (OverflowError, TypeError, ValueError) as e:
+        print(type(e).__name__)
+b.reverse()
+b.remove(9)
+print(b, [x + 1 for x in b])
+b += array('B', [4])
+print(b)
+)_",
+    R"_(array('h', [1, 2, -3, 400]) 4 -3 400 array('h', [2, -3]) [1, 2, -3, 400] [1, 2, -3, 400] 2 h
+array('h', [9, 2, -3, 400, 5, 6]) -32342 400 True 1 1 7 -32768
+b'\t\x00\x02\x00\xfd\xff\x90\x01\x05\x00\x06\x00' b'\t\x00\x02\x00\xfd\xff\x90\x01\x05\x00\x06\x00' b'\x01\x02\xff'
+array('B', [1, 2, 3, 255]) True array('B', [1, 2, 3, 255, 1, 2, 3, 255]) array('B', [1, 2, 3, 255, 1, 2, 3, 255])
+array('B', [1, 9, 9, 9, 255]) array('H', [1, 2]) array('i') array('d', [1.5, 2.0])
+0.100000001 2.5 b'\xcd\xcc\xcc=\x00\x00 @'
+OverflowError
+OverflowError
+TypeError
+ValueError
+array('B', [255, 9, 9, 1]) [256, 10, 10, 2]
+array('B', [255, 9, 9, 1, 4])
+)_"},
+    // ---- parts of texts
+    {"parts of texts", ckt::Language::Python, 32,
+    R"_(s = "a,b,,c"
+print(s.partition(","), s.rpartition(","), s.partition(";"), s.rpartition(";"), s.partition(",b"))
+for n in (-1, 0, 1, 2, 3, 9):
+    print(s.rsplit(",", n), s.split(",", n), "  one two  three ".rsplit(None, n), "  one two  three ".split(None, n))
+print("".rsplit(), "   ".rsplit(None, 2), "".rsplit(",", 1), "aaa".rsplit("aa", 1), "aaaa".rsplit("aa", 5))
+print("TestHook".removeprefix("Test"), "MiscTests".removesuffix("Tests"), "abc".removeprefix("x"), "abc".removesuffix("abcd"), "abc".removesuffix(""))
+print("Hello World 1".swapcase(), "ABC1".isupper(), "abC".isupper(), "abc-".islower(), "123".islower(), "".isupper(), "HELLO".casefold())
+for f in (lambda: "a".partition(""), lambda: "a".rsplit("", 1)):
+    try:
+        f()
+    except ValueError as e:
+        print(e)
+)_",
+    R"_(('a', ',', 'b,,c') ('a,b,', ',', 'c') ('a,b,,c', '', '') ('', '', 'a,b,,c') ('a', ',b', ',,c')
+['a', 'b', '', 'c'] ['a', 'b', '', 'c'] ['one', 'two', 'three'] ['one', 'two', 'three']
+['a,b,,c'] ['a,b,,c'] ['  one two  three'] ['one two  three ']
+['a,b,', 'c'] ['a', 'b,,c'] ['  one two', 'three'] ['one', 'two  three ']
+['a,b', '', 'c'] ['a', 'b', ',c'] ['  one', 'two', 'three'] ['one', 'two', 'three ']
+['a', 'b', '', 'c'] ['a', 'b', '', 'c'] ['one', 'two', 'three'] ['one', 'two', 'three']
+['a', 'b', '', 'c'] ['a', 'b', '', 'c'] ['one', 'two', 'three'] ['one', 'two', 'three']
+[] [] [''] ['a', ''] ['', '', '']
+Hook Misc abc abc abc
+hELLO wORLD 1 True False True False False hello
+empty separator
+empty separator
+)_"},
+    // ---- datetime
+    {"datetime", ckt::Language::Python, 32,
+    R"_(import datetime
+from datetime import datetime as D, time
+print(repr(time(12, 0)), repr(time(12, 0, 2)), repr(time(1, 2, 3, 4)), time(1, 2, 3, 4))
+def t(a, f):
+    try:
+        print(D.strptime(a, f))
+    except ValueError as e:
+        print("ValueError:", e)
+t("2026-12-24 22:50:01", "%Y-%m-%d %H:%M:%S")
+t("2026-13-01", "%Y-%m-%d")
+t("2026-1-1", "%Y-%m-%d")
+t("26-1-1", "%Y-%m-%d")
+t("2026-00-01", "%Y-%m-%d")
+t("2026-02-30", "%Y-%m-%d")
+t("24.12.26", "%d.%m.%y")
+t("7:61", "%H:%M")
+t("7:59 h", "%H:%M")
+t("22:10:05.25", "%H:%M:%S.%f")
+print(D(2026, 12, 24, 12, 0).time(), [D(2026, 12, 24, 12, 0).time()])
+)_",
+    R"_(datetime.time(12, 0) datetime.time(12, 0, 2) datetime.time(1, 2, 3, 4) 01:02:03.000004
+2026-12-24 22:50:01
+ValueError: time data '2026-13-01' does not match format '%Y-%m-%d'
+2026-01-01 00:00:00
+ValueError: time data '26-1-1' does not match format '%Y-%m-%d'
+ValueError: time data '2026-00-01' does not match format '%Y-%m-%d'
+ValueError: day is out of range for month
+2026-12-24 00:00:00
+ValueError: unconverted data remains: 1
+ValueError: unconverted data remains:  h
+1900-01-01 22:10:05.250000
+12:00:00 [datetime.time(12, 0)]
+)_"},
+    // ---- formatted bytes
+    {"formatted bytes", ckt::Language::Python, 32,
+    R"_(print(b"%d %d\n" % (3, 21), b"%s|%5.2f|%x" % (b"abc", 3.14159, 255), bytearray(b"%c%c") % (65, b"B"))
+print(b"%b" % bytearray(b"xy"), b"%r" % "a'b", b"%05d%%" % 42, b"%a" % [1, "z"])
+for how, x in ((b"%s", "abc"), (b"%d", "x"), (b"%c", 256), (b"%c", "a"), (b"%d", (1, 2)), (b"%d %d", 1)):
+    try:
+        print(how % x)
+    except Exception as e:
+        print(type(e).__name__, e)
+s = b"%d;"
+s %= 7
+print(s, "%s" % b"ab")
+)_",
+    R"_(b'3 21\n' b'abc| 3.14|ff' bytearray(b'AB')
+b'xy' b'"a\'b"' b'00042%' b"[1, 'z']"
+TypeError %b requires a bytes-like object, or an object that implements __bytes__, not 'str'
+TypeError %d format: a real number is required, not str
+OverflowError %c arg not in range(256)
+TypeError %c requires an integer in range(256) or a single byte
+TypeError not all arguments converted during bytes formatting
+TypeError not enough arguments for format string
+b'7;' b'ab'
+)_"},
+    // ---- shapes, as PIL draws them
+    {"shapes, as PIL draws them", ckt::Language::Python, 32,
+    R"_(from PIL import Image, ImageDraw
+# How many dots a shape has, and a number that changes if one of them lies elsewhere.
+def show(name, f, mode="1"):
+    im = Image.new(mode, (64, 48))
+    f(ImageDraw.Draw(im))
+    n = total = k = 0
+    for v in im.getdata():
+        k += 1
+        if v not in (0, (0, 0, 0)):
+            n += 1
+            total = (total * 31 + k) % 1000003
+    print(name, n, total)
+s = 7
+def r(n):
+    global s
+    s = (s * 1103515245 + 12345) % 2147483648
+    return (s >> 8) % n
+for i in range(12):
+    a = (r(64), r(48), r(64), r(48)); w = 1 + i % 6
+    show("line", lambda d: d.line(a, fill=1)); show("wide%d" % w, lambda d: d.line(a, fill=1, width=w))
+for a in ((-30000, -20000, 30000, 20000), (-5, 60, 70, -9), (-1000, 10, 1000, 30), (10, -1000, 20, 1000), (-20, -20, -5, -1), (63, 47, 64, 48), (0, 0, 0, 0), (-300, 5, 300, 5), (30000, 100, -30000, -80)):
+    show("far", lambda d: d.line(a, fill=1))
+for i in range(8):
+    x, y = r(40), r(30); a = (x, y, x + 1 + r(23), y + 1 + r(17)); w = 1 + i % 4
+    show("box", lambda d: d.rectangle(a, fill=1)); show("frame", lambda d: d.rectangle(a, outline=1, width=w)); show("disc", lambda d: d.ellipse(a, fill=1)); show("ring", lambda d: d.ellipse(a, outline=1, width=w))
+    b = [(r(64), r(48)) for k in range(3 + i % 4)]; show("corners", lambda d: d.polygon(b, outline=1))
+for k in range(1, 24, 3): show("ring%d" % k, lambda d: d.ellipse((5, 5, 5 + k, 5 + k), outline=1)); show("disc%d" % k, lambda d: d.ellipse((5, 5, 5 + k, 5 + k), fill=1))
+for q in (3, 6, 10, 40): show("soft%d" % q, lambda d: d.rounded_rectangle((8, 6, 55, 40), q, fill=1)); show("rim%d" % q, lambda d: d.rounded_rectangle((8, 6, 55, 40), q, outline=1, width=q % 4 + 1))
+show("one corner", lambda d: d.rounded_rectangle((8, 6, 55, 40), 9, fill=1, corners=(True, False, False, True)))
+for a in ((30, 200), (100, 460)): show("arc", lambda d: d.arc((9, 4, 52, 40), a[0], a[1], fill=1)); show("pie", lambda d: d.pieslice((9, 4, 52, 40), a[0], a[1], fill=1)); show("chord", lambda d: d.chord((9, 4, 52, 40), a[0], a[1], fill=1, outline=0, width=2))
+show("triangle", lambda d: d.polygon((10.9, 5.2, 50, 20, 20, 44.9), fill=1)); show("points", lambda d: d.point([(1, 2), (3, 4), (70, 1), (-1, 3)], fill=1))
+show("huge", lambda d: d.rectangle((-1000000, -1000000, 30, 1000000), fill=1)); show("huge", lambda d: d.ellipse((-20000, -10000, 40, 10000), fill=1)); show("huge", lambda d: d.ellipse((-2000, -1000, 60, 1000), outline=1))
+show("colour", lambda d: (d.ellipse((5, 5, 40, 30), fill="blue", outline="white", width=3), d.line((5, 5, 40, 30, 60, 2), fill=(9, 0, 0), width=4), d.rectangle((20, 10, 25, 20), fill=0)), "RGB")
+)_",
+    R"_(line 11 931567
+wide1 11 931567
+line 25 464471
+wide2 30 661273
+line 19 12665
+wide3 46 235976
+line 14 611426
+wide4 72 731954
+line 34 493536
+wide5 168 533937
+line 23 493516
+wide6 174 600092
+line 38 329117
+wide1 38 329117
+line 25 377667
+wide2 68 484012
+line 30 540580
+wide3 62 78146
+line 19 350332
+wide4 59 585051
+line 41 750666
+wide5 199 642469
+line 15 910874
+wide6 90 339796
+far 64 93831
+far 52 569314
+far 64 542001
+far 48 213948
+far 0 0
+far 1 3072
+far 1 1
+far 64 802438
+far 64 376666
+box 102 995238
+frame 42 682064
+disc 82 456243
+ring 34 279309
+corners 98 603813
+box 88 595534
+frame 60 376696
+disc 64 634625
+ring 40 211997
+corners 132 318572
+box 28 922880
+frame 28 922880
+disc 24 708702
+ring 24 708702
+corners 113 790388
+box 322 26404
+frame 232 781099
+disc 250 816376
+ring 180 841283
+corners 115 66308
+box 135 918192
+frame 44 840221
+disc 107 543255
+ring 32 39336
+corners 48 248592
+box 120 599333
+frame 72 82965
+disc 92 97084
+ring 52 493956
+corners 63 280945
+box 30 612224
+frame 30 612224
+disc 22 593892
+ring 22 593892
+corners 113 529003
+box 56 274672
+frame 56 274672
+disc 44 650281
+ring 44 650281
+corners 110 13848
+ring1 4 38564
+disc1 4 38564
+ring4 12 489996
+disc4 21 186717
+ring7 20 987447
+disc7 52 289780
+ring10 28 683362
+disc10 97 201131
+ring13 36 54902
+disc13 148 989026
+ring16 44 624734
+disc16 221 925506
+ring19 52 821346
+disc19 308 149147
+ring22 64 538385
+disc22 413 545126
+soft3 1668 910489
+rim3 588 877659
+soft6 1640 747484
+rim6 434 948335
+soft10 1588 922748
+rim10 418 636405
+soft40 1308 323642
+rim40 114 649877
+one corner 1638 548376
+arc 55 286009
+pie 608 546130
+chord 372 928612
+arc 114 388542
+pie 1276 641185
+chord 1044 248872
+triangle 742 787207
+points 2 4290
+huge 1488 923370
+huge 1968 997738
+huge 48 304203
+colour 861 955977
+)_"},
     // ---- random formats
     {"random formats", ckt::Language::Python, 32,
     R"_(try: print(format(1e+22, '_^8.6X'))
@@ -2223,6 +2860,857 @@ ovf
 1
 1
 2
+0
+)_"},
+    // ---- classes
+    {"classes", ckt::Language::Arduino, 32,
+    R"_(// classes, methods, constructors, initialiser lists, access, statics
+class Counter {
+  public:
+    Counter() : value_(0), step_(1) {}
+    explicit Counter(int start, int step = 2) : value_(start), step_(step) { made++; }
+    void next() { value_ += step_; }
+    int value() const { return value_; }
+    void set(int v);
+    static int made;
+    static int twice(int x) { return 2 * x; }
+  private:
+    int value_;
+    int step_;
+};
+int Counter::made = 0;
+void Counter::set(int v) { value_ = v; }
+
+struct Point { int x; int y; };
+struct Line { Point a, b; const char* name; float w = 1.5; };
+
+class Animal {
+  public:
+    Animal(const char* n) : name(n) {}
+    virtual ~Animal() {}
+    virtual const char* sound() const { return "..."; }
+    void say() { Serial.print(name); Serial.print(": "); Serial.println(sound()); }
+  protected:
+    const char* name;
+};
+class Dog : public Animal {
+  public:
+    Dog() : Animal("dog") {}
+    const char* sound() const override { return "wuff"; }
+};
+class Cat : public Animal {
+  public:
+    Cat() : Animal("cat") {}
+    const char* sound() const { return "miau"; }
+    void twice() { say(); this->say(); Serial.println(name); }
+};
+class Shape { public: virtual float area() = 0; void show() { Serial.println(area(), 3); } };
+class Square : public Shape { float s; public: Square(float a) { s = a; } float area() override { return s * s; } };
+class Circle : public Shape { float r; public: Circle(float a) : r(a) {} float area() override { return 3.14159 * r * r; } };
+
+Counter a, b(10), c(100, 5);
+Point origin = {3, 4};
+Point many[3] = {{1, 2}, {3, 4}};
+Dog dog; Cat cat;
+Animal* zoo[] = {&dog, &cat};
+Shape* shapes[2];
+
+void move(Point& p, int dx) { p.x += dx; }
+void moved(Point p) { p.x = 1000; Serial.println(p.x); }
+void grow(Point* p) { p->x *= 2; p->y++; }
+void swap2(int& a, int& b) { int t = a; a = b; b = t; }
+void fill(int* p, int n) { for (int i = 0; i < n; i++) p[i] = i * i; }
+void both(int* p, float* q) { *p = 7; *q = 2.5; }
+void add(String& s) { s += "!"; }
+Point make(int x) { Point p; p.x = x; p.y = -x; return p; }
+Point make2(int x) { return {x, x + 1}; }
+int over(int x) { return 1; }
+int over(float x) { return 2; }
+int over(const char* s) { return 3; }
+int over(int x, int y) { return 4; }
+
+void setup() {
+  Serial.begin(9600);
+  a.next(); a.next(); b.next(); c.next();
+  Serial.println(a.value()); Serial.println(b.value()); Serial.println(c.value());
+  Serial.println(Counter::made); Serial.println(Counter::twice(21));
+  a.set(-7); Serial.println(a.value());
+  Serial.println(origin.x); Serial.println(many[1].y); Serial.println(many[2].x);
+  for (int i = 0; i < 2; i++) zoo[i]->say();
+  cat.twice();
+  shapes[0] = new Square(3); shapes[1] = new Circle(1);
+  for (Shape* s : shapes) s->show();
+  move(origin, 5); Serial.println(origin.x);
+  moved(origin); Serial.println(origin.x);
+  grow(&origin); Serial.println(origin.x); Serial.println(origin.y);
+  int u = 1, v = 2; swap2(u, v); Serial.print(u); Serial.println(v);
+  int arr[5]; fill(arr, 5); Serial.println(arr[4]);
+  swap2(arr[1], arr[4]); Serial.print(arr[1]); Serial.print(' '); Serial.println(arr[4]);
+  int p; float q; both(&p, &q); Serial.print(p); Serial.print(' '); Serial.println(q);
+  String s = "hey"; add(s); add(s); Serial.println(s);
+  Point m = make(9); Serial.println(m.x + m.y * 2); m = make2(4); Serial.println(m.y);
+  Point k = m; k.x = 77; Serial.println(m.x); m = k; k.x = 5; Serial.println(m.x);
+  Line line = {{1, 2}, {3, 4}, "edge"}; Serial.println(line.b.y); Serial.println(line.name); Serial.println(line.w);
+  line.a = k; k.y = -1; Serial.println(line.a.x); line.b.x++; line.b.x += 10; Serial.println(line.b.x);
+  Serial.println(line.b.x++); Serial.println(++line.b.x); Serial.println(line.b.x--);
+  Serial.print(over(1)); Serial.print(over(1.5f)); Serial.print(over("x")); Serial.println(over(1, 2));
+  Point& r = many[0]; r.x = 42; Serial.println(many[0].x);
+  int& e = arr[2]; e = 99; e++; Serial.println(arr[2]);
+  for (Point& t : many) t.y = 5; Serial.println(many[2].y);
+  for (int& t : arr) t = 1; Serial.println(arr[3]);
+  for (auto t : many) t.y = 6; Serial.println(many[2].y);
+  Point* none = nullptr; if (!none) Serial.println("null"); if (none == NULL) Serial.println("NULL");
+  none = &many[2]; if (none) Serial.println(none->y); (*none).y = 8; Serial.println(many[2].y);
+  Serial.println(sizeof(Point)); Serial.println(sizeof(many) / sizeof(many[0]));
+}
+void loop() { while (true) {} }
+)_",
+    R"_(2
+12
+105
+2
+42
+-7
+3
+4
+0
+dog: wuff
+cat: miau
+cat: miau
+cat: miau
+cat
+9.000
+3.142
+8
+1000
+8
+16
+5
+21
+16
+16 1
+7 2.50
+hey!!
+-9
+5
+4
+77
+4
+edge
+1.50
+5
+14
+14
+16
+16
+1234
+42
+100
+5
+1
+5
+null
+NULL
+5
+8
+8
+3
+)_"},
+    // ---- #define, enum, switch, inheritance
+    {"#define, enum, switch, inheritance", ckt::Language::Arduino, 32,
+    R"_(#define DEBUG 1
+#define VERSION 3
+#if DEBUG && (VERSION > 2)
+  #define LOG(x) Serial.println(x)
+#elif VERSION == 1
+  #define LOG(x)
+#else
+  #error "no"
+#endif
+#if defined(NOTHING) || !defined(DEBUG)
+int wrong = ;
+#endif
+#ifndef PIN_X
+#define PIN_X 7
+#endif
+typedef struct { byte r, g, b; } Color;
+typedef unsigned long ulong_t;
+using Real = float; using Pair = int (*)(int, int);
+typedef void (*Action)(int);
+enum State { IDLE, RUNNING = 5, DONE };
+enum class Mode : uint8_t { Off, Slow = 10, Fast };
+struct Vec {
+  float x = 0, y = 0;
+  Vec() {}
+  Vec(float x, float y) : x(x), y(y) {}
+  Vec operator+(const Vec& o) const { return Vec(x + o.x, y + o.y); }
+  Vec operator-(const Vec& o) const { return {x - o.x, y - o.y}; }
+  Vec operator-() const { return Vec(-x, -y); }
+  Vec operator*(float k) const { return Vec(x * k, y * k); }
+  Vec& operator+=(const Vec& o) { x += o.x; y += o.y; return *this; }
+  bool operator==(const Vec& o) const { return x == o.x && y == o.y; }
+  float operator[](int i) const { return i == 0 ? x : y; }
+  float length() const { return sqrt(x * x + y * y); }
+};
+Vec operator*(float k, const Vec& v) { return v * k; }
+class Led {
+ public:
+  enum Kind { Red, Green, Blue };
+  static constexpr int kMax = 255;
+  Led(int pin, Kind kind = Green) : pin(pin), kind(kind) { count++; }
+  Led& on() { state = true; return *this; }
+  Led& level(int l) { this->l = constrain(l, 0, kMax); return *this; }
+  void show() { Serial.print(pin); Serial.print(state ? " on " : " off "); Serial.print(l); Serial.print(' '); Serial.println(kind == Blue ? "blue" : "other"); }
+  static int count;
+ private:
+  int pin; Kind kind; bool state = false; int l = 128;
+};
+int Led::count = 0;
+class Base { public: Base(int a) : a(a) { Serial.println("base"); } int a; int get() { return a; } virtual int id() { return 1; } int call() { return id(); } };
+class Mid : public Base { public: Mid() : Mid(4) { Serial.println("mid"); } Mid(int k) : Base(k * 2), k(k) {} int k; int id() override { return 10 + Base::id(); } };
+class Top : public Mid { public: int extra = 9; int id() { return 100 + Mid::id(); } int get() { return Base::get() + k + extra; } };
+struct Task { const char* name; Action run; unsigned long every; unsigned long last; };
+void one(int x) { Serial.print("one "); Serial.println(x); }
+void two(int x) { Serial.print("two "); Serial.println(x * 2); }
+Task tasks[] = { {"a", one, 100, 0}, {"b", two, 200, 0} };
+Led leds[] = { Led(3), Led(5, Led::Blue), 6 };
+Color palette[2] = { {255, 0, 0}, {0, 128, 255} };
+Color mix(const Color& a, const Color& b) { Color c; c.r = (a.r + b.r) / 2; c.g = (a.g + b.g) / 2; c.b = (a.b + b.b) / 2; return c; }
+int apply(int (*f)(int, int), int a, int b) { return f(a, b); }
+int plus_(int a, int b) { return a + b; }
+int times(int a, int b) { return a * b; }
+struct Node { int v; Node* next; };
+class Stack { Node* top = nullptr; int n = 0; public:
+  void push(int v) { Node* x = new Node{v, top}; top = x; n++; }
+  int pop() { if (top == nullptr) return -1; int v = top->v; Node* old = top; top = top->next; delete old; n--; return v; }
+  bool empty() const { return top == nullptr; } int size() const { return n; } };
+class Filter { float buf[4]; int i = 0; public: Filter() { for (int k = 0; k < 4; k++) buf[k] = 0; } float add(float v) { buf[i++] = v; if (i == 4) i = 0; float s = 0; for (float b : buf) s += b; return s / 4; } };
+State state = IDLE;
+Mode mode = Mode::Slow;
+struct Matrix { int m[2][3]; int rows() { return 2; } };
+void setup() {
+  Serial.begin(9600);
+  LOG("start"); LOG(PIN_X);
+  Vec a(1, 2), b = Vec(3, 4), c; c = a + b; Serial.println(c.x); Serial.println(c[1]);
+  c += a; Serial.println(c.x); Serial.println((2 * c).y); Serial.println((-c).x); Serial.println((b - a).length()); Serial.println(a == Vec(1, 2)); 
+  Vec d{5, 6}; Serial.println(d.y); Vec e = {7, 8}; Serial.println(e.x); 
+  leds[1].on().level(300).show(); leds[2].show(); leds[0].level(-5).show(); Serial.println(Led::count); Serial.println(Led::kMax);
+  for (Led& l : leds) l.on(); leds[2].show();
+  Top t; Serial.println(t.id()); Serial.println(t.call()); Serial.println(t.get()); Base* p = &t; Serial.println(p->id()); Serial.println(p->get());
+  Base& r = t; Serial.println(r.call()); Mid copy = t; Serial.println(copy.id()); Serial.println(copy.a);
+  for (int i = 0; i < 2; i++) { tasks[i].run(i + 1); tasks[i].last += tasks[i].every; Serial.println(tasks[i].last); }
+  Action act = two; act(21); act = &one; (*act)(5); if (act != nullptr) Serial.println("set");
+  Serial.println(apply(plus_, 3, 4)); Serial.println(apply(times, 3, 4));
+  Pair pr = times; Serial.println(pr(9, 9)); int (*ops[])(int, int) = {plus_, times}; for (int i = 0; i < 2; i++) Serial.println(ops[i](5, 6));
+  Color m = mix(palette[0], palette[1]); Serial.print(m.r); Serial.print(' '); Serial.print(m.g); Serial.print(' '); Serial.println(m.b);
+  Stack s; for (int i = 0; i < 5; i++) s.push(i * i); Serial.println(s.size()); while (!s.empty()) { Serial.print(s.pop()); Serial.print(' '); } Serial.println(s.pop());
+  Filter f; f.add(1); f.add(2); f.add(3); Serial.println(f.add(6)); Serial.println(f.add(5));
+  switch (state) { case IDLE: Serial.println("idle"); break; case RUNNING: Serial.println("run"); break; default: break; }
+  state = RUNNING; Serial.println(state); if (mode == Mode::Slow) Serial.println("slow"); Serial.println((int)Mode::Fast); mode = Mode::Off;
+  Matrix q = {{{1, 2, 3}, {4, 5, 6}}}; q.m[1][2] += 10; Matrix w = q; w.m[0][0] = 50; Serial.println(q.m[1][2]); Serial.println(q.m[0][0] + w.m[0][0]);
+  ulong_t big = 4000000000UL; Real half = 0.5; Serial.println(big); Serial.println(half);
+  int* list = new int[5]; for (int i = 0; i < 5; i++) list[i] = i; Serial.println(list[4]); delete[] list;
+  const char* names[] = {"zero", "one", "two"}; for (const char* n : names) { Serial.print(n); Serial.print(','); } Serial.println();
+  Led* h = new Led(9); h->on().show(); (*h).level(1); h->show(); delete h;
+  const Vec& cr = b; Serial.println(cr.x); float& fr = b.y; fr = 44; Serial.println(b.y);
+  String str = "ab"; String& sr = str; sr += "cd"; Serial.println(str); 
+  static Vec keep(1, 1); keep.x++; Serial.println(keep.x);
+  Vec arr[2]; arr[1].x = 3; arr[0] = arr[1]; arr[1].x = 4; Serial.println(arr[0].x);
+  bool any = p && r.a > 3; Serial.println(any);
+  Vec* vp = &arr[1]; vp->y += 2.5; vp->y *= 2; Serial.println(arr[1].y); Serial.println(vp == &arr[1]); Serial.println(vp != &arr[0]);
+}
+void loop() { while (true) {} }
+)_",
+    R"_(start
+7
+4.00
+6.00
+5.00
+16.00
+-5.00
+2.83
+1
+6.00
+7.00
+5 on 255 blue
+6 off 128 other
+3 off 0 other
+3
+255
+6 on 128 other
+base
+mid
+111
+111
+21
+111
+8
+111
+11
+8
+one 1
+100
+two 4
+200
+two 42
+one 5
+set
+7
+12
+81
+11
+30
+127 64 127
+5
+16 9 4 1 0 -1
+3.00
+4.00
+idle
+5
+slow
+11
+16
+51
+4000000000
+0.50
+4
+zero,one,two,
+9 on 128 other
+9 on 1 other
+3.00
+44.00
+abcd
+2.00
+3.00
+1
+5.00
+1
+1
+)_"},
+    // ---- buttons, state machines, tables
+    {"buttons, state machines, tables", ckt::Language::Arduino, 32,
+    R"_(// what is typical for sketches: buttons, state machines, tokens, tables
+class Button {
+  private:
+    byte pin; unsigned long last = 0; bool stable = true, before = true; unsigned int presses = 0;
+    static const unsigned long kWait = 50;
+  public:
+    typedef void (*Handler)(Button&);
+    Handler onPress = nullptr;
+    Button(byte p) : pin(p) {}
+    void feed(bool level, unsigned long now) {
+      if (level != before) { last = now; before = level; }
+      if (now - last >= kWait && level != stable) { stable = level; if (!stable) { presses++; if (onPress) onPress(*this); } }
+    }
+    unsigned int count() const { return presses; }
+    byte number() const { return pin; }
+};
+void pressed(Button& b) { Serial.print("pressed "); Serial.print(b.number()); Serial.print(' '); Serial.println(b.count()); }
+Button b1(2), b2 = Button(3);
+class Machine_ {
+  public:
+    enum class S { Red, Green, Yellow };
+    S now = S::Red;
+    void step() { switch (now) { case S::Red: now = S::Green; break; case S::Green: now = S::Yellow; break; case S::Yellow: now = S::Red; break; } }
+    const char* text() { return now == S::Red ? "red" : now == S::Green ? "green" : "yellow"; }
+};
+struct Reading { unsigned long t; float v; bool ok; };
+class Log_ { Reading r[4]; byte n = 0; public: bool add(const Reading& x) { if (n >= 4) return false; r[n++] = x; return true; } Reading& operator[](byte i) { return r[i]; } byte size() const { return n; }
+  float mean() const { float s = 0; for (byte i = 0; i < n; i++) s += r[i].v; return n ? s / n : 0; } };
+class Pid { public: float kp, ki, kd; Pid(float p, float i, float d) { kp = p; ki = i; kd = d; } float run(float e, float dt) { sum += e * dt; float d = (e - old) / dt; old = e; return kp * e + ki * sum + kd * d; } private: float sum = 0, old = 0; };
+struct Song { int note; int len; } song[] = { {262, 200}, {294, 200}, {330, 400} }, extra = {1, 2};
+struct { int a; String s; } anon;
+int counts[3];
+long fact(int n) { return n <= 1 ? 1 : n * fact(n - 1); }
+void stats(const int* v, int n, int& lo, int& hi, float* mean) { lo = hi = v[0]; long s = 0; for (int i = 0; i < n; i++) { if (v[i] < lo) lo = v[i]; if (v[i] > hi) hi = v[i]; s += v[i]; } if (mean) *mean = (float)s / n; }
+bool parse(const String& line, String& key, int& value) { int e = line.indexOf('='); if (e < 0) return false; key = line.substring(0, e); value = line.substring(e + 1).toInt(); return true; }
+void setup() {
+  Serial.begin(9600);
+  b1.onPress = pressed; b2.onPress = pressed;
+  bool wave[] = {1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0};
+  for (unsigned int i = 0; i < sizeof(wave) / sizeof(wave[0]); i++) { b1.feed(wave[i], i * 25); if (i > 8) b2.feed(wave[i], i * 25); }
+  Serial.println(b1.count());
+  Machine_ m; for (int i = 0; i < 4; i++) { Serial.print(m.text()); Serial.print(' '); m.step(); } Serial.println();
+  Log_ g; for (int i = 0; i < 6; i++) if (!g.add({(unsigned long)i * 10, i * 1.5f, i % 2 == 0})) { Serial.print("full at "); Serial.println(i); }
+  g[1].v = 100; Serial.println(g.mean()); Serial.println(g[3].t); Serial.println(g[2].ok); Serial.println(g.size());
+  Pid p(2, 0.5, 0.1); Serial.println(p.run(1, 0.1)); Serial.println(p.run(0.5, 0.1), 4);
+  for (auto& s : song) s.len /= 2; for (const Song& s : song) { Serial.print(s.note); Serial.print(':'); Serial.print(s.len); Serial.print(' '); } Serial.println(extra.len);
+  anon.a = 3; anon.s = "x"; anon.s += anon.a; Serial.println(anon.s);
+  Serial.println(fact(10));
+  int v[] = {5, -3, 12, 7}, lo, hi; float mean; stats(v, 4, lo, hi, &mean); Serial.print(lo); Serial.print(' '); Serial.print(hi); Serial.print(' '); Serial.println(mean); stats(v, 2, lo, hi, nullptr); Serial.println(hi);
+  String k; int n = 0; if (parse("speed=42", k, n)) { Serial.print(k); Serial.println(n + 1); } Serial.println(parse("none", k, n));
+  int grid[3][4] = {{0}}; grid[1][2] = 7; int total = 0; for (auto& row : grid) for (int c : row) total += c; Serial.println(total);
+  Button* list[] = {&b1, &b2}; for (Button* b : list) Serial.print(b->number()); Serial.println();
+}
+void loop() { while (true) {} }
+)_",
+    R"_(pressed 2 1
+pressed 2 2
+pressed 3 1
+2
+red green yellow red 
+full at 4
+full at 5
+26.87
+30
+1
+4
+3.05
+0.5750
+262:100 294:100 330:200 2
+x3
+3628800
+-3 12 5.25
+5
+speed43
+0
+7
+23
+)_"},
+    // ---- copies, references, what comes first
+    {"copies, references, what comes first", ckt::Language::Arduino, 32,
+    R"_(// the corners: evaluation order, copies in arrays and structs, shadowing, nested calls with references
+struct In { int v[3]; String s; };
+struct Out { In a; In b[2]; int n; };
+Out glob;
+int calls = 0;
+int next_() { return ++calls; }
+void bump(int& x) { x += 5; }
+void twice(int& x) { bump(x); bump(x); }
+void deep(int* p) { twice(*p); twice(p[1]); }
+struct Acc { int total; Acc() { total = 0; } Acc& add(int v) { total += v; return *this; } int operator()(int k) { return total * k; } operator bool() const { return total != 0; } };
+class Ring { static const int N = 4; int d[N]; int h = 0, n = 0; public: void put(int v) { d[(h + n) % N] = v; if (n < N) n++; else h = (h + 1) % N; } int at(int i) const { return d[(h + i) % N]; } int size() const { return n; } };
+class Named { public: String name; int id; Named() : Named("none", -1) {} Named(String n, int i) : name(n), id(i) {} Named(const Named& o) : name(o.name + "'"), id(o.id) {} };
+class Dev { public: Dev(int p) : pin(p) {} virtual void go() { Serial.print("dev"); Serial.println(pin); } int pin; };
+class Mot : public Dev { public: Mot(int p, int s) : Dev(p), speed(s) {} void go() override { Dev::go(); Serial.print("mot"); Serial.println(speed); } int speed; };
+class Robot { Mot l, r; Acc a; public: Robot() : l(1, 10), r(2, 20) {} void run() { l.go(); r.go(); a.add(3).add(4); Serial.println(a(2)); if (a) Serial.println("moving"); } };
+void change(In i) { i.v[0] = 99; i.s = "changed"; Serial.println(i.s); }
+void changeRef(In& i) { i.v[0] = 77; i.s = "ref"; }
+In build(int k) { In i; i.v[0] = k; i.v[1] = k * 2; i.v[2] = 0; i.s = String(k); return i; }
+int x = 1;
+int shadow(int x) { { int x = 50; x++; } return x; }
+void setup() {
+  Serial.begin(9600);
+  Out o; o.a = build(4); o.b[0] = o.a; o.b[1] = build(6); o.n = 1; o.b[0].v[1] = 1000; Serial.println(o.a.v[1]);
+  Out p = o; p.b[1].s += "p"; p.a.v[2] = 5; Serial.println(o.b[1].s); Serial.println(o.a.v[2]); Serial.println(p.b[1].s);
+  change(o.a); Serial.println(o.a.s); changeRef(o.b[1]); Serial.println(o.b[1].s); Serial.println(o.b[1].v[0]);
+  glob = o; glob.b[0].v[0]++; glob.b[0].v[0] += next_() * 10; Serial.println(glob.b[0].v[0]); Serial.println(o.b[0].v[0]);
+  int a[4] = {1, 2, 3, 4}; deep(a); Serial.println(a[0]); Serial.println(a[1]); deep(&a[2]); Serial.println(a[2] + a[3]);
+  int i = 0; bump(a[i]); Serial.println(a[0]); int k = 3; k += next_() + k; Serial.println(k);
+  Ring r; for (int j = 0; j < 6; j++) r.put(j * j); for (int j = 0; j < r.size(); j++) { Serial.print(r.at(j)); Serial.print(' '); } Serial.println();
+  Named n1("eve", 5), n2 = n1; Named n3; Serial.println(n2.name); Serial.println(n3.name); Serial.println(n3.id); n3 = n1; Serial.println(n3.name);
+  Robot bot; bot.run(); Dev* d = new Mot(7, 8); d->go(); d->Dev::go();
+  Serial.println(shadow(3)); Serial.println(x); int x = 9; Serial.println(x); Serial.println(::x);
+  In arr[2] = { build(1), {{7, 8, 9}, "nine"} }; Serial.println(arr[1].v[2]); Serial.println(arr[1].s); arr[0] = arr[1]; arr[1].v[2] = 0; Serial.println(arr[0].v[2]);
+  In* q = arr; Serial.println(q[1].v[0]); q->v[0] = 12; Serial.println(arr[0].v[0]);
+  int m = 5; int& ref = m; ref *= 3; int copy = ref; copy++; Serial.println(m); bump(ref); Serial.println(m);
+  const int* cp = a; Serial.println(cp[1]); Serial.println(*cp); 
+  char word[10] = "hello"; char* w = word; w[0] = 'J'; Serial.println(word); const char* t = "text"; Serial.println(t[2]); Serial.println(*t);
+  Serial.println(build(3).v[1]); Serial.println(build(3).s.length());
+}
+void loop() { while (true) {} }
+)_",
+    R"_(8
+6
+0
+6p
+changed
+4
+ref
+77
+15
+4
+11
+12
+27
+16
+8
+4 9 16 25 
+eve'
+none
+-1
+eve
+dev1
+mot10
+dev2
+mot20
+14
+moving
+dev7
+mot8
+dev7
+3
+1
+9
+1
+9
+nine
+9
+7
+12
+15
+20
+12
+16
+Jello
+x
+t
+6
+1
+)_"},
+    // ---- objects within objects
+    {"objects within objects", ckt::Language::Arduino, 32,
+    R"_(// arrays of objects behind pointers, objects with arrays of objects, virtual calls through references, static locals, unions of features
+class Led { int pin; bool on = false; public: Led(int p = 13) : pin(p) {} void toggle() { on = !on; } int state() const { return on; } int number() { return pin; } };
+void all(Led* l, int n) { for (int i = 0; i < n; i++) l[i].toggle(); }
+void all2(Led l[], int n) { for (int i = 0; i < n; i++) l[i].toggle(); }
+int sum(Led* l) { return l->number() + l[0].number() + (*l).number(); }
+class Bar { Led leds[3]; int level_; public: Bar() : leds{Led(4), Led(5), Led(6)}, level_(0) {} void level(int k) { level_ = k; for (int i = 0; i < 3; i++) if (leds[i].state() != (i < k)) leds[i].toggle(); } void show() { for (Led& l : leds) { Serial.print(l.number()); Serial.print(l.state()); Serial.print(' '); } Serial.println(level_); } Led* first() { return leds; } Led& at(int i) { return leds[i]; } };
+class Sensor { public: virtual float read() { return -1; } const char* unit() { return unit_; } protected: const char* unit_ = "?"; };
+class Temp : public Sensor { float t = 20; public: Temp() { unit_ = "C"; } float read() override { t += 0.5; return t; } };
+class Light : public Sensor { public: Light() { unit_ = "lx"; } float read() override { return 300; } };
+void report(Sensor& s) { Serial.print(s.read()); Serial.print(' '); Serial.println(s.unit()); }
+void report(Sensor* s, int n) { while (n--) report(*s); }
+int counter() { static int n = 0; static int list[3] = {5, 6, 7}; n++; list[n % 3]++; return n * 100 + list[n % 3]; }
+struct Item { const char* title; void (*go)(Item&); Item* sub; int count; };
+void leaf(Item& i) { Serial.print("leaf "); Serial.println(i.title); }
+void branch(Item& i) { Serial.print("menu "); Serial.println(i.title); for (int k = 0; k < i.count; k++) i.sub[k].go(i.sub[k]); }
+Item colours[] = { {"red", leaf, nullptr, 0}, {"blue", leaf, nullptr, 0} };
+Item root[] = { {"colours", branch, colours, 2}, {"off", leaf, nullptr, 0} };
+unsigned int hash(const char* s) { unsigned int h = 5381; while (*s) { h = h * 33 + *s; s = s + 0; break; } return h; }
+void order(int* v, int n) { for (int i = 0; i < n - 1; i++) for (int j = 0; j < n - 1 - i; j++) if (v[j] > v[j + 1]) { int t = v[j]; v[j] = v[j + 1]; v[j + 1] = t; } }
+void setup() {
+  Serial.begin(9600);
+  Led row[3] = {1, 2, 3}; all(row, 3); all2(row, 2); for (int i = 0; i < 3; i++) Serial.print(row[i].state()); Serial.println();
+  Led one(8); all(&one, 1); Serial.println(one.state()); Serial.println(sum(&one)); Serial.println(sum(row));
+  Bar b; b.level(2); b.show(); b.first()->toggle(); b.show(); b.at(2).toggle(); b.show(); Bar c = b; c.level(0); b.show(); c.show();
+  Temp t; Light l; report(t); report(t); report(l); report(&t, 2); Sensor* s[] = {&t, &l}; for (Sensor* k : s) report(*k);
+  Sensor plain; report(plain); counter(); counter(); Serial.println(counter()); Serial.println(counter());
+  for (Item& i : root) i.go(i);
+  int v[] = {5, 2, 9, 1}; order(v, 4); for (int k : v) { Serial.print(k); Serial.print(' '); } Serial.println();
+  Led led2 = row[2]; led2.toggle(); Serial.print(row[2].state()); Serial.println(led2.state());
+  Led* dyn = new Led[2]; dyn[1].toggle(); Serial.println(dyn[1].state()); Serial.println(dyn[0].number()); delete[] dyn;
+  do { Led tmp(77); if (tmp.number() == 77) { Serial.println("ok"); break; } } while (true);
+  Serial.println(hash("a")); 
+  const Led fixed(3); Serial.println(fixed.state());
+  long big = 100000L * 3; big <<= 2; Serial.println(big); unsigned char uc = 250; uc += 10; Serial.println(uc);
+}
+void loop() { while (true) {} }
+)_",
+    R"_(001
+1
+24
+3
+41 51 60 2
+40 51 60 2
+40 51 61 2
+40 51 61 2
+40 50 60 0
+20.50 C
+21.00 C
+300.00 lx
+21.50 C
+22.00 C
+22.50 C
+300.00 lx
+-1.00 ?
+306
+408
+menu colours
+leaf red
+leaf blue
+leaf off
+1 2 5 9 
+10
+1
+13
+ok
+177670
+0
+1200000
+4
+)_"},
+    // ---- text as C programmers treat it
+    {"text as C programmers treat it", ckt::Language::Arduino, 32,
+    R"_(// text as C programmers treat it, pointers into arrays
+char line[40];
+int words(const char* s) { int n = 0; bool in = false; while (*s) { if (*s == ' ') in = false; else if (!in) { in = true; n++; } s++; } return n; }
+int len(const char* s) { const char* p = s; while (*p) p++; return p - s; }
+void upper(char* s) { for (int i = 0; s[i]; i++) s[i] = toupper(s[i]); }
+long sum(const int* p, int n) { long s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; }
+void zero(int* p, int n) { for (int i = 0; i < n; i++) p[i] = 0; }
+void swap_(int* a, int* b) { int t = *a; *a = *b; *b = t; }
+int hexval(char c) { return isdigit(c) ? c - '0' : tolower(c) - 'a' + 10; }
+void setup() {
+  Serial.begin(9600);
+  Serial.println(words("the quick  brown fox")); Serial.println(len("hello"));
+  strcpy(line, "one,two;three"); char* t = strtok(line, ",;"); while (t != NULL) { Serial.print(t); Serial.print('|'); t = strtok(NULL, ",;"); } Serial.println();
+  strcpy(line, "abc"); upper(line); Serial.println(line); strcpy(&line[3], "def"); Serial.println(line); strcat(line, "x"); Serial.println(line + 2);
+  int a[6] = {1, 2, 3, 4, 5, 6}; Serial.println(sum(&a[2], 3)); Serial.println(sum(a + 1, 5)); zero(&a[4], 2); Serial.println(sum(a, 6)); swap_(&a[3], &a[0]); Serial.print(a[0]); Serial.println(a[3]); swap_(&a[1], &a[2]); Serial.print(a[1]); Serial.println(a[2]);
+  int x = 0, y = 0; char cmd[8] = ""; int n = sscanf("go 12 -7", "%s %d %d", cmd, &x, &y); Serial.print(n); Serial.print(cmd); Serial.print(x); Serial.println(y);
+  n = sscanf("x=5", "x=%d,y=%d", &x, &y); Serial.println(n); Serial.println(x); unsigned int h = 0; sscanf("ff", "%x", &h); Serial.println(h);
+  const char* p = strchr("key:value", ':'); if (p) Serial.println(p + 1); Serial.println(strstr("hello world", "wor")); if (strstr("abc", "z") == NULL) Serial.println("none");
+  Serial.println(strtol("7f", NULL, 16)); Serial.println(hexval('C')); int c[6]; memcpy(c, a, sizeof(a)); c[0]++; Serial.println(c[0] - a[0]);
+  Serial.println((char)toupper('q')); if (isupper('Q') && !isupper('q') && isxdigit('f') && ispunct('!')) Serial.println("ok"); Serial.println(strcasecmp("ABC", "abc"));
+  const char* const list[] = {"x", "yy"}; for (int i = 0; i < 2; i++) Serial.println(strlen(list[i])); char ch = *"text"; Serial.println(ch);
+  char buf[12]; int k = 0; for (const char* q = "a1b2c3"; *q; ++q) if (isalpha(*q)) buf[k++] = *q; buf[k] = 0; Serial.println(buf);
+  byte raw[] = {0x12, 0x34}; int v = raw[0] << 8 | raw[1]; Serial.println(v, HEX); Serial.println(sizeof(raw)); Serial.println((long)a[0] * 100000L);
+}
+void loop() { while (true) {} }
+)_",
+    R"_(4
+5
+one|two|three|
+ABC
+ABCdef
+Cdefx
+12
+20
+10
+41
+32
+3go12-7
+1
+5
+255
+value
+world
+none
+127
+12
+1
+Q
+ok
+0
+1
+2
+t
+abc
+1234
+2
+400000
+)_"},
+    // ---- constructors and constants of a class
+    {"constructors and constants of a class", ckt::Language::Arduino, 32,
+    R"_(struct P { int a, b; P(int x, int y) : a(x), b(y) {} P(float x) : a(int(x)), b(7) {} };
+struct K { enum Mode { Slow = 3, Fast = 9 }; static const int kBig = 40; int m; K(Mode q, int r) : m(int(q) * r) {} K(int q) : m(q) {} };
+P one(K::Fast, 4);
+P two(float(2.5));
+K three(K::Slow, 5);
+K four(K::kBig);
+int add(int a, int b);
+int later(K::Mode m);
+void hold(void (*f)(int), int v);
+void show(int v) { Serial.println(v); }
+void setup() {
+  Serial.begin(9600);
+  P in(int(3), 4);
+  K here(K::Fast, 2);
+  Serial.println(one.a); Serial.println(one.b); Serial.println(two.a); Serial.println(two.b);
+  Serial.println(three.m); Serial.println(four.m); Serial.println(in.a); Serial.println(here.m);
+  Serial.println(add(1, 2)); Serial.println(later(K::Slow)); hold(show, 77);
+}
+int add(int a, int b) { return a + b; }
+int later(K::Mode m) { return m + 1; }
+void hold(void (*f)(int), int v) { f(v); }
+void loop() {}
+)_",
+    R"_(9
+4
+2
+7
+15
+40
+3
+18
+3
+4
+77
+)_"},
+    // ---- the library of C, void*, NULL
+    {"the library of C, void*, NULL", ckt::Language::Arduino, 32,
+    R"_(// The library of C: mathematics, limits, memory, void*
+struct Params { int pin; float x; const char* name; };
+void look(void* p) { Params* q = (Params*) p; Serial.print(q->pin); Serial.print(' '); Serial.print(q->x); Serial.print(' '); Serial.println(q->name); q->pin++; }
+void add(void* p) { *((int*) p) += 1; int* a = static_cast<int*>(p); Serial.println(*a); }
+void half(void* p) { float* f = (float*) p; *f = *f / 2; }
+void word_(const void* p) { const char* s = (const char*) p; Serial.println(s); }
+void none(void* p) { Serial.println(p == NULL ? "null" : "not null"); if (p) Serial.println("wrong"); }
+void sum(void* p, int n) { int* a = (int*) p; int s = 0; for (int i = 0; i < n; i++) s += a[i]; Serial.println(s); }
+void apply(void (*f)(void*), void* with) { f(with); }
+Params params = {3, 1.5f, "led"};
+int number = 41;
+int row[] = {1, 2, 3, 4};
+int zero = NULL;
+const char* nowhere = NULL;
+void setup() {
+  Serial.begin(9600);
+  const double xs[] = {0.0, 0.3, 1.0, 2.5, 7.25};
+  for (double x : xs) {
+    Serial.print(sinh(x), 5); Serial.print(' '); Serial.print(cosh(x), 5); Serial.print(' '); Serial.print(tanh(x), 6); Serial.print(' '); Serial.print(cbrt(x), 6); Serial.print(' ');
+    Serial.print(exp2(x), 5); Serial.print(' '); Serial.print(x > 0 ? log2(x) : 0, 6); Serial.print(' '); Serial.println(hypot(x, 1.5), 6);
+    float f = x;
+    Serial.print(sinf(f), 6); Serial.print(' '); Serial.print(cosf(f), 6); Serial.print(' '); Serial.print(sqrtf(f), 6); Serial.print(' '); Serial.print(expf(f), 4); Serial.print(' '); Serial.print(powf(f, 1.5f), 5); Serial.print(' ');
+    Serial.print(atan2f(f, 2.0f), 6); Serial.print(' '); Serial.print(fabsf(-f), 3); Serial.print(' '); Serial.print(floorf(f), 1); Serial.print(' '); Serial.println(ceilf(f), 1);
+  }
+  Serial.println(fmin(2.0, -3.0)); Serial.println(fmax(2.0, NAN)); Serial.println(copysign(3.0, -0.5)); Serial.println(fdim(5.0, 3.5)); Serial.println(fdim(3.0, 3.5)); Serial.println(fmodf(7.5f, 2.0f)); Serial.println(ldexp(0.75, 4));
+  Serial.println(lround(2.5)); Serial.println(lround(-2.5)); Serial.println(lrint(2.5)); Serial.println(lrint(3.5)); Serial.println(lrint(-0.6)); Serial.println(roundf(2.5f)); Serial.println(roundf(-0.4f)); Serial.println(labs(-70000L)); Serial.println(truncf(-2.7f));
+  Serial.println(isnan(NAN)); Serial.println(isinf(INFINITY)); Serial.println(isinf(1.0)); Serial.println(isfinite(2.0)); Serial.println(isfinite(-INFINITY)); Serial.println(NAN == NAN);
+  Serial.println(M_PI, 8); Serial.println(M_PI_2, 8); Serial.println(M_E, 8); Serial.println(M_SQRT2, 8); Serial.println(M_LN2, 8); Serial.println(FLT_EPSILON * 1e7, 6); Serial.println(DBL_EPSILON * 1e16, 6);
+  Serial.println(INT_MAX); Serial.println(INT_MIN); Serial.println(UINT_MAX); Serial.println(LONG_MAX); Serial.println(ULONG_MAX); Serial.println(INT8_MIN); Serial.println(UINT8_MAX); Serial.println(INT16_MAX); Serial.println(UINT16_MAX); Serial.println(CHAR_BIT);
+  Serial.println(INT32_MAX + 1); Serial.println(UINT32_MAX + 1); Serial.println(INT_MAX / 2 > UINT8_MAX);
+  char a[] = "abc", b[] = "abd";
+  Serial.println(memcmp(a, b, 2)); Serial.println(memcmp(a, b, 3) < 0); Serial.println(memcmp(b, a, 3) > 0); Serial.println(memcmp("abc", a, 4));
+  uint16_t p[] = {1, 2, 300}, q[] = {1, 2, 301}; Serial.println(memcmp(p, q, 4)); Serial.println(memcmp(p, q, sizeof(p)) < 0);
+  float u[] = {1.5f, 2}, v[] = {1.5f, 2}; Serial.println(memcmp(u, v, sizeof(u)));
+  Serial.println(strtod("2.75xyz", NULL), 3); Serial.println(strtod("-1e3", nullptr), 1); Serial.println(strtof(" 12.5", NULL), 2);
+  Serial.println(__LINE__); Serial.println(__func__);
+  int unused = 3; (void) unused; (void) add;
+  uint8_t bits = 0; bits |= _BV(3); bitToggle(bits, 0); bitToggle(bits, 3); Serial.println(bits);
+  look(&params); look((void*) &params); Serial.println(params.pin);
+  add(&number); add((void*) &number); Serial.println(number); apply(add, &number); apply(look, &params);
+  float f = 9; half(&f); Serial.println(f);
+  word_("letters"); none(NULL); none(nullptr); sum(row, 4); sum(&row[0], 2);
+  void* any = &number; int* n = (int*) any; *n = 7; Serial.println(number); any = row; Serial.println(((int*) any)[2]); any = NULL; Serial.println(any == NULL); any = &params; Serial.println(((Params*) any)->pin);
+  Serial.println(zero); Serial.println(zero == NULL); Serial.println(nowhere == NULL); long k = NULL; Serial.println(k != NULL);
+  uint8_t raw[] = {72, 105, 0}; Serial.println((const char*) raw); Serial.println(reinterpret_cast<const char*>(raw)); Serial.println(static_cast<int>(3.9) + int(2.9f));
+}
+void loop() {}
+)_",
+    R"_(0.00000 1.00000 0.000000 0.000000 1.00000 0.000000 1.500000
+0.000000 1.000000 0.000000 1.0000 0.00000 0.000000 0.000 0.0 0.0
+0.30452 1.04534 0.291313 0.669433 1.23114 -1.736966 1.529706
+0.295520 0.955337 0.547723 1.3499 0.16432 0.148890 0.300 0.0 1.0
+1.17520 1.54308 0.761594 1.000000 2.00000 0.000000 1.802776
+0.841471 0.540302 1.000000 2.7183 1.00000 0.463648 1.000 1.0 1.0
+6.05020 6.13229 0.986614 1.357209 5.65685 1.321928 2.915476
+0.598472 -0.801144 1.581139 12.1825 3.95285 0.896055 2.500 2.0 3.0
+704.05207 704.05278 0.999999 1.935438 152.21851 2.857981 7.403546
+0.823081 0.567924 2.692582 1408.1049 19.52122 1.301629 7.250 7.0 8.0
+-3.00
+2.00
+-3.00
+1.50
+0.00
+1.50
+12.00
+3
+-3
+2
+4
+-1
+3.00
+0.00
+70000
+-2.00
+1
+1
+0
+1
+0
+0
+3.14159265
+1.57079633
+2.71828183
+1.41421356
+0.69314718
+1.192093
+2.220446
+2147483647
+-2147483648
+4294967295
+2147483647
+4294967295
+-128
+255
+32767
+65535
+8
+-2147483648
+0
+1
+0
+1
+1
+0
+0
+1
+0
+2.750
+-1000.0
+12.50
+36
+setup
+1
+3 1.50 led
+4 1.50 led
+5
+42
+43
+43
+44
+5 1.50 led
+4.50
+letters
+null
+null
+10
+3
+7
+3
+1
+6
+0
+1
+1
+0
+Hi
+Hi
+5
+)_"},
+    // ---- pointers to variables
+    {"pointers to variables", ckt::Language::Arduino, 32,
+    R"_(int g = 1;
+int* kept = NULL;
+void keep(int* p) { kept = p; }
+void bump(int* p) { (*p)++; }
+int twice(int v) { int* q = &v; *q *= 2; return v; }
+struct T { int a; T(int x) : a(x) { bump(&x); a += x; } };
+void setup() {
+  Serial.begin(9600);
+  int a = 5, b;
+  int* p = &a; *p = 7; Serial.println(a);
+  p = &b; *p = 3; Serial.println(b); b++; Serial.println(*p);
+  keep(&g); *kept = 40; g += 2; Serial.println(*kept); bump(&g); bump(kept); Serial.println(g);
+  Serial.println(twice(21));
+  T t(4); Serial.println(t.a);
+  static int s = 10; bump(&s); Serial.println(s);
+  float f = 1.5; float* w = &f; *w += 1; Serial.println(f);
+  for (int i = 0; i < 3; i++) { int* q = &i; if (*q == 1) (*q)++; Serial.print(i); } Serial.println();
+  int m = 0xF0; int k = m & a; Serial.println(k); Serial.println((m + 1) & g);
+  long n[] = {1, 2, 3}; long* z = n; Serial.println(*z); Serial.println(sizeof(a) + sizeof(f));
+  char c = 'x'; char* r = &c; *r = 'y'; Serial.println(c);
+  int u = 1, v = 2; int* x = &u; int* y = &v; int h = *x; *x = *y; *y = h; Serial.print(u); Serial.println(v); Serial.println(x == &u); Serial.println(x == y);
+}
+void loop() {}
+)_",
+    R"_(7
+3
+4
+42
+44
+42
+9
+11
+2.50
+02
+0
+32
+1
+8
+y
+21
+1
 0
 )_"},
     // ---- random arithmetic

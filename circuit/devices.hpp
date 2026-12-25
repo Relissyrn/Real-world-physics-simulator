@@ -3,6 +3,7 @@
 // =============================================================================
 #pragma once
 
+#include "curves.hpp"
 #include "device.hpp"
 #include "parts.hpp"
 
@@ -18,30 +19,7 @@ std::unique_ptr<Device> makeChip(const Part& p);           // chips.cpp
 std::unique_ptr<Device> makeBoard(const Part& p);          // boards.cpp
 
 // ---- Curves that several devices are made of -------------------------------------------------------------------------
-// exp(x) and its slope; beyond e^60 it goes on as a straight line, so that nothing overflows on the way to a solution.
-inline double steep(double x, double& slope) {
-    if (x > 60.0) {
-        slope = 1.1420073898156842e26;
-        return slope * (1.0 + x - 60.0);
-    }
-    return slope = std::exp(x);
-}
-// ln(1 + e^x): zero to the left, x to the right, round in between.
-inline double bend(double x, double& slope) {
-    if (x > 35.0) {
-        slope = 1.0;
-        return x;
-    }
-    const double e = std::exp(x);
-    slope          = e / (1.0 + e);
-    return std::log1p(e);
-}
-// tanh and its slope.
-inline double level(double x, double& slope) {
-    const double t = std::tanh(x);
-    slope          = 1.0 - t * t;
-    return t;
-}
+// (bend(), level() and steep() are in curves.hpp.)
 // A diode as it matters around chips: conducts above 0.65 V, with a few ohms. No exponential: chips have dozens.
 inline double clamp(double v, double siemens, double& g) {
     double       slope;
