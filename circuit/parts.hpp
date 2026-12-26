@@ -9,6 +9,7 @@
 // =============================================================================
 #pragma once
 
+#include "files.hpp"
 #include "units.hpp"
 
 #include <string>
@@ -106,6 +107,7 @@ struct Part {
     std::vector<double> v;          // the values, in the order of the kind's fields
     std::string         model;      // the component that it stands for; empty: set by hand
     std::string         text;       // a label's or note's words, a computer's program
+    Files               files;      // what else is on a computer
     int                 trace = 0;  // what the scope draws of it
     bool                pressed = false;  // a push button: held down now
 

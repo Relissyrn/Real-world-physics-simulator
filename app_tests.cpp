@@ -1287,25 +1287,300 @@ struct AppChecks {
         }
     }
 
-    static void circuitLab() {
-        std::printf("Circuit lab\n");
+    // In a folder of its own, with nobody's settings.
+    template <class F>
+    static void elsewhere(F does) {
         wchar_t temp[MAX_PATH] = L"";
         GetTempPathW(MAX_PATH, temp);
         const std::wstring home = std::wstring(temp) + L"pendulum_lab_check_" + std::to_wstring(GetCurrentProcessId());
         CreateDirectoryW(home.c_str(), nullptr);
         const std::wstring homeWas = gSettingsHome;
         gSettingsHome              = home;
-        {
-            App a;
-            check(drawable(a, 1440, 900), "there is something to draw on");
-            if (a.dc_) labOn(a, home);
-        }
-        labLarge(home);
-        labTalks();
+        does(home);
         for (const wchar_t* name : {L"\\last.circuit", L"\\one.circuit", L"\\bad.circuit", L"\\unreadable.circuit"}) DeleteFileW((home + name).c_str());
         RemoveDirectoryW(home.c_str());
         gSettingsHome = homeWas;
     }
+    static void circuitLab() {
+        std::printf("Circuit lab\n");
+        elsewhere([](const std::wstring& home) {
+            {
+                App a;
+                check(drawable(a, 1440, 900), "there is something to draw on");
+                if (a.dc_) labOn(a, home);
+            }
+            labLarge(home);
+            labTalks();
+        });
+    }
+    static void labSoftware() {
+        std::printf("Real software in the circuit lab\n");
+        elsewhere([](const std::wstring& home) { labPrograms(home); });
+    }
+    // Programs of several files, what they write, machine code, and programs that run in this computer's own Python.
+    static void labPrograms(const std::wstring& home) {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for the programs");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {  // of the circuit's time
+            for (int i = 0; i < 4000 && seconds > 0.0; ++i) {
+                const double from = l.live_.time();
+                frame(a, 1.0 / 60.0, i % 10 == 0), seconds -= l.live_.time() - from;
+            }
+            frame(a);
+        };
+        // Until something is so, but only for so many seconds of this computer's: a compiler or another Python takes its time.
+        auto until = [&](double seconds, const std::function<bool()>& so) {
+            const double end = nowSeconds() + seconds;
+            while (!so() && nowSeconds() < end) frame(a, 1.0 / 60.0), Sleep(2);
+            return frame(a), so();
+        };
+        auto computer = [&](const char* name) -> const ckt::Computer* {
+            const ckt::Part* p = part(a, name);
+            return p ? static_cast<const ckt::Live&>(l.live_).computer(l.livePart(p->id)) : nullptr;
+        };
+        auto printed = [&](const char* name) { return computer(name) ? computer(name)->program().printed() : std::string("no computer"); };
+        auto names   = [&](const char* name) {
+            std::string s;
+            for (const auto& f : part(a, name)->files.all()) s += (s.empty() ? "" : " ") + f.first;
+            return s;
+        };
+        auto side = [&] { return frame(a), wordsOn(a.overlayLayer_, l.side_); };
+        auto edit = [&](const wchar_t* code) {  // instead of what is in the editor
+            clickOn(a, {l.codeAt_.left + 60.0f, l.codeAt_.top + 10.0f});
+            l.code_.all(), l.code_.put(code), l.codeChanged(), frame(a);
+        };
+        const std::wstring at = home + L"\\programs";
+        const std::vector<std::wstring> folders = {L"", L"\\kit", L"\\kit\\deep", L"\\kit\\__pycache__", L"\\blink", L"\\empty", L"\\robot"};
+        for (const std::wstring& f : folders) CreateDirectoryW((at + f).c_str(), nullptr);
+        const std::vector<std::pair<std::wstring, std::string>> files = {
+            {L"\\start.py", "\xEF\xBB\xBFimport helper, nothing_like_this_is_here_but_that_is_no_matter as x\r\nfrom kit.deep import low\r\n"},
+            {L"\\helper.py", "import kit.more\r\ndef twice(x):\r\n    return kit.more.LOTS * x\r\n"},
+            {L"\\other.py", "print('nobody has asked for me')\r\n"},
+            {L"\\kit\\more.py", "LOTS = 2\r\n"},
+            {L"\\kit\\deep\\__init__.py", ""},
+            {L"\\kit\\deep\\low.py", "from ..more import LOTS\r\nname = 'kit of ' + str(LOTS)\r\n"},
+            {L"\\kit\\__pycache__\\more.pyc", std::string("\x01\x00\x02", 3)},
+            {L"\\data.csv", "1;2;3\r\n"},
+            {L"\\network.bin", std::string("\x08\x07\x00\x12\x34", 5)},
+            {L"\\blink\\blink.ino", "#include \"pins.h\"\r\nextern int count;\r\nvoid setup() { pinMode(kLed, OUTPUT); Serial.begin(9600); }\r\nvoid loop() { digitalWrite(kLed, HIGH); count = more(count); Serial.println(count); delay(100); }\r\n"},
+            {L"\\blink\\pins.h", "#pragma once\r\nconst int kLed = 13;\r\nint more(int x);\r\n"},
+            {L"\\blink\\more.cpp", "#include \"pins.h\"\r\nint count = 5;\r\nint more(int x) { return x + 1; }\r\n"},
+            {L"\\blink\\notes.txt", "not for the compiler"},
+            {L"\\robot\\robot.py", "print(open('map.txt').read())\r\n"},
+            {L"\\robot\\map.txt", "a wall"},
+            {L"\\toggle.hex", ":0E000000259A1D9A80E090E00197F1F7FACF63\r\n:00000001FF\r\n"},  // sbi DDRB,5; again: sbi PINB,5; 65536 times 4 cycles; rjmp again
+        };
+        for (const auto& [name, bytes] : files) writeBytes(at + name, bytes);
+
+        // A program comes with the modules that it imports and that lie beside it, and with nothing else.
+        openExample(a, "pi");
+        l.picked_ = {part(a, "PI1")->id}, l.boardTab_ = 0, frame(a);
+        {
+            const std::string before = text(a);
+            const bool        opened = l.openFile(at + L"\\start.py");
+            const std::string came   = names("PI1");
+            const bool        added  = l.addFile(part(a, "PI1")->id, at + L"\\data.csv") && l.addFile(part(a, "PI1")->id, at + L"\\network.bin");
+            l.showFile("");
+            edit(L"import helper, time\nfrom kit.deep import low\nwith open('log.txt', 'w') as f:\n    for k in range(3):\n        f.write('line %d\\n' % helper.twice(k))\n"
+                 L"print(low.name, open('data.csv').read().strip(), len(open('network.bin', 'rb').read()))\n");
+            const bool ran = clickWidget(a, Lab::wCode, 1, 0);
+            run(0.3);
+            check(opened && came == "helper.py kit/deep/__init__.py kit/deep/low.py kit/more.py" && added && ran && printed("PI1").compare(0, 17, "kit of 2 1;2;3 5\n") == 0,
+                  "a program comes with the modules that it imports, folders and all; data are put beside it, and it reads them", ("files: " + came + "; it says " + printed("PI1").substr(0, 200)).c_str());
+
+            // Their tabs: a folder opens, a module of it is changed, a file is taken off and brought back.
+            // (By number: data.csv 1, helper.py 2, kit/deep/__init__.py 3, kit/deep/low.py 4, kit/more.py 5, network.bin 6)
+            Point p{};
+            std::string bad;
+            if (!widget(a, Lab::wCode, 10, 2, p) || !widget(a, Lab::wCode, 10, 6, p) || widget(a, Lab::wCode, 10, 5, p)) bad += " the tabs at first;";
+            if (!clickWidget(a, Lab::wCode, 16, 1) || !clickWidget(a, Lab::wCode, 10, 5) || l.codeFile_ != "kit/more.py") bad += " the module in the folder does not open;";
+            edit(L"LOTS = 7\n");
+            clickWidget(a, Lab::wCode, 1, 0), run(0.3);
+            if (printed("PI1").find("kit of 7 ") == std::string::npos) bad += " the change is not used: " + printed("PI1").substr(0, 100) + ";";
+            if (!clickWidget(a, Lab::wCode, 10, 6) || side().find("08 07 00 12 34") == std::string::npos) bad += " a file that is no text is not shown byte by byte;";
+            if (!clickWidget(a, Lab::wCode, 11, 6) || names("PI1").find("network.bin") != std::string::npos) bad += " a file is not taken off;";
+            l.undoRedo(false), frame(a);
+            if (names("PI1").find("network.bin") == std::string::npos) bad += " undo does not bring it back;";
+            if (!clickWidget(a, Lab::wCode, 17, 1) || names("PI1") != "data.csv helper.py network.bin") bad += " a folder is not taken off: " + names("PI1") + ";";
+            l.undoRedo(false), frame(a);
+            if (names("PI1").find("kit/deep/low.py") == std::string::npos) bad += " undo does not bring the folder back;";
+            check(bad.empty(), "the files have tabs, and folders open: a module is changed, others are taken off, and undo brings them back", bad.c_str());
+
+            // What the program has written is there to be read, and is kept if somebody wants it.
+            bad.clear();
+            l.showFile(""), clickWidget(a, Lab::wCode, 1, 0), run(0.3);
+            if (!clickWidget(a, Lab::wCode, 14, 1) || side().find("line 14|") == std::string::npos) bad += " it is not shown;";
+            if (names("PI1").find("log.txt") != std::string::npos || !clickWidget(a, Lab::wCode, 15, 1) || names("PI1").find("log.txt") == std::string::npos || l.codeFile_ != "log.txt" || l.code_.text() != L"line 0\nline 7\nline 14\n") bad += " it is not kept;";
+            check(bad.empty(), "what a program has written is shown, and is put beside it if one wants to keep it", bad.c_str());
+
+            // A mistake in a module: a click leads there.
+            l.showFile("helper.py");
+            edit(L"import kit.more\ndef twice(x):\n    return kit.more.LOTS * y\n");
+            clickWidget(a, Lab::wCode, 1, 0), run(0.3), l.showFile(""), frame(a);
+            const std::string wrong = computer("PI1") ? computer("PI1")->mistake().text : "";
+            const bool        leads = clickWidget(a, Lab::wCode, 4, 0) && l.codeFile_ == "helper.py" && l.code_.selection().find(L"return kit.more.LOTS * y") != std::wstring::npos;
+            check(wrong.find("helper.py, line 3: ") == 0 && leads, "a mistake in a module is told with its place, and a click leads there", wrong.c_str());
+            for (int i = 0; i < 100 && text(a) != before; ++i) l.undoRedo(false);
+            check(text(a) == before, "undo goes back to the program that was there first");
+        }
+
+        // Folders and several files at once.
+        openExample(a, "motor");
+        l.picked_ = {part(a, "UNO1")->id}, frame(a);
+        {
+            std::string bad;
+            const bool  took = l.takes(at + L"\\blink");
+            l.openFiles({at + L"\\blink"});
+            run(0.35);
+            if (!took || names("UNO1") != "more.cpp pins.h" || printed("UNO1").compare(0, 9, "6\r\n7\r\n8\r\n") != 0) bad += " the folder of a sketch: " + names("UNO1") + ", it says " + printed("UNO1").substr(0, 60) + (computer("UNO1") ? computer("UNO1")->mistake().text : "") + ";";
+            const std::string was = text(a);
+            if (l.openFile(at + L"\\empty") || !a.noticeBad_ || l.openFile(at + L"\\start.py") || !a.noticeBad_ || text(a) != was) bad += " an empty folder or a program in Python changes something on an Uno;";
+            openExample(a, "pi"), l.picked_ = {part(a, "PI1")->id}, frame(a);
+            l.openFiles({at + L"\\robot"}), run(0.2);
+            if (names("PI1") != "map.txt" || printed("PI1").compare(0, 7, "a wall\n") != 0) bad += " the folder of a program: " + names("PI1") + ", it says " + printed("PI1").substr(0, 60) + ";";
+            l.openFiles({at + L"\\data.csv", at + L"\\kit", at + L"\\robot\\robot.py"}), frame(a);
+            if (names("PI1") != "data.csv kit/deep/__init__.py kit/deep/low.py kit/more.py map.txt") bad += " several at once: " + names("PI1") + ";";
+            check(bad.empty(), "the folder of a sketch, that of a program, and several files dropped at once are what they were meant to be", bad.c_str());
+        }
+
+        // Machine code: from a .hex file, beside a chip that runs other code, while the circuit is changed. It is saved with the circuit.
+        openExample(a, "sine");
+        {
+            std::string bad;
+            auto        volts = [&](const std::string& name, const char* pin) {
+                const ckt::Part* p = part(a, name.c_str());
+                const int        i = p ? l.livePart(p->id) : -1, k = p ? p->kind().pin(pin) : -1;
+                return i < 0 || k < 0 ? -99.0 : l.live_.net(l.live_.nets().pins[static_cast<size_t>(i)][static_cast<size_t>(k)]);
+            };
+            l.before(L"a second board");
+            const int       id     = l.sheet_.parts[static_cast<size_t>(l.sheet_.add(ckt::makePart(ckt::Is::Nano, {60, 12})))].id;
+            const ckt::Part nano   = l.sheet_.parts.back();
+            const std::string second = nano.name;
+            l.sheet_.add(ckt::makePart(ckt::Is::Probe, nano.pin(nano.kind().pin("D13")))), l.changed();
+            l.setSpeed(0.05), l.picked_ = {id}, l.boardTab_ = 0, frame(a);
+            if (!l.openFile(at + L"\\toggle.hex")) bad += " the .hex file is refused;";
+            int    turns = 0;
+            double was   = volts(second, "D13"), low = 9.0, high = -9.0;
+            for (int i = 0; i < 4000 && turns < 6 && l.live_.time() < 0.15; ++i) {  // (a slow computer needs more rounds)
+                l.live_.run(5e-4, 0.05);
+                const double v = volts(second, "D13"), s = volts("C2", "1");
+                turns += (v > 2.5) != (was > 2.5), was = v, low = std::min(low, s), high = std::max(high, s);
+                if (i == 40) {  // (a change of the other one's circuit)
+                    l.before(L"a value"), l.sheet_.parts[static_cast<size_t>(l.sheet_.part(part(a, "R1")->id))].put("ohms", 1100.0), l.values();
+                    l.before(L"a lamp"), l.sheet_.add(ckt::makePart(ckt::Is::Led, {60, 40})), l.changed();
+                }
+            }
+            const double t = l.live_.time();
+            if (turns < 6 || t > 0.115)  // (each 16.4 ms, from its start on)
+                bad += fmt(" pin 13 of %s turns %d times in %.4f s, and is at %.2f V (%s);", second.c_str(), turns, t, was, !computer(second.c_str()) ? "it is not there" : !computer(second.c_str())->on() ? "it is off" : computer(second.c_str())->mistake().text.c_str());
+            if (high - low < 3.0) bad += fmt(" the first one's sine goes from %.2f to %.2f V;", low, high);
+            frame(a);
+            if (side().find("Machine code|") == std::string::npos) bad += " it does not say that this is machine code;";
+            const std::string saved = text(a);
+            writeBytes(at + L"\\two.circuit", saved);
+            openExample(a, "led");
+            if (!l.openFile(at + L"\\two.circuit") || text(a) != saved) bad += " it does not come back from its file;";
+            frame(a), run(0.002);
+            if (!computer("UNO1") || !computer("UNO1")->translated() || l.builder_.works(part(a, "UNO1")->id) || !ckt::codeOf(ckt::Is::Uno, part(a, "UNO1")->text, part(a, "UNO1")->files)) bad += " after opening, the code has to be made again;";
+            check(bad.empty(), "machine code from a file runs beside another chip's, while the circuit is changed; both are saved with it", bad.c_str());
+        }
+
+        // A computer without the Arduino IDE says so, and the sketch goes on as it was.
+        {
+            const wchar_t* const kHide[] = {L"LOCALAPPDATA", L"ProgramFiles", L"PATH"};
+            std::vector<std::wstring> was;
+            for (const wchar_t* n : kHide) was.push_back(environmentOf(n)), SetEnvironmentVariableW(n, at.c_str());
+            openExample(a, "motor");
+            l.picked_ = {part(a, "UNO1")->id}, l.boardTab_ = 0, frame(a);
+            const int  id   = part(a, "UNO1")->id;
+            const bool none = SketchBuilder::compiler().empty(), asked = clickWidget(a, Lab::wCode, 3, 1);
+            const bool told = until(20.0, [&] { return l.refused_.count(id) != 0; }) && side().find("not compiled|") != std::string::npos;
+            run(0.1);
+            check(none && asked && told && !ckt::runsCode(*part(a, "UNO1")) && computer("UNO1") && computer("UNO1")->translated() && l.refused_[id].why.find(L"arduino.cc") != std::wstring::npos,
+                  "without the Arduino IDE it is said that there is no compiler, and the sketch runs on", toUtf8(l.refused_.count(id) ? l.refused_[id].why : L"nothing is said").c_str());
+            for (size_t i = 0; i < was.size(); ++i) SetEnvironmentVariableW(kHide[i], was[i].empty() ? nullptr : was[i].c_str());
+        }
+        // What its messages mean.
+        {
+            static const struct {
+                const char *said, *wrong;
+                int         line;
+            } kSaid[] = {
+                {"C:\\x\\sketch.ino: In function 'void loop()':\r\nC:\\x\\sketch.ino:7:48: error: 'x' was not declared in this scope\r\n  7 | x = 1;\r\nError during build: exit status 1\r\n", "'x' was not declared in this scope", 7},
+                {"In file included from C:\\x\\sketch.ino:1:0:\r\nC:\\x\\pins.h:2:22: error: expected ';' before 'int'\r\n", "pins.h, line 2: expected ';' before 'int'", 0},
+                {"C:\\x\\sketch.ino:3:10: fatal error: Nobody.h: No such file or directory\r\ncompilation terminated.\r\n", "Nobody.h: No such file or directory", 3},
+                {"C:\\t\\cc.o: In function `loop':\r\nC:\\x\\sketch.ino:9: undefined reference to `missing()'\r\ncollect2.exe: error: ld returned 1 exit status\r\n", "nothing defines `missing()'", 0},
+                {"Sketch too big; see https://support.arduino.cc for tips\r\nError during build: text section exceeds available space in board\r\n", "Sketch too big; see https://support.arduino.cc for tips", 0},
+                {"Error during build: Platform 'arduino:avr' not found: platform not installed\r\n", "The Arduino IDE has no compiler for this board yet: install \"Arduino AVR Boards\" in its Boards Manager.", 0},
+                {"", "The compiler made nothing of this sketch, and does not say why.", 0},
+            };
+            std::string bad;
+            for (const auto& k : kSaid) {
+                SketchBuilder::Result r;
+                r.job.files.put("pins.h", "x");
+                SketchBuilder::understand(k.said, r);
+                if (r.wrong != k.wrong || r.line != k.line) bad += fmt("\n    line %d: ", r.line) + r.wrong;
+            }
+            check(bad.empty(), "what the compiler says becomes the mistake and its line in the sketch", bad.c_str());
+        }
+        // With it: a sketch of several files and a library of the chip's own, which the lab itself does not know.
+        if (SketchBuilder::compiler().empty()) {
+            std::printf("  [ -- ] the Arduino IDE's compiler: there is none on this computer\n");
+        } else {
+            openExample(a, "motor"), l.picked_ = {part(a, "UNO1")->id}, frame(a);
+            const int id = part(a, "UNO1")->id;
+            l.openFile(at + L"\\blink"), frame(a);
+            const bool asked = clickWidget(a, Lab::wCode, 3, 1), works = l.builder_.works(id) || !l.builder_.idle();
+            const bool made  = until(240.0, [&] { return ckt::runsCode(*part(a, "UNO1")) || l.refused_.count(id) != 0; });
+            run(0.35);
+            const std::string said = printed("UNO1");
+            check(asked && works && made && ckt::runsCode(*part(a, "UNO1")) && said.find("6\r\n7\r\n8\r\n") != std::string::npos, "the Arduino IDE's compiler makes machine code of a sketch of several files, and that runs",
+                  (toUtf8(l.refused_.count(id) ? l.refused_[id].why : L"") + " it says " + said.substr(0, 100)).c_str());
+        }
+
+        // This computer's own Python: it does not start before somebody has allowed it; then its pins are the circuit's.
+        if (PythonDoor::python().empty()) {
+            std::printf("  [ -- ] this computer's own Python: there is none\n");
+        } else {
+            openExample(a, "pi"), l.picked_ = {part(a, "PI1")->id}, l.boardTab_ = 0, frame(a);
+            const int pi = part(a, "PI1")->id;
+            l.addFile(pi, at + L"\\kit"), l.showFile("");
+            edit(L"import sys, os\nfrom gpiozero import LED\nfrom kit.deep import low\nled = LED(18)\nled.on()\nwith open('seen.txt', 'w') as f:\n    f.write(low.name)\n"
+                 L"print(sys.implementation.name, low.name, os.path.basename(low.__file__))\ninput()\n");
+            std::string bad;
+            if (!clickWidget(a, Lab::wCode, 3, 1) || !ckt::runsOutside(*part(a, "PI1"))) bad += " it cannot be chosen;";
+            for (int i = 0; i < 60; ++i) frame(a, 1.0 / 60.0);
+            if (!l.asks(*part(a, "PI1")) || side().find("waits for you|") == std::string::npos || !printed("PI1").empty() || !l.door_.folderOf(pi).empty()) bad += " it does not wait: " + printed("PI1") + ";";
+            if (!clickWidget(a, Lab::wCode, 1, 0) || !until(90.0, [&] { return printed("PI1").find('\n') != std::string::npos || (computer("PI1") && !computer("PI1")->mistake().text.empty()); })) bad += " it does not start;";
+            if (printed("PI1").find("cpython kit of 2 low.py") != 0) bad += " it says '" + printed("PI1").substr(0, 200) + "' " + (computer("PI1") ? computer("PI1")->mistake().text : "") + ";";
+            const std::wstring place = l.door_.folderOf(pi);
+            std::string        seen;
+            if (place.empty() || !readFile(place + L"\\seen.txt", seen) || seen != "kit of 2") bad += " what it has written is not in its folder;";
+            const int i = l.livePart(pi);
+            run(0.01);
+            if (const double v = l.live_.net(l.live_.nets().pins[static_cast<size_t>(i)][static_cast<size_t>(part(a, "PI1")->kind().pin("GPIO18"))]); v < 2.5) bad += fmt(" its pin is at %.2f V;", v);
+            // The same circuit in another window has to ask again.
+            {
+                writeBytes(at + L"\\real.circuit", text(a));
+                App b;
+                if (drawable(b, 1280, 720)) {
+                    b.openLab(true);
+                    b.lab_->openFile(at + L"\\real.circuit");
+                    for (int k = 0; k < 30; ++k) frame(b, 1.0 / 60.0);
+                    if (!part(b, "PI1") || !b.lab_->asks(*part(b, "PI1"))) bad += " a circuit from a file runs it without a word;";
+                }
+            }
+            if (!clickWidget(a, Lab::wCode, 3, 0) || ckt::runsOutside(*part(a, "PI1"))) bad += " the lab's own cannot be chosen again;";
+            check(bad.empty(), "this computer's Python waits until it is allowed to run a program; then its pins are the circuit's", bad.c_str());
+        }
+
+        for (const auto& [name, bytes] : files) DeleteFileW((at + name).c_str());
+        for (const wchar_t* name : {L"\\two.circuit", L"\\real.circuit"}) DeleteFileW((at + name).c_str());
+        for (auto f = folders.rbegin(); f != folders.rend(); ++f) RemoveDirectoryW((at + *f).c_str());
+    }
+
 
     static void writeBytes(const std::wstring& path, const std::string& bytes) {
         const HANDLE f    = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1410,8 +1685,8 @@ struct AppChecks {
             for (int i = 0; i < 20; ++i) fine = frame(a, 1.0 / 60.0) && fine;
             l.reviewAt_ = 0.0, frame(a);
             if (!fine || !l.live_.error().empty() || !(l.live_.time() > 0.0)) bad += std::string(" ") + e.key + " " + l.live_.error();
-            for (const ckt::Finding& f : l.findings_)
-                if (f.level != ckt::Finding::Note) bad += std::string(" ") + e.key + ": " + f.text;
+            for (const ckt::Finding& f : l.findings_)  // (one of them wants real Python, and waits until it is allowed to)
+                if (f.level != ckt::Finding::Note && f.text.find("waits for you") == std::string::npos) bad += std::string(" ") + e.key + ": " + f.text;
             for (size_t i = 0; i < l.sheet_.parts.size(); ++i) {
                 l.picked_ = {l.sheet_.parts[i].id};
                 if (!frame(a)) bad += std::string(" ") + e.key + ": " + l.sheet_.parts[i].name;
@@ -1812,6 +2087,7 @@ struct AppChecks {
 
 int main(int argc, char** argv) {
     using dpapp::AppChecks;
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // (a run that is stopped shows how far it got)
     SetProcessDPIAware();
     const struct {
         const char* name;
@@ -1820,7 +2096,7 @@ int main(int argc, char** argv) {
         {"set-ups", &AppChecks::setupText}, {"csv", &AppChecks::csv},           {"rewind", &AppChecks::rewind},
         {"undo", &AppChecks::undo},         {"poincare", &AppChecks::poincare}, {"settings", &AppChecks::settings},
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
-        {"lab", &AppChecks::circuitLab},    {"map", &AppChecks::map},
+        {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"map", &AppChecks::map},
     };
     for (const auto& part : parts)
         if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* name) { return std::strcmp(name, part.name) == 0; })) part.run();

@@ -133,7 +133,7 @@ bool Sheet::rename(int id, const std::string& name) {
 }
 size_t Sheet::bytes() const {
     size_t n = 0;
-    for (const Part& p : parts) n += sizeof(Part) + 60 + p.v.size() * sizeof(p.v[0]) + p.text.size();
+    for (const Part& p : parts) n += sizeof(Part) + 60 + p.v.size() * sizeof(p.v[0]) + p.text.size() + 100 * p.files.all().size() + p.files.bytes() / 16;  // (copies share the files)
     for (const Wire& w : wires) n += sizeof(Wire) + 20 + w.pts.size() * sizeof(Spot);
     return n;
 }
@@ -876,6 +876,32 @@ void lines(std::ostringstream& out, const char* mark, const std::string& text) {
     }
 }
 
+// Any bytes as letters and digits: four of them for three bytes.
+const char* const kLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+void              writeFile(std::ostringstream& out, const std::string& name, const std::string& bytes) {
+    out << "  file " << bytes.size() << ' ' << name << '\n';
+    std::string row;
+    for (size_t at = 0; at < bytes.size(); at += 57) {
+        row = "  : ";
+        for (size_t k = at; k < std::min(at + 57, bytes.size()); k += 3) {
+            const auto     one = [&](size_t i) { return i < bytes.size() ? static_cast<unsigned>(static_cast<unsigned char>(bytes[i])) : 0u; };
+            const unsigned v   = one(k) << 16 | one(k + 1) << 8 | one(k + 2);
+            for (int i = 0; i < 4; ++i) row += kLetters[v >> (18 - 6 * i) & 63];
+        }
+        out << row << '\n';
+    }
+}
+void readBytes(const std::string& row, size_t from, std::string& bytes) {
+    unsigned v = 0;
+    int      n = 0;
+    for (size_t i = from; i < row.size(); ++i) {
+        const char* k = row[i] ? std::strchr(kLetters, row[i]) : nullptr;
+        if (!k) continue;
+        v = v << 6 | static_cast<unsigned>(k - kLetters);
+        if (++n % 4 == 0) bytes += static_cast<char>(v >> 16 & 255), bytes += static_cast<char>(v >> 8 & 255), bytes += static_cast<char>(v & 255), v = 0;
+    }
+}
+
 void writePart(std::ostringstream& out, const Part& p) {
     const Kind& k = p.kind();
     out << "part " << k.key << ' ' << p.name << ' ' << p.at.x << ',' << p.at.y;
@@ -890,6 +916,7 @@ void writePart(std::ostringstream& out, const Part& p) {
     }
     if (!p.model.empty()) out << "  model " << p.model << '\n';
     if (!p.text.empty()) lines(out, "  | ", p.text);
+    for (const auto& [name, bytes] : p.files.all()) writeFile(out, name, *bytes);
 }
 void writeWire(std::ostringstream& out, const Wire& w) {
     out << "wire";
@@ -939,6 +966,8 @@ bool Sheet::load(const std::string& text, std::string& error) {
     int                last = -1;  // the part that the indented lines belong to
     std::vector<bool>  given;      // which of its values the file names; its type gives the others
     bool               words = false;
+    std::string        file, bytes;  // one that is being read, and how large it is to be
+    size_t             size = 0;
     auto               fail = [&](const std::string& what) {
         error = "line " + std::to_string(n) + ": " + what;
         return false;
@@ -959,6 +988,11 @@ bool Sheet::load(const std::string& text, std::string& error) {
             else p.text += '\n';
             words = true;
             p.text += text0 == 2 ? line.substr(4) : std::string();
+            continue;
+        }
+        if (last >= 0 && !file.empty() && line.compare(0, 4, "  : ") == 0) {
+            readBytes(line, 4, bytes);
+            if (bytes.size() >= size) bytes.resize(size), s.parts[static_cast<size_t>(last)].files.put(file, std::exchange(bytes, std::string())), file.clear();
             continue;
         }
         std::istringstream row(line);
@@ -1006,6 +1040,10 @@ bool Sheet::load(const std::string& text, std::string& error) {
                 const double v = std::atof(word.c_str() + is + 1);
                 if (std::isfinite(v)) p.v[static_cast<size_t>(f)] = d.scale == sLogZero && v <= 0.0 ? 0.0 : std::clamp(v, d.lo, d.hi), given[static_cast<size_t>(f)] = true;
             }
+        } else if (word == "file" && last >= 0) {
+            bytes.clear();
+            if (row >> size) file = rest();
+            if (size == 0 && !file.empty()) s.parts[static_cast<size_t>(last)].files.put(file, std::string()), file.clear();
         } else if (word == "model" && last >= 0) {
             const std::string m = rest();
             Part&             p = s.parts[static_cast<size_t>(last)];

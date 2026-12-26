@@ -137,8 +137,9 @@ Did fPrint(Call& c) {
     }
     s += last;
     c.m.toil(s.size());
-    c.m.print(s);
     c.f.clock += 2e-5;
+    if (const Value* const to = c.get(-1, "file"); isFile(to)) return filePrint(c, *to, s) ? c.nothing() : Did::Raise;
+    c.m.print(s);
     return c.nothing();
 }
 Did fInput(Call& c) {
@@ -387,7 +388,12 @@ Did fHash(Call& c) {
     if (c.n != 1) return needs(c, "hash() needs one value");
     return c.give(Value::of(c.pos[0].whole() ? c.pos[0].i : static_cast<long long>(c.m.hash(c.pos[0]))));
 }
-Did fId(Call& c) { return c.give(Value::of(c.n > 0 && c.pos[0].t == Value::tObject ? static_cast<long long>(reinterpret_cast<std::uintptr_t>(c.pos[0].o)) : 0ll)); }
+Did fId(Call& c) {
+    if (c.n != 1) return needs(c, "id() needs one thing");
+    const Value& v = c.pos[0];
+    if (v.t == Value::tObject) return c.give(Value::of(static_cast<long long>(reinterpret_cast<std::uintptr_t>(v.o))));
+    return c.give(Value::of(0x100000000ll * (v.t + 1) + (v.t == Value::tFloat ? static_cast<long long>(c.m.hash(v)) & 0xFFFFFFF : v.isNone() ? 0 : v.i & 0xFFFFFFF) * 16));  // (equal numbers are one thing here)
+}
 Did fCallable(Call& c) { return c.give(Value::of(c.n > 0 && isCall(&c.pos[0]))); }
 Did fSetattr(Call& c) {
     Did did;
@@ -398,11 +404,15 @@ Did fSetattr(Call& c) {
 Did fIter(Call& c) {
     Value it;
     if (c.n != 1) return needs(c, "iter() needs a list, a text or the like");
+    if (c.pos[0].is(Sort::Gen)) return c.give(c.pos[0]);
     return c.m.iterator(c.pos[0], it) ? c.give(it) : Did::Raise;
 }
 Did fNext(Call& c) {
-    if (c.n < 1 || !c.pos[0].is(Sort::Iter)) return needs(c, "next() needs what iter() gives");
     Value v;
+    if (c.n > 0 && c.pos[0].is(Sort::Gen)) return nextOf(c);
+    if (c.n > 0 && c.pos[0].is(Sort::Iter) && static_cast<Iter*>(c.pos[0].o)->over.is(Sort::Gen)) return c.pos[0] = Value(static_cast<Iter*>(c.pos[0].o)->over), nextOf(c);
+    if (c.n > 0 && c.m.own(c.pos[0], "__next__") && c.m.iterator(c.pos[0], v)) return c.m.next(*static_cast<Iter*>(v.o), v) ? c.give(v) : c.n > 1 ? c.give(c.pos[1]) : c.raise("StopIteration", "");
+    if (c.n < 1 || !c.pos[0].is(Sort::Iter)) return needs(c, "next() needs what iter() gives");
     if (c.m.next(*static_cast<Iter*>(c.pos[0].o), v)) return c.give(v);
     return c.n > 1 ? c.give(c.pos[1]) : c.raise("StopIteration", "");
 }
@@ -413,15 +423,24 @@ Did fExit(Call& c) {
 Did fHasattr(Call& c) {
     Value v;
     if (c.n != 2 || !isText(&c.pos[1])) return needs(c, "hasattr() needs a thing and a name");
-    const bool has = c.m.attribute(c.pos[0], c.m.name(text(c.pos[1])), v);
-    c.m.thrown_    = Value();
-    return c.give(Value::of(has));
+    const int  id = c.m.name(text(c.pos[1]));
+    const bool own = c.m.special(c.pos[0], id) != nullptr;  // (a property would have to be worked out)
+    const Did  d   = own ? Did::Done : c.m.attributeOf(c.f, c.pos[0], id, v);
+    if (d == Did::Again) return d;
+    c.m.thrown_ = Value();
+    return c.give(Value::of(d == Did::Done));
 }
 Did fGetattr(Call& c) {
     Value v;
     if (c.n < 2 || !isText(&c.pos[1])) return needs(c, "getattr() needs a thing and a name");
-    if (c.m.attribute(c.pos[0], c.m.name(text(c.pos[1])), v)) return c.give(v);
-    if (c.n < 3) return Did::Raise;
+    const int id = c.m.name(text(c.pos[1]));
+    if (const Special* p = c.m.special(c.pos[0], id); p && p->kind == Special::Property) {
+        c.m.wanted.gen = p->get, c.m.wanted.sent = c.pos[0];
+        return Did::Run;
+    }
+    const Did d = c.m.attributeOf(c.f, c.pos[0], id, v);
+    if (d == Did::Done) return c.give(v);
+    if (d == Did::Again || c.n < 3) return d;
     c.m.thrown_ = Value();
     return c.give(c.pos[2]);
 }
@@ -447,7 +466,7 @@ struct Named {
     NativeFn    fn;
 };
 const Named kFunctions[] = {
-    {"print", fPrint}, {"input", fInput}, {"len", fLen}, {"range", fRange}, {"int", toInt}, {"float", toFloat}, {"str", toText}, {"bool", toBool}, {"list", toList<Sort::List>},
+    {"print", fPrint}, {"input", fInput}, {"open", fileOpen}, {"len", fLen}, {"range", fRange}, {"int", toInt}, {"float", toFloat}, {"str", toText}, {"bool", toBool}, {"list", toList<Sort::List>},
     {"tuple", toList<Sort::Tuple>}, {"dict", toDict}, {"abs", fAbs}, {"round", fRound}, {"min", fBest<kLess>}, {"max", fBest<kGreater>}, {"sum", fSum}, {"sorted", fSorted},
     {"reversed", fReversed}, {"enumerate", fEnumerate}, {"zip", fZip}, {"map", fMap<false>}, {"filter", fMap<true>}, {"any", fEvery<false>}, {"all", fEvery<true>}, {"divmod", fDivmod},
     {"pow", fPow}, {"chr", fChr}, {"ord", fOrd}, {"hex", fBased<'x'>}, {"bin", fBased<'b'>}, {"oct", fBased<'o'>}, {"repr", fRepr}, {"format", fFormat}, {"callable", fCallable},
@@ -460,8 +479,14 @@ const char* const kErrors[][2] = {  // each with what it is a special case of
     {"ZeroDivisionError", "ArithmeticError"}, {"OverflowError", "ArithmeticError"}, {"LookupError", "Exception"}, {"IndexError", "LookupError"}, {"KeyError", "LookupError"},
     {"ValueError", "Exception"}, {"TypeError", "Exception"}, {"AttributeError", "Exception"}, {"NameError", "Exception"}, {"UnboundLocalError", "NameError"}, {"RuntimeError", "Exception"},
     {"UnicodeError", "ValueError"}, {"UnicodeDecodeError", "UnicodeError"}, {"UnicodeEncodeError", "UnicodeError"}, {"struct.error", "Exception"}, {"EOFError", "Exception"},
-    {"NotImplementedError", "RuntimeError"}, {"RecursionError", "RuntimeError"}, {"OSError", "Exception"}, {"IOError", "OSError"}, {"TimeoutError", "OSError"}, {"FileNotFoundError", "OSError"}, {"PermissionError", "OSError"}, {"ImportError", "Exception"},
-    {"ModuleNotFoundError", "ImportError"}, {"MemoryError", "Exception"}, {"AssertionError", "Exception"}, {"StopIteration", "Exception"}, {"StatisticsError", "ValueError"}, {"BadPinFactory", "Exception"},
+    {"NotImplementedError", "RuntimeError"}, {"RecursionError", "RuntimeError"}, {"OSError", "Exception"}, {"TimeoutError", "OSError"}, {"FileNotFoundError", "OSError"}, {"FileExistsError", "OSError"},
+    {"IsADirectoryError", "OSError"}, {"NotADirectoryError", "OSError"}, {"UnsupportedOperation", "OSError"}, {"JSONDecodeError", "ValueError"}, {"PermissionError", "OSError"}, {"ImportError", "Exception"},
+    {"BlockingIOError", "OSError"}, {"ChildProcessError", "OSError"}, {"InterruptedError", "OSError"}, {"ProcessLookupError", "OSError"}, {"ConnectionError", "OSError"}, {"BrokenPipeError", "ConnectionError"},
+    {"ConnectionAbortedError", "ConnectionError"}, {"ConnectionRefusedError", "ConnectionError"}, {"ConnectionResetError", "ConnectionError"}, {"FloatingPointError", "ArithmeticError"},
+    {"BufferError", "Exception"}, {"ReferenceError", "Exception"}, {"SyntaxError", "Exception"}, {"IndentationError", "SyntaxError"}, {"SystemError", "Exception"}, {"UnicodeTranslateError", "UnicodeError"},
+    {"Warning", "Exception"}, {"UserWarning", "Warning"}, {"DeprecationWarning", "Warning"}, {"PendingDeprecationWarning", "Warning"}, {"RuntimeWarning", "Warning"}, {"FutureWarning", "Warning"},
+    {"ResourceWarning", "Warning"}, {"ImportWarning", "Warning"}, {"SyntaxWarning", "Warning"}, {"UnicodeWarning", "Warning"}, {"BytesWarning", "Warning"}, {"object", nullptr},
+    {"ModuleNotFoundError", "ImportError"}, {"MemoryError", "Exception"}, {"AssertionError", "Exception"}, {"StopIteration", "Exception"}, {"StopAsyncIteration", "Exception"}, {"GeneratorExit", "BaseException"}, {"StatisticsError", "ValueError"}, {"BadPinFactory", "Exception"},
     {"GPIOPinInUse", "Exception"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
 
 Value native(Machine& m, NativeFn fn, const char* name) { return Value::of(static_cast<Object*>(m.make<Native>(fn, name))); }
@@ -479,7 +504,7 @@ Did fType(Call& c) {
 }
 bool isOne(const Machine& m, const Value& v, const Value& cls, int depth = 0) {
     if (cls.is(Sort::Tuple)) return depth < 20 && std::any_of(items(cls).begin(), items(cls).end(), [&](const Value& k) { return isOne(m, v, k, depth + 1); });
-    if (cls.is(Sort::Class)) return v.is(Sort::Instance) && m.subclass(static_cast<Instance*>(v.o)->cls, cls);
+    if (cls.is(Sort::Class)) return static_cast<Class*>(cls.o)->name == "object" || (v.is(Sort::Instance) && m.subclass(static_cast<Instance*>(v.o)->cls, cls));
     if (!cls.is(Sort::Native)) return false;
     const char* name = static_cast<Native*>(cls.o)->name;
     return std::strcmp(name, m.typeName(v)) == 0 || (std::strcmp(name, "int") == 0 && v.t == Value::tBool);
@@ -636,8 +661,9 @@ Did sSplitlines(Call& c) {
     const std::string  s = mine(c);
     for (size_t from = 0; from < s.size();) {
         const size_t at = std::min(s.find_first_of("\r\n", from), s.size());
-        v.push_back(c.m.str(s.substr(from, at - from)));
-        from = at + (s.compare(at < s.size() ? at : 0, 2, "\r\n") == 0 ? 2 : 1);
+        const size_t next = std::min(s.size(), at + (s.compare(at < s.size() ? at : 0, 2, "\r\n") == 0 ? 2 : 1));
+        v.push_back(c.m.str(s.substr(from, (c.yes(0, "keepends", false) ? next : at) - from)));
+        from = next;
     }
     return c.give(c.m.list(std::move(v)));
 }
@@ -1327,6 +1353,8 @@ const std::vector<Entry> kMath = {
     {"log", [](Call& c) { return c.n > 1 ? mathOf(c, [](double x, double y) { return std::log(x) / std::log(y); }) : mathOf(c, [](double x, double) { return std::log(x); }); }, 0, 0},
     CKT_WHOLE("floor", asWhole(c, std::floor(x))), CKT_WHOLE("ceil", asWhole(c, std::ceil(x))), CKT_WHOLE("trunc", asWhole(c, std::trunc(x))),
     CKT_WHOLE("isnan", c.give(Value::of(std::isnan(x)))), CKT_WHOLE("isinf", c.give(Value::of(std::isinf(x)))), CKT_WHOLE("isfinite", c.give(Value::of(std::isfinite(x)))),
+    CKT_MATH("cbrt", std::cbrt(x)), CKT_MATH("gamma", std::tgamma(x)), CKT_MATH("lgamma", std::lgamma(x)), CKT_MATH("exp2", std::exp2(x)), CKT_MATH("remainder", std::remainder(x, y)),
+    CKT_MATH("ldexp", std::ldexp(x, static_cast<int>(std::clamp(y, -5000.0, 5000.0)))),
     {"pi", nullptr, kPi, 'd'}, {"tau", nullptr, 2.0 * kPi, 'd'}, {"e", nullptr, 2.718281828459045, 'd'}, {"inf", nullptr, HUGE_VAL, 'd'}};
 #undef CKT_MATH
 #undef CKT_WHOLE
@@ -1409,7 +1437,6 @@ const std::vector<Entry> kRandom = {
     {"choices", rChoices, 0, 0}};
 
 // ---- signal, threading, sys ------------------------------------------------------------------------------------------------------------------------
-Did sPause(Call& c) { return c.f.clock = 1e290, c.nothing(); }  // for ever, or until Ctrl+C
 Gadget* thing(Call& c, Thing t, const char* name) {
     Gadget* g = c.m.make<Gadget>(t, name);
     c.out     = Value::of(static_cast<Object*>(g));
@@ -1441,13 +1468,30 @@ Did hStartNew(Call& c) {
     if (c.n > 1 && !c.m.iterate(c.pos[1], args)) return Did::Raise;
     if (args.size() > static_cast<size_t>(kMostArguments)) return needs(c, "too many arguments");
     const Value fn = c.pos[0];
-    return c.m.spawn(fn, std::move(args), c.f.clock + 1e-4) ? c.nothing() : c.raise("OSError", "can't start another thread: there are too many");
+    Fiber* const f  = c.m.spawn(fn, std::move(args), c.f.clock + 1e-4);
+    if (!f) return c.raise("OSError", "can't start another thread: there are too many");
+    f->daemon = c.m.language == Language::Python;  // (with MicroPython it goes on when the program has come to its end)
+    return c.give(Value::of(f->number));
 }
-const std::vector<Entry> kSignal    = {{"pause", sPause, 0, 0}};
 const std::vector<Entry> kThreading = {{"Thread", hThread, 0, 0}, {"Timer", hTimer, 0, 0}, {"Event", [](Call& c) { return thing(c, Thing::Event, "Event"), Did::Done; }, 0, 0},
-                                       {"Lock", [](Call& c) { return thing(c, Thing::Lock, "Lock"), Did::Done; }, 0, 0}, {"RLock", [](Call& c) { return thing(c, Thing::Lock, "Lock"), Did::Done; }, 0, 0}};
-const std::vector<Entry> kLowThread = {{"start_new_thread", hStartNew, 0, 0}, {"allocate_lock", [](Call& c) { return thing(c, Thing::Lock, "Lock"), Did::Done; }, 0, 0}};
-const std::vector<Entry> kSys       = {{"exit", fExit, 0, 0}, {"maxsize", nullptr, 9.2e18, 'i'}};
+                                       {"Lock", [](Call& c) { return thing(c, Thing::Lock, "Lock"), Did::Done; }, 0, 0}, {"get_ident", ownNumber, 0, 0}};
+const std::vector<Entry> kLowThread = {{"start_new_thread", hStartNew, 0, 0}, {"allocate_lock", [](Call& c) { return thing(c, Thing::Lock, "Lock"), Did::Done; }, 0, 0}, {"get_ident", ownNumber, 0, 0},
+                                       {"exit", [](Call& c) { return c.raise("SystemExit", ""); }, 0, 0}, {"stack_size", [](Call& c) { return c.give(Value::of(0)); }, 0, 0}};
+Did sPrintException(Call& c) {
+    if (c.n < 1) return needs(c, "print_exception() needs an exception");
+    const std::string s = c.m.trace(c.pos[0]);
+    if (isFile(c.get(1, "file"))) return filePrint(c, *c.get(1, "file"), s) ? c.nothing() : Did::Raise;
+    return c.m.print(s), c.nothing();
+}
+Did sInfo(Call& c) {
+    const Value& e = c.m.lately;
+    return c.give(c.m.list({e.is(Sort::Instance) ? static_cast<Instance*>(e.o)->cls : Value::none(), e.nothing() ? Value::none() : e, Value::none()}, Sort::Tuple));
+}
+const std::vector<Entry> kSys       = {{"exit", fExit, 0, 0}, {"maxsize", nullptr, 9.2e18, 'i'}, {"print_exception", sPrintException, 0, 0}, {"exc_info", sInfo, 0, 0}};
+const std::vector<Entry> kErrno     = {{"ENOENT", nullptr, 2, 'i'}, {"EIO", nullptr, 5, 'i'}, {"EBADF", nullptr, 9, 'i'}, {"EAGAIN", nullptr, 11, 'i'}, {"ENOMEM", nullptr, 12, 'i'}, {"EACCES", nullptr, 13, 'i'},
+                                       {"EEXIST", nullptr, 17, 'i'}, {"ENODEV", nullptr, 19, 'i'}, {"EISDIR", nullptr, 21, 'i'}, {"EINVAL", nullptr, 22, 'i'}, {"ENOSPC", nullptr, 28, 'i'},
+                                       {"EADDRINUSE", nullptr, 98, 'i'}, {"ECONNABORTED", nullptr, 103, 'i'}, {"ECONNRESET", nullptr, 104, 'i'}, {"ENOTCONN", nullptr, 107, 'i'}, {"ETIMEDOUT", nullptr, 110, 'i'},
+                                       {"ECONNREFUSED", nullptr, 111, 'i'}, {"EHOSTUNREACH", nullptr, 113, 'i'}, {"EALREADY", nullptr, 114, 'i'}, {"EINPROGRESS", nullptr, 115, 'i'}};
 const std::vector<Entry> kStdout    = {{"flush", [](Call& c) { return c.nothing(); }, 0, 0},
                                        {"write", [](Call& c) {
                                             if (c.n != 1 || !isText(&c.pos[0])) return needs(c, "write() needs a text");
@@ -1455,9 +1499,6 @@ const std::vector<Entry> kStdout    = {{"flush", [](Call& c) { return c.nothing(
                                             c.m.length(c.pos[0], n), c.m.toil(text(c.pos[0]).size()), c.m.print(text(c.pos[0]));
                                             return c.give(Value::of(n));
                                         }, 0, 0}};
-const std::vector<Entry> kOs        = {{"system", [](Call& c) { return c.give(Value::of(0)); }, 0, 0}};
-const std::vector<Entry> kMicro     = {{"const", [](Call& c) { return c.n > 0 ? c.give(c.pos[0]) : needs(c, "const() needs a value"); }, 0, 0}};
-const std::vector<Entry> kGc        = {{"collect", [](Call& c) { return c.nothing(); }, 0, 0}, {"mem_free", [](Call& c) { return c.give(Value::of(190000)); }, 0, 0}};
 Did qDeque(Call& c) {
     std::vector<Value> v;
     if (c.n > 0 && !c.m.iterate(c.pos[0], v)) return Did::Raise;
@@ -1499,30 +1540,46 @@ Did qStatistics(Call& c) {
     }
     return c.give(whole && r == std::floor(r) ? Value::of(static_cast<long long>(r)) : Value::of(r));
 }
-const std::vector<Entry> kCollections = {{"deque", qDeque, 0, 0}};
+Did qDefaultDict(Call& c) {
+    Dict* const d = c.m.make<Dict>();
+    const Value held = Value::of(static_cast<Object*>(d)), fn = c.n > 0 ? c.pos[0] : Value::none();
+    if (!fn.isNone() && !isCall(&fn)) return needs(c, "first argument must be callable or None");
+    if (c.n > 1) ++c.pos, --c.n;
+    else c.n = 0;
+    if (!fill(c, *d)) return Did::Raise;
+    if (!fn.isNone()) d->other = fn;
+    return c.give(held);
+}
+const std::vector<Entry> kCollections = {{"deque", qDeque, 0, 0}, {"defaultdict", qDefaultDict, 0, 0}, {"OrderedDict", toDict, 0, 0}};
 const std::vector<Entry> kStatistics  = {{"mean", qStatistics<0>, 0, 0}, {"median", qStatistics<1>, 0, 0}, {"stdev", qStatistics<2>, 0, 0}};
 const std::vector<Entry> kNone;
 
-enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw };
+enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns };
 const struct {
     const char* name;
     int         id;
     int         where;  // 1: only on a Raspberry Pi, 2: only with MicroPython
-} kModules[] = {{"_wires", mWires, 0}, {"_draw", mDraw, 0}, {"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"gc", mGc, 0}, {"collections", mCollections, 0}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"signal", mSignal, 1},
-                {"threading", mThreading, 1}, {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
-                {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"ucollections", mCollections, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}};
+} kModules[] = {{"_wires", mWires, 0}, {"_draw", mDraw, 0}, {"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"os.path", mOsPath, 1}, {"io", mIo, 0}, {"json", mJson, 0}, {"gc", mGc, 0}, {"_collections", mCollections, 0}, {"_core", mCore, 0}, {"_threading", mThreading, 0}, {"_re", mPatterns, 0}, {"errno", mErrno, 0}, {"uerrno", mErrno, 2}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"_signal", mSignal, 1},
+                {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
+                {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}, {"uio", mIo, 2}, {"ujson", mJson, 2}};
 const std::vector<Entry>& entriesOf(int module) {
     switch (module) {
         case mTime: return kTime;
         case mMath: return kMath;
         case mRandom: return kRandom;
-        case mSignal: return kSignal;
+        case mSignal: return signalEntries();
+        case mPatterns: return patternEntries();
         case mThreading: return kThreading;
         case mLowThread: return kLowThread;
         case mSys: return kSys;
-        case mOs: return kOs;
-        case mMicro: return kMicro;
-        case mGc: return kGc;
+        case mOs: return osEntries();
+        case mOsPath: return osPathEntries();
+        case mIo: return ioEntries();
+        case mJson: return jsonEntries();
+        case mCore: return coreEntries();
+        case mErrno: return kErrno;
+        case mMicro: return microEntries();
+        case mGc: return gcEntries();
         case mCollections: return kCollections;
         case mStatistics: return kStatistics;
         case mStdout: return kStdout;
@@ -1546,6 +1603,7 @@ bool builtin(Machine& m, int id, Value& out) {
     const std::string s = m.nameOf(id);
     if (const size_t of = s.rfind(':'); of != std::string::npos) {  // (a library's names begin with its own: they lead to the same things)
         if (s.compare(of + 1, std::string::npos, "__name__") == 0) return out = m.str(s.substr(0, of)), true;
+        if (std::string file; s.compare(of + 1, std::string::npos, "__file__") == 0 && m.ownModule(s.substr(0, of), &file)) return out = m.str(m.home() + file), true;
         if (!builtin(m, m.name(s.substr(of + 1)), out)) return false;
         return m.builtins[id] = out, true;
     }
@@ -1555,6 +1613,13 @@ bool builtin(Machine& m, int id, Value& out) {
         m.builtins[id] = out;
         return true;
     }
+    for (const Entry& e : moreFunctions()) {
+        if (s != e.name) continue;
+        out = native(m, e.fn, e.name);
+        m.builtins[id] = out;
+        return true;
+    }
+    if (s == "IOError" || s == "EnvironmentError") return builtin(m, m.name("OSError"), out) && (m.builtins[id] = out, true);  // (two old names for the same)
     for (const auto& e : kErrors) {
         if (s != e[0]) continue;
         Class* c = m.make<Class>();
@@ -1567,33 +1632,75 @@ bool builtin(Machine& m, int id, Value& out) {
         return true;
     }
     if (s == "__name__") return out = m.str("__main__"), true;
+    if (s == "__file__") return out = m.str(m.home() + "main.py"), true;
     return false;
 }
+std::string nativeModule(const std::string& name, Language l) {
+    for (const auto& k : kModules)
+        if (name == k.name && k.where != (l == Language::Python ? 2 : 1))
+            for (const auto& first : kModules)
+                if (first.id == k.id) return first.name;
+    return "";
+}
 bool moduleNamed(Machine& m, const std::string& name, Value& out) {
+    if (m.ownModule(name)) return out = Value::of(static_cast<Object*>(m.make<Module>(kBook, name))), true;
     for (const auto& k : kModules) {
         if (name != k.name || k.where == (m.language == Language::Python ? 2 : 1)) continue;
         out = Value::of(static_cast<Object*>(m.make<Module>(k.id)));
         return true;
     }
-    if (!bookNamed(name, m.language) && !packageNamed(name, m.language)) return false;
+    if (!bookNamed(name, m.language) && !packageNamed(name, m.language) && !m.ownFolder(name)) return false;
     return out = Value::of(static_cast<Object*>(m.make<Module>(kBook, name))), true;
 }
 std::string moduleHint(const Machine& m, const std::string& name) {
     if (m.language == Language::Python && (name == "machine" || name == "utime" || name == "picozero")) return " (it belongs to MicroPython; a Raspberry Pi has gpiozero and RPi.GPIO)";
     if (m.language == Language::MicroPython && (name == "gpiozero" || name.compare(0, 3, "RPi") == 0)) return " (it belongs to the Raspberry Pi; MicroPython has machine.Pin)";
+    if (m.language == Language::Python) return ". The lab's own Python does not have it. If your computer's Python has: choose \"Real Python\" above the program, and that one runs it";
     return " on this simulated computer";
 }
+// The book that is the other half of a native module, if the program has it.
+static std::string halfNamed(const Machine& m, const Module& mod) {
+    for (const auto& k : kModules)
+        if (k.id == mod.id) {
+            const Book* const b = halfOf(k.name, m.language);
+            return b ? b->name : "";
+        }
+    return "";
+}
 bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Value& out) {
+    if (name == "__name__" || name == "__file__" || name == "__doc__") {
+        std::string is = mod.name, file;
+        for (const auto& k : kModules)
+            if (mod.id != kBook && k.id == mod.id && is.empty()) is = k.name;
+        const bool own = mod.id == kBook && m.ownModule(is, &file);
+        if (name[2] == 'f' && !own) return false;
+        return out = name[2] == 'd' ? Value::none() : m.str(name[2] == 'n' ? is : m.home() + file), true;
+    }
     if (mod.id == mRpi && name == "GPIO") return moduleNamed(m, "RPi.GPIO", out);
     if (mod.id == kBook) {
         const Value v = m.globals[static_cast<size_t>(m.name(mod.name + ":" + name))];
         return v.nothing() ? moduleNamed(m, mod.name + "." + name, out) : (out = v, true);
     }
     if (mod.id == mSys && (name == "stdout" || name == "stderr")) return out = Value::of(static_cast<Object*>(m.make<Module>(mStdout))), true;
-    if (mod.id == mSys && name == "argv") return out = m.list({m.str("program.py")}), true;
-    if (mod.id == mSys && name == "platform") return out = m.str(m.language == Language::Python ? "linux" : "rp2"), true;
-    if (mod.id == mSys && name == "version") return out = m.str("3.13 (simulated)"), true;
-    if (mod.id == mStatistics && name == "StatisticsError") return builtin(m, m.name(name), out);
+    if (mod.id == mSys && name == "platform") return out = m.str(m.language == Language::Python ? "linux" : std::strcmp(m.pace.board, "ESP32") == 0 ? "esp32" : "rp2"), true;
+    if ((mod.id == mStatistics && name == "StatisticsError") || (mod.id == mJson && name == "JSONDecodeError")) return builtin(m, m.name(name), out);
+    if (mod.id == mIo && (name == "UnsupportedOperation" || name == "SEEK_SET" || name == "SEEK_CUR" || name == "SEEK_END"))
+        return name[0] == 'U' ? builtin(m, m.name(name), out) : (out = Value::of(name == "SEEK_SET" ? 0 : name == "SEEK_CUR" ? 1 : 2), true);
+    if (mod.id == mOs && (name == "error" || name == "sep")) return name[0] == 'e' ? builtin(m, m.name("OSError"), out) : (out = m.str("/"), true);
+    if (mod.id == mOs && name == "path") return moduleNamed(m, "os.path", out);
+    if (mod.id == mOs && name == "environ") {
+        Dict* const d = m.make<Dict>();
+        out           = Value::of(static_cast<Object*>(d));
+        for (const auto& e : {std::pair{"HOME", "/home/pi"}, {"USER", "pi"}, {"LANG", "en_GB.UTF-8"}}) m.store(*d, m.str(e.first), m.str(e.second));
+        return true;
+    }
+    if (mod.id == mGpiozero && m.language == Language::Python) {
+        for (const Entry& e : gpiozeroEntries())
+            if (name == e.name) return out = native(m, e.fn, e.name), true;
+        if (name == "GPIOPinInUse" || name == "PinInvalidPin" || name == "OutputDeviceBadValue" || name == "InputDeviceError" || name == "DistanceSensorNoEcho") return builtin(m, m.name(name), out);
+        out = m.globals[static_cast<size_t>(m.name("_zero:" + name))];
+        return !out.nothing() || moduleNamed(m, "gpiozero." + name, out);
+    }
     if (mod.id == mStruct && name == "error") return builtin(m, m.name("struct.error"), out);
     if (mod.id == mMath && name == "nan") return out = Value::of(std::nan("")), true;
     for (const std::vector<Entry>* all : {&entriesOf(mod.id), mod.id == mMachine ? &machinePorts() : &kNone})
@@ -1602,11 +1709,22 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
             out = e.fn ? native(m, e.fn, e.name) : number(e.number, e.kind);
             return true;
         }
-    return false;
+    const std::string half = halfNamed(m, mod);
+    return !half.empty() && !(out = m.globals[static_cast<size_t>(m.name(half + ":" + name))]).nothing();
+}
+bool moduleSet(Machine& m, const Module& mod, const std::string& name, const Value& to) {
+    const std::string space = mod.id == kBook ? mod.name : halfNamed(m, mod);
+    if (space.empty()) return false;
+    Value& at = m.globals[static_cast<size_t>(m.name(space + ":" + name))];
+    if (mod.id != kBook && at.nothing()) return false;
+    return at = to, true;
 }
 void moduleNames(const Machine& m, const Module& mod, std::vector<std::string>& names) {
     if (mod.id == kBook) names = m.namesIn(mod.name);
     for (const Entry& e : entriesOf(mod.id)) names.push_back(e.name);
+    if (const std::string half = halfNamed(m, mod); !half.empty())
+        for (const std::string& n : m.namesIn(half))
+            if ((mod.id == mGpiozero ? n[0] >= 'A' && n[0] <= 'Z' && n != "Thread" : n[0] != '_') && std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
     if (mod.id == mMachine)
         for (const Entry& e : machinePorts()) names.push_back(e.name);
 }
@@ -1625,6 +1743,7 @@ bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value
     if (name == "__name__") return out = m.str(n.name), true;  // (of a type: type(3).__name__)
     if (int k; constantOf(n.name, name, k)) return out = Value::of(k), true;
     if (const NativeFn fn = bytesFunction(n, name)) return out = native(m, fn, "method"), true;
+    if (const NativeFn fn = moreOfType(n, name)) return out = native(m, fn, "method"), true;
     // str.lower, as in sorted(names, key=str.lower)
     const Sort     of = n.fn == toText ? Sort::Str : n.fn == toList<Sort::List> ? Sort::List : n.fn == toDict ? Sort::Dict : n.fn == fSet ? Sort::Set : Sort::Native;
     const NativeFn method = of == Sort::Set ? among(kSetMethods, name) : of == Sort::Str ? among(kTextMethods, name) : of == Sort::List ? among(kListMethods, name) : of == Sort::Dict ? among(kDictMethods, name) : nullptr;
@@ -1634,6 +1753,7 @@ bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value
     return out = Value::of(static_cast<Object*>(f)), true;
 }
 NativeFn methodOf(const Value& v, const std::string& name) {
+    if (const NativeFn fn = moreMethod(v, name)) return fn;
     if (v.is(Sort::Str)) return among(kTextMethods, name);
     if (v.is(Sort::List)) return static_cast<List*>(v.o)->queue ? among(kQueueMethods, name) : among(kListMethods, name);
     if (v.is(Sort::Tuple) && static_cast<List*>(v.o)->slice) return name == "indices" ? sIndices : nullptr;
@@ -1642,7 +1762,25 @@ NativeFn methodOf(const Value& v, const std::string& name) {
     if (v.is(Sort::Set)) return among(kSetMethods, name);
     if (v.is(Sort::Bytes) || v.number()) return bytesMethod(v, name);
     if (v.is(Sort::Gadget)) return gadgetMethod(*static_cast<Gadget*>(v.o), name);
+    if (v.is(Sort::Gen)) return genMethod(name);
     return nullptr;
+}
+
+// What dir() tells of it.
+void methodNames(const Value& v, std::vector<std::string>& names) {
+    static const std::vector<std::string> kAll = [] {
+        std::vector<std::string> all = gadgetNames();
+        for (const Named& k : kTextMethods) all.push_back(k.name);
+        for (const Named& k : kListMethods) all.push_back(k.name);
+        for (const Named& k : kQueueMethods) all.push_back(k.name);
+        for (const Named& k : kDictMethods) all.push_back(k.name);
+        for (const Named& k : kSetMethods) all.push_back(k.name);
+        for (const Entry& e : moreMethods()) all.push_back(e.name);
+        for (const char* k : {"decode", "hex", "to_bytes", "read", "readline", "readlines", "write", "seek", "tell", "close", "flush", "send", "throw"}) all.push_back(k);
+        return all;
+    }();
+    for (const std::string& n : kAll)
+        if (methodOf(v, n)) names.push_back(n);
 }
 
 // ---- For the editor --------------------------------------------------------------------------------------------------------------------------------------------

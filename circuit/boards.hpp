@@ -15,6 +15,7 @@
 
 #include "bus.hpp"
 #include "devices.hpp"
+#include "outside.hpp"
 #include "engine.hpp"
 #include "script.hpp"
 
@@ -45,6 +46,7 @@ struct Board {
     const char*            about = "";
     Language               language = Language::Python;
     bool                   both = false;        // MicroPython or Arduino's C++
+    size_t                 room = 0;            // bytes for files
     std::string            starter, other;      // the program of a new one, in the first and in the other language
     std::vector<HeaderPin> pins;
     std::vector<int>       inside;              // GPIOs that lead only to something on the board
@@ -69,6 +71,7 @@ struct Board {
     Regulated              first, second;       // VIN to 5 V, 5 V to 3.3 V
     double                 hertz = 490.0;       // of analogWrite
     Pace                   pace;                // with the first language; Arduino's C++ on a Pico: see boards.cpp
+    Abode                  real;                // how quick the real one is, for a program that runs outside the lab
     float                  half = 7.0f;         // steps from its middle to its edge
     int                    pinOf(int gpio) const;     // the terminal, or -1
     int                    pinNamed(const std::string& s) const;
@@ -94,9 +97,13 @@ public:
     virtual const Program&     program() const = 0;
     virtual void               type(const std::string& line) = 0;  // into its console
     virtual void               interrupt() = 0;                    // Ctrl+C
+    virtual void               begins() = 0;                       // the lab computes one more picture
+    virtual void               leads(Outdoors* doors) = 0;         // where programs run outside the lab. Before Device::set(); null: they do not
     virtual void               again() = 0;                        // starts the program anew
     virtual const ScriptError& mistake() const = 0;                // in the program, or what ended it
     virtual bool               translated() const = 0;             // false: the program has a mistake and cannot run
+    virtual const Disk&        disk() const = 0;                   // what its program has written
+    virtual bool               asks() const = 0;                   // it is to run outside the lab, and waits until somebody allows that
     virtual bool               on() const = 0;
     virtual int                restarts() const = 0;               // because its supply broke down
     virtual double             lowest() const = 0;                 // V: the smallest voltage of its 5 V rail so far, once it was on
@@ -117,5 +124,17 @@ inline const Computer* computerOf(const Device* d) { return dynamic_cast<const C
 
 // The language that a part's program is written in.
 Language languageOf(const Part& p);
+
+// Its program is to run in this computer's own Python.
+bool runsOutside(const Part& p);
+
+// ---- Machine code: what a compiler has made of the sketch of an Uno or a Nano lies there as a file of this name
+extern const char* const kCodeFile;
+bool               runsCode(const Part& p);              // it is to be run, and not the sketch itself
+bool               isSource(const std::string& name);    // of a file that the compiler takes along: "table.h"
+std::string        codeHead(Is board, const std::string& sketch, const Files& files);  // its first line: what it was made of
+const std::string* codeOf(Is board, const std::string& sketch, const Files& files);    // it, if it was made of just that, or nullptr
+bool               lacksCode(const Part& p);             // it is to be run, but a compiler has to translate the sketch first
+bool               sameProgram(const std::string& a, const Files& with, const std::string& b, const Files& and_);  // (whatever a compiler has made of it)
 
 }  // namespace ckt

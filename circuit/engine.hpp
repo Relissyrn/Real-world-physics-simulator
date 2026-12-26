@@ -28,7 +28,7 @@
 //  Every net leaks a little to ground and has a stray capacitance of 0.1 pF, as in
 //  the air; at 8 kV a spark jumps off it. A part of the circuit that is joined to
 //  ground nowhere (behind a transformer, say) floats: the lowest of its nets counts
-//  as its zero.
+//  as its zero, or the ground inside a computer whose GND leads nowhere.
 // =============================================================================
 #pragma once
 
@@ -114,6 +114,8 @@ public:
         // nothing can be looked at yet: it then goes on only as far as it can without.
         virtual double run(const View& v, double until) = 0;
         virtual double clock() const = 0;  // how far it has got (s)
+        // It computes outside the lab, and has not said yet what it does after clock(): the circuit cannot go on further.
+        virtual bool   waits() const { return false; }
     };
     void addAgent(Agent* a, int device) { agents_.push_back({a, device}); }
 

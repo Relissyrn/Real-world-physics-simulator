@@ -30,7 +30,7 @@ struct Full {
 struct Raised {};
 
 // ---- Values ---------------------------------------------------------------------------------------------------------
-enum class Sort : unsigned char { Str, List, Tuple, Dict, Func, Native, Bound, Cell, Range, Iter, Class, Instance, Gadget, Module, Bytes, Set, Special };
+enum class Sort : unsigned char { Str, List, Tuple, Dict, Func, Native, Bound, Cell, Range, Iter, Class, Instance, Gadget, Module, Bytes, Set, Special, Gen };
 
 class Machine;
 
@@ -137,6 +137,7 @@ struct Bytes : Object {
 struct Dict : Object {  // a dict, or a set: that has only keys
     std::vector<std::pair<Value, Value>> v;       // in the order in which they came
     mutable std::vector<int>             places;  // where a key is in v, plus one, at a place that its hash leads to; empty: not made yet
+    Value                                other;   // of a defaultdict: what makes the value of a key that is not there yet
     explicit Dict(Sort s = Sort::Dict) : Object(s) {}
     size_t bytes() const override { return v.capacity() * sizeof(v[0]) + places.capacity() * sizeof(int); }
 };
@@ -170,6 +171,7 @@ struct Class : Object {
 struct Instance : Object {
     Value                              cls;
     std::vector<std::pair<int, Value>> attrs;
+    int                                line = 0, code = -1;  // of an exception: where it was raised first
     Instance() : Object(Sort::Instance) {}
     size_t bytes() const override { return attrs.capacity() * sizeof(attrs[0]); }
 };
@@ -185,8 +187,9 @@ class Chat;   // buses.hpp
 class Buses;
 
 // ---- Built-in functions -------------------------------------------------------------------------------------------------
-// Again: it cannot go on yet, and the same call is made once more later; Unknown: there is no such thing.
-enum class Did { Done, Again, Raise, Unknown };
+// Again: it cannot go on yet, and the same call is made once more later; Unknown: there is no such thing; Run: a generator has
+// to go on for it (Machine::wanted).
+enum class Did { Done, Again, Raise, Unknown, Run };
 
 struct Call {
     Machine&                m;
@@ -226,7 +229,10 @@ enum class Thing {
     Pin, PinPwm, PinAdc, PinDac, Timer,                                   // machine
     I2c, Uart, Spi,                                                       // ports.cpp, serial.cpp, spi.cpp
     Canvas,                                                               // canvas.cpp
-    ArduinoServo, Serial, Thread, Event, Lock, Dog
+    ArduinoServo, Serial, Thread, Event, Lock, Dog,
+    File,                                                                 // filing.cpp
+    Pattern,                                                              // patterns.cpp
+    Outer                                                                 // a function of a program that runs outside (outside.cpp)
 };
 struct Gadget : Object {
     Thing       thing;
@@ -236,6 +242,15 @@ struct Gadget : Object {
     bool        flag[4] = {};
     Value       call[3];
     Gadget(Thing t, const char* n) : Object(Sort::Gadget), thing(t), name(n) {}
+};
+struct OpenFile : Gadget {  // filing.cpp
+    std::string                        path, mode;
+    std::shared_ptr<const std::string> put;  // one that was put there: a program only reads it
+    std::shared_ptr<std::string>       own;  // or one that it has written, or one in memory
+    size_t                             at    = 0;
+    bool                               open  = true, binary = false, reads = false, writes = false, adds = false, named = false;
+    explicit OpenFile(const char* n) : Gadget(Thing::File, n) {}
+    const std::string&                 text() const { return own ? *own : *put; }
 };
 struct Module : Object {
     int         id;
@@ -254,6 +269,7 @@ enum Op : unsigned char {
     oList, oTuple, oDict, oSet, oMerge, oUnpack, oAppend, oFormat, oJoin,
     oFunc, oClass,
     oTry, oEndTry, oRaise, oMatch, oImport, oImportAll,
+    oYield, oSend, oAwait, oMade,
     // C++
     oCast, oArith, oOrder, oTruth, oNative, oCallFn, oElement, oSetElement, oArray, oRot4, oRoll4, oIsSet, oForget
 };
@@ -278,6 +294,7 @@ struct Code {
     std::vector<int>         boxed;                // which locals are shared with an inner function
     std::vector<int>         free;                 // which locals of the outer function it shares ...
     int                      firstFree = 0;        // ... and from where on they are its own
+    signed char              gives  = 0;           // 1: it has a 'yield', and a call makes a generator; 2: an 'async def'
 };
 
 // The numbers of C++.
@@ -296,9 +313,26 @@ struct Frame {
     int   base = 0;          // where its locals begin on the stack
     Value fn;                // for its cells
     bool  makes = false;     // an __init__, the setter of a property, a library that is read: what it returns is dropped
+    Value gen;               // whose frame it is, if it is that of a generator
 };
 struct Handler {
     int frame, pc, height;
+};
+// A function that gives one value after the other, or an 'async def' that is under way (generators.cpp).
+struct Gen : Object {
+    enum State : unsigned char { Fresh, Paused, Running, Over } state = Fresh;
+    // Who has asked for the next value: a 'for', a 'yield from' or 'await', next() or send(), close(), something that needs all
+    // of them, a built-in function that goes over it.
+    enum How : unsigned char { Loop, From, Next, Close, All, Nested } how = Next;
+    bool                 async = false;
+    int                  to    = 0;   // where to go on at the end; All: what place of the stack gets the list
+    Frame                frame;
+    std::vector<Value>   kept;        // its variables and whatever else it had on the stack
+    std::vector<Handler> handlers;
+    Value                extra;       // All: the list; Next: what next() gives at the end
+    Gen() : Object(Sort::Gen) {}
+    void   over();
+    size_t bytes() const override { return kept.capacity() * sizeof(Value) + handlers.capacity() * sizeof(Handler) + sizeof(Gen) - sizeof(Object); }
 };
 struct Fiber {
     double               clock = 0.0;
@@ -306,6 +340,9 @@ struct Fiber {
     std::vector<Frame>   frames;
     std::vector<Handler> handlers;
     bool                 main = false, done = false, daemon = true;
+    bool                 signal = false;   // it runs what the program does at a signal; the main one stands still meanwhile
+    int                  number = 1;
+    double               parked = -1.0;    // since when it waits for something that another one has to do; its clock is the latest that it goes on; -1: it does not
     int                  line  = 0;
     int                  core  = 1;        // of an ESP32's two: on 1 a sketch runs
     Value                handle;           // its Thread, if it is one
@@ -318,6 +355,15 @@ struct Fiber {
     bool                 sureHigh = false;
     std::vector<int>     bits;
     std::shared_ptr<Chat> chat;            // what it has just asked chips, and what they have answered
+    // It does what a thread outside the lab asks for, one thing after the other. Idle: it has nothing to do at the moment.
+    bool                 outer = false, idle = false;
+};
+// Somebody outside for whom a machine works (outside.cpp).
+class Outer {
+public:
+    virtual ~Outer() = default;
+    virtual void answered(Fiber& f, bool fine) = 0;  // this is done: its result is on the stack, or in thrown_
+    virtual void forgotten(Gadget& g) = 0;           // nothing in the lab holds this function of its any more
 };
 // Something that happens by itself: a blinking LED, a timer, a button that is held.
 struct Job {
@@ -357,7 +403,7 @@ public:
     // ---- Objects
     template <class T, class... A>
     T* make(A&&... a) {
-        hold(sizeof(T) + 16);
+        hold(sizeof(T) + 16, 16);
         T* o     = new T(std::forward<A>(a)...);
         o->home  = this;
         o->after = all_;
@@ -374,7 +420,7 @@ public:
     }
     Value list(std::vector<Value> v, Sort s = Sort::List) {
         if (v.size() > kLongestList) throw Trouble{"MemoryError", "the list gets too long"};
-        hold(v.capacity() * sizeof(Value));
+        hold(v.capacity() * sizeof(Value), v.size() * 4);
         List* l = make<List>(s);
         l->v    = std::move(v);
         return Value::of(static_cast<Object*>(l));
@@ -388,15 +434,16 @@ public:
     // Makes room for more elements of a list.
     void grow(const List& l, size_t by) {
         if (l.v.size() + by > kLongestList) throw Trouble{"MemoryError", "the list gets too long"};
-        hold(by * sizeof(Value));
+        hold(by * sizeof(Value), by * 4);
     }
 
     // ---- What it costs
     // So many more bytes are held from now on. Not all of what is made stays: how much the program really holds is looked up
-    // whenever much has been made since the last time. Throws if it is more than one program may hold.
-    void hold(size_t bytes) {
+    // whenever much has been made since the last time. Throws if it is more than one program may hold. 'there': so many of them it
+    // would be on a small board, where a value takes 4 bytes.
+    void hold(size_t bytes, size_t there = 0) {
         worked_ += bytes;
-        if ((taken_ += bytes) > allowed_) weigh(bytes);
+        if ((taken_ += bytes) > allowed_) weigh(bytes, there ? there : bytes);
     }
     // An instruction goes through so many bytes: that takes its time, and it cannot go on for ever.
     void toil(size_t bytes) const {
@@ -408,15 +455,24 @@ public:
     double run(double until);
     double clock() const;
     void   interrupt() { stop_ = true; }
+    bool   heard(int signal, double at);                                // false: the program has nothing of its own for it
     void   acted(double at) { act_ = at < act_ ? at : act_; }
     Fiber* spawn(const Value& fn, std::vector<Value> args, double at);  // null: there are too many already
     // Calls a function of the program from within a built-in one, and waits for its result; false: an exception.
     bool   callNow(Fiber& f, const Value& fn, std::vector<Value> args, Value& result);
     int    takes(const Value& fn) const;                          // how many arguments a function must be given; -1: unknown
     void   print(const std::string& s);
-    bool   raise(Fiber& f, const Value& e);                       // false: nobody caught it
+    bool   raise(Fiber& f, Value& e);                             // false: nobody caught it (and e is what it has become on its way)
     Value  exception(const char* cls, const std::string& text);
     void   die(int line, const std::string& text);
+    struct Wanted {  // what a built-in function that answers with Did::Run needs
+        Value    gen, sent, error, otherwise;
+        Gen::How how = Gen::Next;
+    } wanted;
+    Value lately;                 // the exception that somebody has caught last
+    const Special* special(const Value& of, int name) const;      // that the class of an object has under this name: a property ...
+    std::string trace(const Value& e) const;
+    bool   pull(const Value& gen, Value& out);                    // the next value of a generator, at once; false: it was the end
     bool   blame(const char* cls, const std::string& text);       // sets thrown_; returns false
     bool   blame(const char* cls, const Value& what);
 
@@ -446,6 +502,7 @@ public:
     Did         attributeOf(Fiber& f, const Value& of, int name, Value& result);  // with the program's own @property
     bool        next(Iter& it, Value& out);
     bool        iterator(const Value& of, Value& out);
+    bool        hasMembers(const Value& cls, Value& all) const;
     // A method of the program's own with a special name, such as __len__; null: the thing has none.
     const Value* own(const Value& of, const char* name) const;
     // Calls it at once; false: there is none. Throws Raised if it ends with an exception.
@@ -457,6 +514,7 @@ public:
     int  addJob(const Job& j);
     bool hasJob(const Gadget* g) const;
     void stopJobs(const Gadget* g);
+    void stir(double at);  // something has changed that threads may wait for
     int  addWatch(const Watch& w);
     void stopWatches(int gpio);  // all of them: -1
 
@@ -471,6 +529,22 @@ public:
     double                              began   = 0.0;
     double                              limit   = 0.0;  // how far the present run goes at most
     int                                 lineNow = 0;
+    std::map<int, Value>                signals;       // what the program wants to happen at a signal: a function; 0 the usual, 1 nothing
+    std::vector<std::pair<Value, Value>> lastly;       // what it wants to be called at its end, each with the function that it was registered by
+    std::map<std::pair<bool, std::string>, int> texts; // the code of what eval() (true) and exec() were given
+    bool                                sets = false;  // a class of its has a __setattr__ of its own
+    std::uint64_t                       held() const;  // bytes that its objects take: with MicroPython as many as they would there
+    // The files beside the program. Those that are parts of it count their lines from kFile, 2 kFile and so on.
+    static constexpr int                kFile = 1000000;
+    Files                               files;
+    std::vector<std::string>            sources;        // the names of these parts
+    int                                 source(const std::string& name) { return sources.push_back(name), kFile * static_cast<int>(sources.size()); }
+    std::string                         placeOf(int line) const { return line < kFile ? "line " + std::to_string(line) : sources[static_cast<size_t>(line / kFile - 1)] + ", line " + std::to_string(line % kFile); }
+    ScriptError                         told(int line, const std::string& text) const { return line < kFile ? ScriptError{line, text} : ScriptError{0, placeOf(line) + ": " + text}; }
+    std::shared_ptr<Disk>               disk = std::make_shared<Disk>();  // what the program has written
+    const std::string*                  ownModule(std::string name, std::string* file = nullptr) const;  // helper.py or helper/__init__.py for "helper", or nullptr
+    bool                                ownFolder(std::string name) const;  // one with modules in it
+    std::string                         home() const { return language == Language::MicroPython ? "" : "/home/pi/"; }  // where they lie
     std::vector<std::pair<int, std::string>> claimed;  // pins that gpiozero uses, and for what: it lets go of them at the end
     int                                 numbering = 0;  // RPi.GPIO: 0 not chosen yet, 1 BCM, 2 BOARD
     std::vector<int>                    ins, outs;      // the pins that RPi.GPIO was told of
@@ -504,11 +578,13 @@ public:
     std::map<int, int>                  ranges;         // the attenuation of an ESP32's converter by pin; -1: of all the others
     int                                 reference = 1;  // of an Uno's converter: 1 the supply, 3 its own 1.1 V
     void                                reboot(double at, const std::string& why);  // the program ends, and the board starts anew
+    Outer*                              outer = nullptr;  // the program itself runs outside, and this machine only serves it
+    void                                leave(double at);  // that program has ended
     std::shared_ptr<Buses>              buses;          // what is known of the wires to chips
 
 private:
     enum class Went { On, Stop, Lost };                           // Stop: it cannot go on for now; Lost: an exception nobody caught
-    void   weigh(size_t more);
+    void   weigh(size_t more, size_t there);
     void   takeTime(Fiber& f, bool counts = true);                 // for what the last instruction had to go through
     void   kill(const std::string& why);
     void   goOn(double until);
@@ -517,8 +593,15 @@ private:
     Went   call(Fiber& f, const Value& callee, const Value* self, int argc, const std::vector<int>* names, int drop);
     Went   enter(Fiber& f, const Value& fn, const Value* self, int argc, const std::vector<int>* names, int drop, bool makes);
     Went   fail(Fiber& f, const char* cls, const std::string& text);
+    Went   passed(Fiber& f);
+    Went   resume(Fiber& f, const Value& gen, Value sent, Gen::How how, int to, const Value* error);
+    Went   runs(Fiber& f);                                         // what wanted asks for
+    Went   yields(Fiber& f);
+    Went   ends(Fiber& f, Gen& g, Value result);
+    Went   gather(Fiber& f, size_t at);
+    bool   gathers(const std::string& fn) const;
+    void   shrink(Fiber& f, size_t frames);
     bool   isError(const Value& v, const char* cls) const;
-    const Special* special(const Value& of, int name) const;       // that the class of an object has under this name
     bool   ownWords(const Value& v, int depth = 0) const;
     Value  given(const Value& v) const;
     bool   setItem(const Value& of, const Value& at, const Value& to);
@@ -542,10 +625,13 @@ private:
     bool                                 joined_ = false;  // something has just begun to run beside the program: who comes next has to be found anew
     bool                                 stop_ = false;
     int                                  numbers_ = 0;             // of jobs and watches
+    int                                  count_of_fibers_ = 1;     // so many threads have been begun
     int                                  calls_   = -1;            // the code that calls something with no argument
     double                               scanned_ = 0.0;           // edges up to here have been seen
     mutable std::vector<const Object*>   around_;                   // the lists around what is being written just now
     int                                  within_  = 0;             // so many built-in functions wait for one of the program's
+    static constexpr int                 kMostWithin = 40;           // functions of the program in built-in ones, in functions of the program ...
+    size_t                               floor_   = 0;             // the frames below this one wait for the last of them
     Fiber*                               now_     = nullptr;       // whose instruction it is
     double                               since_   = -1.0;          // when the present instruction called the first of them; -1: it has not
     std::uint64_t                        taken_ = 0, allowed_ = 0; // bytes made since they were weighed, and that may be made until the next time
@@ -557,14 +643,19 @@ private:
 // ---- The compilers (python.cpp, sketch.cpp) and the libraries (library.cpp)
 bool compilePython(const std::string& text, Machine& m, ScriptError& error);
 bool compileSketch(const std::string& text, Machine& m, ScriptError& error);
+int  compileImport(const std::string& name, Machine& m, ScriptError& error);  // the code that imports a module, or -1
+int  compileAsk(const std::string& module, const std::string& function, int with, Machine& m, ScriptError& error);  // the code that calls one of a library's
+int  compileMore(const std::string& text, bool value, Machine& m, ScriptError& error);  // the code of what eval() or exec() is given, or -1
 bool        builtin(Machine& m, int name, Value& out);                      // print, len, digitalWrite ...
 bool        moduleNamed(Machine& m, const std::string& name, Value& out);
 std::string moduleHint(const Machine& m, const std::string& name);           // why there is none
 bool        moduleAttribute(Machine& m, const Module& mod, const std::string& name, Value& out);
+bool        moduleSet(Machine& m, const Module& mod, const std::string& name, const Value& to);
 void        moduleNames(const Machine& m, const Module& mod, std::vector<std::string>& names);
 bool        nativeAttribute(Machine& m, const Native& n, const std::string& name, Value& out);  // Pin.OUT
 bool        constantOf(const char* type, const std::string& name, int& number);
 NativeFn    methodOf(const Value& v, const std::string& name);
+void        methodNames(const Value& v, std::vector<std::string>& names);
 // A library that is written in Python itself (books.cpp). It runs in the machine like the program that uses it, and talks to
 // the circuit over the same wires. Its variables are its own: their names begin with its name and a colon.
 struct Book {
@@ -583,11 +674,18 @@ const std::vector<Book>& serialBooks();   // books_serial.cpp
 const std::vector<Book>& signalBooks();   // books_signals.cpp
 const std::vector<Book>& wireBooks();     // books_wires.cpp
 const std::vector<Book>& boardBooks();    // books_board.cpp
+const std::vector<Book>& standardBooks(); // books_standard.cpp
+const std::vector<Book>& zeroBooks();     // books_zero.cpp
+const std::vector<Book>& moreBooks();     // books_more.cpp
 const std::vector<const Book*>& sketchBooks();  // all that have a header
 const Book* bookNamed(const std::string& name, Language l);
 bool        packageNamed(const std::string& name, Language l);  // it only holds others: "luma" of luma.core.render
+const Book* halfOf(const std::string& module, Language l);      // of a module such as os: some of it is native, and the rest the book "_os"
+std::string nativeModule(const std::string& name, Language l);  // the usual name of one that is built in (os for uos); "": there is none
 bool        compileBook(const Book& b, Machine& m, ScriptError& error);     // with those that it uses itself
 constexpr int kBook = 1000;  // Module::id of one
+NativeFn    genMethod(const std::string& name);  // generators.cpp
+Did         nextOf(Call& c);
 // gadgets.cpp: what has to do with pins
 struct Entry {
     const char* name;
@@ -598,8 +696,19 @@ struct Entry {
 const std::vector<Entry>& gpiozeroEntries();
 const std::vector<Entry>& gpioEntries();
 const std::vector<Entry>& machineEntries();
+// extras.cpp, patterns.cpp
+const std::vector<Entry>& moreFunctions();
+NativeFn    moreMethod(const Value& v, const std::string& name);
+NativeFn    moreOfType(const Native& of, const std::string& name);           // str.maketrans, dict.fromkeys
+const std::vector<Entry>& moreMethods();
+const std::vector<Entry>& signalEntries();
+const std::vector<Entry>& microEntries();
+const std::vector<Entry>& gcEntries();
+const std::vector<Entry>& patternEntries();
+Did         ownNumber(Call& c);                                              // that of the thread that asks
 NativeFn    arduinoFunction(const std::string& name);
 NativeFn    gadgetMethod(const Gadget& g, const std::string& name);
+std::vector<std::string> gadgetNames();                                      // of all these methods
 NativeFn    gadgetCall(const Gadget& g);                                     // what pin() does; null: it cannot be called
 Did         gadgetAttribute(Machine& m, Fiber& f, Gadget& g, const std::string& name, Value& out);
 Did         gadgetSet(Machine& m, Fiber& f, Gadget& g, const std::string& name, const Value& v);
@@ -611,6 +720,19 @@ const std::vector<Entry>& wiresEntries();                                    // 
 const std::vector<Entry>& machinePorts();                                    // machine.I2C ...
 NativeFn    portMethod(const Gadget& g, const std::string& name);
 std::string portText(const Machine& m, const Gadget& g);                     // "": it has no words of its own
+// filing.cpp: files, os, io, json
+const std::vector<Entry>& osEntries();
+const std::vector<Entry>& osPathEntries();
+const std::vector<Entry>& ioEntries();
+const std::vector<Entry>& jsonEntries();
+const std::vector<Entry>& coreEntries();                                     // helpers.cpp: _core
+Did         fileOpen(Call& c);
+NativeFn    fileMethod(const std::string& name);
+bool        fileAttribute(Machine& m, const Gadget& g, const std::string& name, Value& out);
+bool        fileLine(Machine& m, Gadget& g, Value& out);               // the next one; false: there is none
+bool        isFile(const Value* v);
+bool        filePrint(Call& c, const Value& to, const std::string& s);       // false: an exception
+bool        specialFile(const Machine& m, const std::string& path, std::string& text);  // what Linux tells of a Raspberry Pi
 // serial.cpp. A frame: how many bits of data, + 16 with odd parity, 32 with even, + 256 for each stop bit.
 double      sendsBytes(Machine& m, int gpio, double baud, int frame, const std::string& s, double from, double now);  // when all are out
 size_t      cameIn(Machine& m, int port, double now);                        // so many bytes wait at this port
@@ -651,6 +773,8 @@ std::string decoded(const std::string& raw, const std::string& how, bool strict,
 bool        bytesIn(Call& c, const Value& v, std::string& raw, const char* what);
 // A function that waits: goes on to 'until' (or as far as it may now) and is called again; true: the time has come.
 bool        waits(Machine& m, Fiber& f, double until);
+// And one that waits for what another thread does: it is called again when there is news. True: so many seconds are over.
+bool        parks(Fiber& f, double most);
 
 // Python's operators.
 enum Operator { kAdd, kSub, kMul, kDiv, kFloor, kMod, kPow, kAnd, kOr, kXor, kShl, kShr, kLess, kLessEqual, kGreater, kGreaterEqual, kEqual, kNotEqual };

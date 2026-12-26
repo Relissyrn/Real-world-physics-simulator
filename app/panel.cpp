@@ -619,7 +619,7 @@ void App::drawHelp() {
         {L"Wheel  /  right drag", L"Zoom  /  move the sheet  " U_DOT L"  F: show all of it"},
         {L"Right click", L"What can be done with the part: scope, turn, copy, take away"},
         {L"Delete  /  Ctrl+D", L"Take what is picked away  /  the same once more"},
-        {L"G", L"Ready circuits, from an LED to a radio wave in a cable, and programs for the mini-computers"},
+        {L"G", L"Ready circuits, from an LED to a wave in a cable, and programs for mini-computers"},
         {L"Space  /  S", L"Pause and resume  /  a small step"},
         {L"R, nothing picked", L"Switches on afresh: everything uncharged and cold, broken parts whole"},
         {L"+  " U_MINUS L"  /  [  ]", L"Faster, slower  /  a shorter, a longer time on the scope"},
@@ -629,7 +629,7 @@ void App::drawHelp() {
         {L"U", L"Symbols as in Europe (IEC) or as in America"},
         {L"F5  /  Ctrl+Enter", L"Runs the program of the mini-computer that is picked"},
         {L"Ctrl+Z  /  Ctrl+Y", L"Undo  /  redo"},
-        {L"Ctrl+S  O  N  E", L"Save, open (or drop a .circuit file), a new sheet, the scope's data as CSV"},
+        {L"Ctrl+S  O  N  E", L"Save, open a circuit or a program (or drop it here), a new sheet, the scope's data as CSV"},
         {L"Ctrl+C  X  V", L"Copy, cut, paste  (as text, so a circuit fits in a message)"},
         {L"Tab  /  F11  /  L", L"The sheet alone, or everything  /  full screen  /  light or dark theme"},
         {L"Ctrl+=  /  -  /  0", L"Larger  /  smaller text  /  back to 100%"},
@@ -691,7 +691,8 @@ void App::drawHelp() {
     static const wchar_t kComputers[] =
         L"A Raspberry Pi 5, 4 or Zero 2 W, a Pico, an Arduino Uno or Nano and an ESP32 have their real pins, with the voltages they bear and "
         L"the currents they can give. Pick one to write its program: Python with gpiozero or RPi.GPIO on a Raspberry Pi, MicroPython or "
-        L"Arduino C++ on the others. It runs in step with the circuit, as fast as the real one would, and prints to the console under it.";
+        L"Arduino C++ on the others. It runs in step with the circuit, as fast as the real one would, and prints to the console under it. "
+        L"An Uno and a Nano can also run real machine code, and a Raspberry Pi the Python on this computer with all its packages.";
 
     // Wrapped paragraphs, measured first so the box fits its contents.
     struct Page {

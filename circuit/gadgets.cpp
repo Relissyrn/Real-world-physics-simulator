@@ -153,7 +153,11 @@ Did zToggle(Call& c) {
     for (int k = 0; k < channels(g); ++k) set(c.m, g, k, 1.0 - g.num[k], c.f.clock);
     return c.nothing();
 }
-Did zClose(Call& c) { return c.f.clock += kLibrary, unclaim(c.m, mine(c), c.f.clock), c.nothing(); }
+bool fed(const Gadget& g) { return g.thing == Thing::Output || g.thing == Thing::Pwm || g.thing == Thing::Rgb || g.thing == Thing::Motor || g.thing == Thing::Servo; }  // it can have a source
+Did  zClose(Call& c) {
+    if (fed(mine(c))) mine(c).call[0] = Value();
+    return c.f.clock += kLibrary, unclaim(c.m, mine(c), c.f.clock), c.nothing();
+}
 Did zEnter(Call& c) { return c.give(c.self); }
 // blink and pulse go on in the background, unless background=False.
 Did blink(Call& c, bool pulse) {
@@ -179,7 +183,7 @@ Did blink(Call& c, bool pulse) {
         if (c.yes(pulse ? 3 : faded ? 5 : 3, "background", true)) return c.nothing();
         c.f.stage = 1;
     }
-    if (c.m.hasJob(&g)) return waits(c.m, c.f, kForever), Did::Again;
+    if (c.m.hasJob(&g)) return parks(c.f, kForever), Did::Again;
     c.f.stage = 0;
     return c.nothing();
 }
@@ -949,35 +953,34 @@ Fiber* running(const Call& c) {
     return nullptr;
 }
 Did hJoin(Call& c) {
-    const double most = c.num(0, "timeout", kForever);
-    if (c.f.stage == 0) c.f.stage = 1, c.f.since = c.f.clock;
-    if (running(c) && !waits(c.m, c.f, c.f.since + most)) return Did::Again;
+    if (running(c) && !parks(c.f, c.num(0, "timeout", kForever))) return Did::Again;
     c.f.stage = 0;
     return c.nothing();
 }
 Did hAlive(Call& c) { return c.give(Value::of(running(c) != nullptr)); }
 Did hCancel(Call& c) {
-    if (Fiber* f = running(c)) f->done = true;
+    if (Fiber* f = running(c)) f->done = true, c.m.stir(c.f.clock);
     return c.nothing();
 }
-Did eSet(Call& c) { return mine(c).flag[0] = true, c.nothing(); }
+Did eSet(Call& c) { return mine(c).flag[0] = true, c.m.stir(c.f.clock), c.nothing(); }
 Did eClear(Call& c) { return mine(c).flag[0] = false, c.nothing(); }
 Did eIsSet(Call& c) { return c.give(Value::of(mine(c).flag[0])); }
 Did eWait(Call& c) {
-    const double most = c.num(0, "timeout", kForever);
-    if (c.f.stage == 0) c.f.stage = 1, c.f.since = c.f.clock;
-    if (!mine(c).flag[0] && !waits(c.m, c.f, c.f.since + most)) return Did::Again;
+    if (!mine(c).flag[0] && !parks(c.f, c.num(0, "timeout", kForever))) return Did::Again;
     c.f.stage = 0;
     return c.give(Value::of(mine(c).flag[0]));
 }
 Did kAcquire(Call& c) {
-    if (mine(c).flag[0]) {
-        if (c.n > 0 && !c.m.truth(c.pos[0])) return c.give(Value::of(false));
-        return waits(c.m, c.f, kForever), Did::Again;
-    }
+    const double most = c.num(1, "timeout", -1.0);
+    if (mine(c).flag[0] && c.yes(0, "blocking", true) && !parks(c.f, most < 0.0 ? kForever : most)) return Did::Again;
+    c.f.stage = 0;
+    if (mine(c).flag[0]) return c.give(Value::of(false));
     return mine(c).flag[0] = true, c.give(Value::of(true));
 }
-Did kRelease(Call& c) { return mine(c).flag[0] = false, c.nothing(); }
+Did kRelease(Call& c) {
+    if (!mine(c).flag[0]) return c.raise("RuntimeError", "release unlocked lock");
+    return mine(c).flag[0] = false, c.m.stir(c.f.clock), c.nothing();
+}
 
 // ---- Arduino ---------------------------------------------------------------------------------------------------------------------------------------------
 int aPin(const Call& c, int i) { return static_cast<int>(c.whole(i, nullptr, -1)); }
@@ -1311,13 +1314,13 @@ Did vWrite(Call& c) {
     Gadget&      g = mine(c);
     const double x = c.num(0, nullptr, 0.0);
     c.f.clock += c.m.pace.pin;
-    g.num[0] = x >= 544.0 ? x : g.num[1] + std::clamp(x, 0.0, 180.0) / 180.0 * (g.num[2] - g.num[1]);
+    g.num[0] = std::floor(x >= 544.0 ? x : g.num[1] + std::clamp(x, 0.0, 180.0) / 180.0 * (g.num[2] - g.num[1]));
     return aim(c, g), c.nothing();
 }
 Did vMicros(Call& c) { return c.f.clock += c.m.pace.pin, mine(c).num[0] = c.num(0, nullptr, 1500.0), aim(c, mine(c)), c.nothing(); }
 Did vRead(Call& c) {
     const Gadget& g = mine(c);
-    return c.give(Value::of(static_cast<long long>((g.num[0] - g.num[1]) / std::max(1.0, g.num[2] - g.num[1]) * 180.0 + 0.5)));
+    return c.give(Value::of(static_cast<long long>((std::floor(g.num[0]) + 1.0 - g.num[1]) * 180.0 / std::max(1.0, g.num[2] - g.num[1]))));  // (as the real one reckons: 1500 us are 92)
 }
 Did vDetach(Call& c) {
     Gadget& g = mine(c);
@@ -1630,6 +1633,11 @@ NativeFn arduinoFunction(const std::string& name) {
         if (name == k.name) return k.fn;
     return nullptr;
 }
+std::vector<std::string> gadgetNames() {
+    std::vector<std::string> all;
+    for (const auto& k : kMethods) all.push_back(k.name);
+    return all;
+}
 NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
     for (const auto& k : kMethods)
         if (k.thing == g.thing && name == k.name) return k.fn;
@@ -1637,7 +1645,7 @@ NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
         if (name == "close" || name == "__exit__") return zClose;
         if (name == "__enter__") return zEnter;
     }
-    return g.thing == Thing::Canvas ? canvasMethod(name) : portMethod(g, name);
+    return g.thing == Thing::Canvas ? canvasMethod(name) : g.thing == Thing::File ? fileMethod(name) : portMethod(g, name);
 }
 
 // ---- What can be asked of them -------------------------------------------------------------------------------------------------------------------------------------
@@ -1648,7 +1656,15 @@ Did      gadgetAttribute(Machine& m, Fiber& f, Gadget& g, const std::string& nam
     auto give = [&out](Value v) { return out = std::move(v), Did::Done; };
     auto oops = [&m](const char* cls, const std::string& s) { return m.thrown_ = m.exception(cls, s), Did::Raise; };
     if (is({"pin"}) && g.thing <= Thing::Servo) return give(m.str(pinName(m, g.pins[0])));
+    if (g.thing == Thing::File && fileAttribute(m, g, name, out)) return Did::Done;
     if (is({"closed"})) return give(Value::of(g.pins[0] < 0));
+    if (is({"values"}) && g.thing <= Thing::Distance) {  // one after the other, without end (books_zero.cpp)
+        const Value all = m.globals[static_cast<size_t>(m.name("_zero:_values"))];
+        if (all.nothing()) return Did::Unknown;
+        return m.callNow(f, all, {Value::of(static_cast<Object*>(&g))}, out) ? Did::Done : Did::Raise;
+    }
+    if (is({"source"}) && fed(g)) return give(g.call[0].nothing() ? Value::none() : g.call[0]);
+    if (is({"source_delay"}) && fed(g)) return give(g.call[1].nothing() ? Value::of(0.01) : g.call[1]);
     if (g.thing <= Thing::Distance && g.pins[0] < 0 && gadgetMethod(g, name) == nullptr) return oops("RuntimeError", "this " + std::string(g.name) + " is closed");
     switch (g.thing) {
         case Thing::Output: case Thing::Pwm:
@@ -1729,6 +1745,14 @@ Did gadgetSet(Machine& m, Fiber& f, Gadget& g, const std::string& name, const Va
     auto oops = [&m](const char* cls, const std::string& s) { return m.thrown_ = m.exception(cls, s), Did::Raise; };
     auto share = [&](double least, double& x) { return x = v.number() ? v.real() : std::nan(""), x >= least && x <= 1.0; };
     double x = 0.0;
+    if (is({"source"}) && fed(g)) {
+        const Value feed = m.globals[static_cast<size_t>(m.name("_zero:_feed"))];
+        if (feed.nothing()) return Did::Unknown;
+        g.call[0] = v;
+        if (!v.isNone() && !m.spawn(feed, {Value::of(static_cast<Object*>(&g)), v}, f.clock)) return oops("RuntimeError", "can't start new thread");
+        return Did::Done;
+    }
+    if (is({"source_delay"}) && fed(g) && v.number()) return g.call[1] = v, Did::Done;
     switch (g.thing) {
         case Thing::Output: case Thing::Pwm:
             if (is({"value"})) {
@@ -1803,6 +1827,7 @@ Did gadgetSet(Machine& m, Fiber& f, Gadget& g, const std::string& name, const Va
 
 std::string gadgetText(const Gadget& g) {
     std::string s;
+    if (g.thing == Thing::File) return std::string("<") + g.name + ">";
     for (int p : g.pins)
         if (p >= 0) s += (s.empty() ? " on pin " : ", ") + std::to_string(p);
     return std::string("<") + g.name + (g.pins[0] >= 0 ? s : "") + ">";

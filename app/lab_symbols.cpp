@@ -120,6 +120,7 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
     uint32_t     tone = 0xFFFFFF;
     if (broken) says = L"destroyed", tone = 0xFF7B72;
     else if (c && !on) says = L"no power", tone = 0xFFC14D;
+    else if (c && c->asks()) says = L"waits for you", tone = 0xFFC14D;
     else if (c && !c->translated()) says = L"mistake", tone = 0xFF7B72;
     else if (c && !c->mistake().text.empty()) says = L"stopped", tone = 0xFF7B72;
     else if (c && c->program().over()) says = L"ended";

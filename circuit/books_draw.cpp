@@ -670,6 +670,22 @@ class timedelta:
             s += ".%06d" % self.microseconds
         return s if self.days == 0 else "%d day%s, %s" % (self.days, "" if abs(self.days) == 1 else "s", s)
     def __repr__(self): return "datetime.timedelta(days=%d, seconds=%d, microseconds=%d)" % (self.days, self.seconds, self.microseconds)
+class tzinfo:
+    pass
+class timezone(tzinfo):
+    def __init__(self, offset, name=None): self._o, self._n = offset, name
+    def utcoffset(self, dt): return self._o
+    def dst(self, dt): return None
+    def _text(self):
+        s = abs(self._o._us) // 1000000
+        return ("-" if self._o._us < 0 else "+") + "%02d:%02d" % (s // 3600, s // 60 % 60)
+    def tzname(self, dt): return self._n or ("UTC" + self._text() if self._o else "UTC")
+    def __str__(self): return self.tzname(None)
+    def __repr__(self): return "datetime.timezone(" + repr(self._o) + ")" if self._o else "datetime.timezone.utc"
+    def __eq__(self, o): return isinstance(o, timezone) and self._o == o._o
+    def __hash__(self): return hash(self._o._us)
+timezone.utc = UTC = timezone(timedelta(0))
+MINYEAR, MAXYEAR = 1, 9999
 class date:
     def __init__(self, year, month, day):
         if not 1 <= month <= 12:
@@ -690,9 +706,22 @@ class date:
     def timetuple(self):
         k = self._key() + (0, 0, 0)
         return _time.struct_time(k[0:6] + (self.weekday(), _days(self.year, self.month, self.day) - _days(self.year, 1, 1) + 1, -1))
-    def strftime(self, format): return _time.strftime(format.replace("%f", "%06d" % getattr(self, "microsecond", 0)), self.timetuple())
+    def strftime(self, format):
+        z = getattr(self, "tzinfo", None)
+        format = format.replace("%z", z._text().replace(":", "") if z else "").replace("%Z", z.tzname(self) if z else "")
+        return _time.strftime(format.replace("%f", "%06d" % getattr(self, "microsecond", 0)), self.timetuple())
     def __format__(self, how): return self.strftime(how) if how else str(self)
     def isoformat(self): return "%04d-%02d-%02d" % (self.year, self.month, self.day)
+    @classmethod
+    def fromisoformat(cls, s):
+        if len(s) != 10 or s[4] != "-" or s[7] != "-":
+            raise ValueError("Invalid isoformat string: " + repr(s))
+        return cls(int(s[:4]), int(s[5:7]), int(s[8:]))
+    def isocalendar(self):
+        t = self.toordinal() - self.weekday() + 3
+        y = date.fromordinal(t).year
+        return y, (t - date(y, 1, 1).toordinal()) // 7 + 1, self.isoweekday()
+    def ctime(self): return _time.strftime("%a %b ", self.timetuple()) + "%2d " % self.day + _time.strftime("%H:%M:%S %Y", self.timetuple())
     def __str__(self): return self.isoformat()
     def __repr__(self): return "datetime.date(%d, %d, %d)" % self._key()
     def __eq__(self, o): return isinstance(o, date) and self._key() == o._key()
@@ -725,14 +754,37 @@ class datetime(date):
     @classmethod
     def now(cls, tz=None):
         t, n = _time.localtime(), _time.time()
-        return cls(t[0], t[1], t[2], t[3], t[4], t[5], int(n % 1 * 1000000))
-    today = now
+        d = cls(t[0], t[1], t[2], t[3], t[4], t[5], int(n % 1 * 1000000), UTC if tz else None)
+        return d.astimezone(tz) if tz else d
+    @classmethod
+    def today(cls): return cls.now()
     @classmethod
     def utcnow(cls): return cls.now()
     @classmethod
     def fromtimestamp(cls, n, tz=None):
-        us = round(n * 1000000)
-        return cls(1970, 1, 1) + timedelta(microseconds=us)
+        d = cls(1970, 1, 1, tzinfo=UTC if tz else None) + timedelta(microseconds=round(n * 1000000))
+        return d.astimezone(tz) if tz else d
+    @classmethod
+    def utcfromtimestamp(cls, n): return cls.fromtimestamp(n)
+    @classmethod
+    def fromisoformat(cls, s):
+        d, t, z = s[:10], s[11:], None
+        if t[-1:] == "Z":
+            t, z = t[:-1], UTC
+        for sign in "+-":
+            if sign in t:
+                t, _, o = t.partition(sign)
+                o = timedelta(hours=int(o[:2]), minutes=int(o[-2:]) if len(o) > 2 else 0)
+                z = timezone(o if sign == "+" else -o)
+        d = date.fromisoformat(d)
+        p = t.partition(".")
+        hms = [int(x) for x in p[0].split(":")] if t else []
+        return cls(d.year, d.month, d.day, *(hms + [0, 0, 0])[:3], int((p[2] + "000000")[:6]), z)
+    def utcoffset(self): return self.tzinfo.utcoffset(self) if self.tzinfo else None
+    def tzname(self): return self.tzinfo.tzname(self) if self.tzinfo else None
+    def astimezone(self, tz=None):
+        tz = tz or UTC
+        return (self - (self.utcoffset() or timedelta(0)) + tz.utcoffset(self)).replace(tzinfo=tz)
     @classmethod
     def combine(cls, d, t): return cls(d.year, d.month, d.day, t.hour, t.minute, t.second, t.microsecond)
     @classmethod
@@ -762,21 +814,29 @@ class datetime(date):
     def _key(self): return (self.year, self.month, self.day, self.hour, self.minute, self.second, self.microsecond)
     def _us(self): return ((_days(self.year, self.month, self.day) * 24 + self.hour) * 60 + self.minute) * 60000000 + self.second * 1000000 + self.microsecond
     def timetuple(self): return _time.struct_time(self._key()[0:6] + (self.weekday(), _days(self.year, self.month, self.day) - _days(self.year, 1, 1) + 1, -1))
-    def timestamp(self): return self._us() / 1000000 - _ZERO * 86400
+    def timestamp(self): return (self._us() - (self.tzinfo.utcoffset(self)._us if self.tzinfo else 0)) / 1000000 - _ZERO * 86400
     def date(self): return date(self.year, self.month, self.day)
     def time(self): return time(self.hour, self.minute, self.second, self.microsecond)
     def replace(self, **k):
-        v = dict(zip(("year", "month", "day", "hour", "minute", "second", "microsecond"), self._key()))
+        v = dict(zip(("year", "month", "day", "hour", "minute", "second", "microsecond"), self._key()), tzinfo=self.tzinfo)
         v.update(k)
         return datetime(**v)
-    def isoformat(self, sep="T"): return "%04d-%02d-%02d" % self._key()[0:3] + sep + "%02d:%02d:%02d" % self._key()[3:6] + (".%06d" % self.microsecond if self.microsecond else "")
+    def isoformat(self, sep="T", timespec="auto"):
+        t = "%02d:%02d:%02d" % self._key()[3:6]
+        t = t[:5] if timespec == "minutes" else t + ".%03d" % (self.microsecond // 1000) if timespec == "milliseconds" else t + (".%06d" % self.microsecond if self.microsecond and timespec != "seconds" else "")
+        return "%04d-%02d-%02d" % self._key()[0:3] + sep + t + (self.tzinfo._text() if self.tzinfo else "")
     def __str__(self): return self.isoformat(" ")
-    def __repr__(self): return "datetime.datetime(" + ", ".join([str(x) for x in self._key()[0:7 if self.microsecond else 6 if self.second else 5]]) + ")"
+    def __repr__(self): return "datetime.datetime(" + ", ".join([str(x) for x in self._key()[0:7 if self.microsecond else 6 if self.second else 5]]) + (", tzinfo=" + repr(self.tzinfo) if self.tzinfo else "") + ")"
     def __add__(self, o):
         us = self._us() + o._us
         n, s = us // 86400000000, us // 1000000 % 86400
-        return datetime(*_date(n), s // 3600, s // 60 % 60, s % 60, us % 1000000)
-    def __sub__(self, o): return self + -o if isinstance(o, timedelta) else timedelta(microseconds=self._us() - o._us())
+        return datetime(*_date(n), s // 3600, s // 60 % 60, s % 60, us % 1000000, self.tzinfo)
+    def __sub__(self, o):
+        if isinstance(o, timedelta):
+            return self + -o
+        if (self.tzinfo is None) != (o.tzinfo is None):
+            raise TypeError("can't subtract offset-naive and offset-aware datetimes")
+        return timedelta(microseconds=self._us() - o._us() - (self.utcoffset()._us - o.utcoffset()._us if self.tzinfo else 0))
 )py", nullptr},
 };
 

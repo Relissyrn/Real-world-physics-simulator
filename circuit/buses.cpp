@@ -443,7 +443,7 @@ public:
             if (block_) {
                 if (m.pins.seen() < block_->ends) return false;
                 f.clock = std::max(f.clock, block_->ends);
-                if (block_->done && !block_->failed) at_ += block_->bytes.size();
+                if (block_->done && !block_->failed) at_ += block_->bytes.size(), comes(block_->back);
                 else slow_ = true;  // (the circuit has become another one meanwhile: once more, over the wires)
                 block_.reset(), mark_ = at_, since_ = f.clock;
             }
@@ -468,7 +468,7 @@ public:
     }
 
 protected:
-    using Give = void (*)(Listener& l, int byte, double t);
+    using Give = int (*)(Listener& l, int byte, double t);
     virtual void begins(Machine& m, Fiber& f) = 0;
     virtual bool byte(Machine& m, Fiber& f) = 0;     // the next one over the wires: ++at_ when it is through; false: once more later
     virtual bool ends(Machine& m, Fiber& f) = 0;
@@ -476,10 +476,13 @@ protected:
     virtual Give gives() const = 0;
     virtual bool known(const Machine& m) const { return (void)m, true; }    // what comes back meanwhile is known, too
     virtual int  third() const { return -1; }        // the pin where it comes back
+    virtual double lead() const { return 0.0; }      // s before the first of them begins
     virtual void besides(Machine& m, std::vector<Listener*>& who) const { (void)m, (void)who; }  // who takes it in without being meant
     virtual int  heard(size_t k) const { return static_cast<unsigned char>(out[k]); }  // what they should take byte k for
     virtual int  way() const { return 0; }           // another way to send: what has been proven does not hold for it
     virtual void skips(Machine& m, Fiber& f, size_t bytes) { (void)m, (void)f, (void)bytes; }  // so many are handed over
+    virtual void comes(const std::string& back) { (void)back; }             // what a chip that replies has said to them
+    virtual bool same(size_t k, int back, int driven) const { return (void)k, (void)back, (void)driven, true; }  // for byte k this has come over the wires
     static void put(Machine& m, int gpio, bool high, double at) {
         if (gpio >= 0 && m.pins.output(gpio, high, at)) m.acted(at);
     }
@@ -497,6 +500,7 @@ private:
         bool                   failed = false, done = false;
         int                    hub = 0;
         std::string            bytes;  // (as the others take them)
+        std::string            back;
         std::vector<Listener*> who, besides;
     };
     bool trusted(Machine& m, const std::vector<Listener*>& who, double now) {
@@ -509,10 +513,14 @@ private:
         // Has each of them understood what has gone over the wires since the last block?
         if (at_ <= mark_) return false;
         for (const Listener* one : who) {
-            size_t k = at_;
-            for (auto n = h->notes.rbegin(); n != h->notes.rend() && n->at >= since_; ++n)
-                if (n->who == one && (k == mark_ || heard(--k) != n->byte)) return false;
-            if (k != mark_) return false;
+            size_t k     = at_;
+            int    drove = one->replies() ? 0 : 1;  // (and has the computer had its answer?)
+            for (auto n = h->notes.rbegin(); n != h->notes.rend() && n->at >= since_; ++n) {
+                if (n->who != one) continue;
+                if (k == mark_ || heard(--k) != n->byte || !same(k, n->back, n->driven)) return false;
+                drove |= n->driven;
+            }
+            if (k != mark_ || !drove) return false;
         }
         if (!l) {
             if (bus_.links.size() > 15) bus_.links.erase(bus_.links.begin());
@@ -525,7 +533,7 @@ private:
         const auto   b = std::make_shared<Block>();
         const size_t n = std::min(out.size() - at_, std::max<size_t>(1, static_cast<size_t>(most_ / each_)));
         for (size_t k = at_; k < at_ + n; ++k) b->bytes += static_cast<char>(heard(k));
-        b->who = who, besides(m, b->besides), b->begins = f.clock, b->each = each_, b->ends = f.clock + each_ * static_cast<double>(n), b->hub = m.pins.hub()->id;
+        b->who = who, besides(m, b->besides), b->begins = f.clock + lead(), b->each = each_, b->ends = b->begins + each_ * static_cast<double>(n), b->hub = m.pins.hub()->id;
         skips(m, f, n);
         const Give give = gives();
         PinHost&   pins = m.pins;
@@ -540,7 +548,10 @@ private:
                 if (!b->failed) l->told = b->ends;
             for (size_t k = 0; k < b->bytes.size() && !b->failed; ++k)
                 for (const auto* all : {&b->who, &b->besides})
-                    for (Listener* l : *all) give(*l, static_cast<unsigned char>(b->bytes[k]), b->begins + b->each * static_cast<double>(k + 1));
+                    for (Listener* l : *all) {
+                        const int back = give(*l, static_cast<unsigned char>(b->bytes[k]), b->begins + b->each * static_cast<double>(k + 1));
+                        if (all == &b->who && l->replies()) b->back += static_cast<char>(back);
+                    }
         });
         m.acted(f.clock);
         f.clock = b->ends, block_ = b;
@@ -610,18 +621,25 @@ private:
         for (Listener* l : m.pins.at(w_.clock))
             if (l->shifts() && !l->chosen() && std::find(there.begin(), there.end(), l) != there.end()) who.push_back(l);
     }
-    Give gives() const override { return [](Listener& l, int byte, double t) { l.swaps(byte, t); }; }
+    Give gives() const override { return [](Listener& l, int byte, double t) { return l.swaps(byte, t); }; }
     bool known(const Machine& m) const override { return w_.in < 0 || m.pins.quick(w_.in, each_); }
     int  third() const override { return w_.in; }
-    int  heard(size_t k) const override {
-        const int b = static_cast<unsigned char>(out[k]);
+    double lead() const override { return (w_.mode & 1) == 0 && !shown_ ? h_ : 0.0; }  // (its first bit stands before the clock moves)
+    int turned(char c) const {  // the first bit is the highest one for a chip
+        const int b = static_cast<unsigned char>(c);
         int       r = 0;
         for (int i = 0; i < 8; ++i) r |= (b >> i & 1) << (7 - i);
         return w_.lowest ? r : b;
     }
+    int  heard(size_t k) const override { return turned(out[k]); }
+    bool same(size_t k, int back, int driven) const override { return w_.in < 0 || (k < got.size() && ((turned(got[k]) ^ back) & driven) == 0); }
+    void comes(const std::string& back) override {
+        if (w_.in < 0 || back.size() > got.size()) return;
+        for (size_t k = 0; k < back.size(); ++k) got[got.size() - back.size() + k] = static_cast<char>(turned(back[k]));
+    }
     int  way() const override { return w_.mode + (w_.lowest ? 4 : 0); }
     void skips(Machine& m, Fiber& f, size_t bytes) override {
-        const bool high = w_.in >= 0 && m.pins.level(w_.in, f.clock);  // (nobody who answers takes the short cut)
+        const bool high = w_.in >= 0 && m.pins.level(w_.in, f.clock);  // (if nobody answers)
         got.append(bytes, high ? '\xff' : '\0'), shown_ = false;
     }
     bool of(size_t k, int bit) const { return ((static_cast<unsigned char>(out[k]) >> (w_.lowest ? bit : 7 - bit)) & 1) != 0; }
@@ -658,7 +676,7 @@ private:
         return waits(m, f, until_);
     }
     bool meant(Machine& m, std::vector<Listener*>& who) const override { return who = m.pins.at(w_.gpio), true; }
-    Give gives() const override { return [](Listener& l, int byte, double t) { l.hears(byte, t); }; }
+    Give gives() const override { return [](Listener& l, int byte, double t) { return l.hears(byte, t), 0; }; }
     int  way() const override { return static_cast<int>(w_.high[1] * 1e9); }
 
     Pulses w_;

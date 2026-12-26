@@ -570,7 +570,7 @@ void Lab::drawBar() {
     });
     if (!narrow) {
         link(right, ly, {wBar, 25, 0}, L"Save", [this] { saveDialog(false); }, L"Saves the circuit as a small text file.", L"Ctrl+S");
-        link(right, ly, {wBar, 26, 0}, L"Open", [this] { openDialog(); }, L"Opens a circuit. You can also drop the file on the window.", L"Ctrl+O");
+        link(right, ly, {wBar, 26, 0}, L"Open", [this] { openDialog(); }, L"Opens a circuit, or a program (.ino, .py, .hex) for the computer that is picked. You can also drop the file on the window.", L"Ctrl+O");
     }
     if (!tight) {
         link(right, ly, {wBar, 27, 0}, L"New", [this] { newCircuit(); }, L"An empty sheet. Ctrl+Z brings this circuit back.", L"Ctrl+N");

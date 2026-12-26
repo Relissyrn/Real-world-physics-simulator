@@ -10,6 +10,9 @@ constexpr size_t kUndoMost = 200, kUndoBytes = 250u << 20;
 constexpr double kReview   = 0.5;    // s between two looks at what is wrong
 
 constexpr wchar_t kFileKinds[] = L"Circuits (*.circuit)\0*.circuit\0All files\0*.*\0";
+constexpr wchar_t kOpenKinds[] = L"Circuits and programs\0*.circuit;*.ino;*.py;*.hex\0Circuits (*.circuit)\0*.circuit\0Programs (*.ino, *.py, *.hex)\0*.ino;*.py;*.hex\0All files\0*.*\0";
+
+}  // namespace
 
 bool readFile(const std::wstring& path, std::string& bytes) {
     FILE* f = openFile(path, L"rb");
@@ -27,8 +30,6 @@ bool writeFile(const std::wstring& path, const std::string& bytes) {
     const bool ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
     return fclose(f) == 0 && ok;
 }
-
-}  // namespace
 
 std::wstring labValue(double v, const char* unit, int digits, bool trim) { return fromUtf8(ckt::showValue(v, unit, digits, trim)); }
 
@@ -101,7 +102,15 @@ void App::openCircuit(const std::wstring& path) {
     if (labOpen_) lab_->openFile(path);  // (else the mouse holds something)
 }
 
-Lab::Lab(App& app) : a_(app) { now_ = nowSeconds(); }
+Lab::Lab(App& app) : a_(app) {
+    now_ = nowSeconds();
+    live_.doors = &door_;
+}
+void Lab::afresh() {
+    live_       = ckt::Live();
+    live_.doors = &door_;
+    door_.circuit(run_);
+}
 
 void Lab::discard() {
     safeRelease(field_.bitmap);
@@ -133,6 +142,7 @@ void Lab::values() {
     for (auto it = picked_.begin(); it != picked_.end();) it = sheet_.part(*it) < 0 && sheet_.wire(*it) < 0 ? picked_.erase(it) : std::next(it);
     ++version_;
     look();
+    bringCode();
     live_.update(sheet_);
     changedAt_ = nowSeconds();
     reviewAt_  = std::min(reviewAt_, changedAt_ + 0.15);
@@ -153,7 +163,7 @@ void Lab::undoRedo(bool redo) {
     picked_ = std::move(b.picked);
     run_    = b.run;
     group_.clear();
-    if (other) live_ = ckt::Live(), watchTime();
+    if (other) afresh(), watchTime();
     changed();
     if (other) fit();
     a_.showNotice((redo ? L"Done again: " : L"Undone: ") + b.what);
@@ -172,7 +182,7 @@ void Lab::load(ckt::Sheet s, const std::wstring& what) {
     file_.clear();
     group_.clear();
     codeFocus_ = false;
-    live_      = ckt::Live();
+    afresh();
     markA_ = markB_ = heldEnd_ = -1.0;
     paused_                    = false;
     for (Range& r : ranges_) r = Range{};
@@ -181,6 +191,7 @@ void Lab::load(ckt::Sheet s, const std::wstring& what) {
     flows_.clear(), stress_.clear(), shafts_.clear(), netShown_.clear();
     top_ = 1e-3, strongest_ = 0.0;
     codeFor_ = consoleFor_ = 0;
+    refused_.clear();
     watchTime();
     tab_ = std::clamp(static_cast<int>(sheet_.option("tab", 0.0)), 0, static_cast<int>(kTabs) - 1);
     xy_    = sheet_.option("xy", 0.0) > 0.5;
@@ -196,7 +207,10 @@ void Lab::newCircuit() {
 
 // ---- Time ------------------------------------------------------------------------------------------------------------------
 void Lab::restart() {
+    bringCode();
     live_.restart();
+    for (const ckt::Part& p : sheet_.parts)
+        if (ckt::isBoard(p.is) && ckt::lacksCode(p) && !builder_.works(p.id)) build(p, false);
     log_.clear();
     markA_ = markB_ = heldEnd_ = -1.0;
     reviewAt_                  = 0.0;
@@ -269,6 +283,7 @@ void Lab::frame(double dt) {
         if (a_.mouseInside_) aim(a_.mouseX_, a_.mouseY_);  // (what is under a mouse at rest changes too)
         else hover_ = Id{}, under_ = Under{};
     }
+    if (!held()) built();
     const bool runs = !paused_ && !gallery_ && live_.error().empty();  // (behind the gallery nobody sees it)
     live_.gate(0.5 * speed_);  // (meters settle within half a second of yours)
     if (runs) {
@@ -319,7 +334,7 @@ void Lab::frame(double dt) {
 
 bool Lab::animating() const {
     if (!paused_ && !gallery_ && live_.error().empty()) return true;
-    return edit_ || codeFocus_ || glides_ || (gallery_ && missing_) || nowSeconds() < chartAt_ + 0.1 || reviewAt_ < now_ + 1.0 || nowSeconds() < changedAt_ + 0.4 ||
+    return edit_ || codeFocus_ || glides_ || !builder_.idle() || (gallery_ && missing_) || nowSeconds() < chartAt_ + 0.1 || reviewAt_ < now_ + 1.0 || nowSeconds() < changedAt_ + 0.4 ||
            (showField_ && (field_.version != version_ || field_.next < static_cast<int>(field_.stretches.size())));
 }
 
@@ -332,6 +347,9 @@ void Lab::event(const ckt::Event& e) {
 
 // ---- Files -----------------------------------------------------------------------------------------------------------------
 bool Lab::openFile(const std::wstring& path) {
+    if (isFolder(path)) return openFolder(path);
+    if (isProgram(path)) return openProgram(path);
+    if (const ckt::Part* p = onlyPart(); p && ckt::isBoard(p->is) && !App::isCircuit(path)) return addFile(p->id, path);
     std::string bytes, error;
     if (!readFile(path, bytes)) {
         a_.showNotice(L"Could not open " + fileNameOf(path), true);
@@ -355,11 +373,11 @@ void Lab::openDialog() {
     OPENFILENAMEW      ofn{};
     ofn.lStructSize     = sizeof(ofn);
     ofn.hwndOwner       = a_.hwnd_;
-    ofn.lpstrFilter     = kFileKinds;
+    ofn.lpstrFilter     = kOpenKinds;
     ofn.lpstrFile       = file;
     ofn.nMaxFile        = MAX_PATH;
     ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
-    ofn.lpstrTitle      = L"Open a circuit";
+    ofn.lpstrTitle      = L"Open a circuit, or a program for the computer that is picked";
     ofn.Flags           = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     const bool ok       = GetOpenFileNameW(&ofn) != FALSE;
     a_.lastFrame_       = 0.0;  // (the dialog held the program)

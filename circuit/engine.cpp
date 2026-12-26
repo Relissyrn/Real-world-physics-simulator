@@ -89,6 +89,15 @@ bool Engine::build(int nets) {
     leak_.assign(nets + 1, kLeak);
     for (int i = 1; i <= nets; ++i)
         if (root(i) == i) leak_[i] = 1.0;
+    // (A computer that floats is measured from its own ground, not from a pin that goes up and down.)
+    for (auto& d : devices_) {
+        int at = 0;
+        if (d->anchors())
+            for (int k = 0; k < d->pins && at == 0; ++k) at = root(rows_[d->base + k]);
+        const bool here = at > 0 && leak_[at] == 1.0;
+        if (here) leak_[at] = kLeak;
+        d->anchor(here);
+    }
     lu_.clear(tooLarge() ? 0 : n_);
     acLu_.clear(lu_.size());
     diagonal_.assign(nets + 1, 0);
@@ -356,7 +365,10 @@ bool Engine::step(double until) {
     }
     for (auto& d : devices_) d->finest = finest;
     // Programs that need not look at anything before they act can say now when that will be.
-    for (const Acting& p : agents_) limit = std::min(limit, std::max(p.agent->run(View{}, limit), t_ + tiny));
+    for (const Acting& p : agents_) {
+        limit = std::min(limit, std::max(p.agent->run(View{}, limit), t_ + tiny));
+        if (p.agent->waits() && p.agent->clock() <= t_ + tiny) return false;
+    }
     double h      = jump_ ? finest : std::clamp(next_, soft_ ? 0.0 : finest, longest);
     double end    = limit;
     double grow   = 1.0;
