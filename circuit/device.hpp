@@ -167,7 +167,8 @@ enum Seen {
     kSpeedRpm,  // of a motor
     kInductance, kResistance, kCapacitance, kCoupling,  // of a part that follows from its shape, or whose value changes
     kLevel,     // a chip's output: 0, 1; a computer: 1 while it is on
-    kCharge     // of a battery: 0 to 1
+    kCharge,    // of a battery: 0 to 1
+    kAngle2, kSpeed1, kSpeed2, kTorque1, kTorque2, kUpright  // of a double pendulum: rad (both arms from hanging straight down), rad/s, N m; s: since when it stands on its head
 };
 
 // How hot a part gets: the small inside, where the heat is made, and the case that the air cools.
@@ -200,6 +201,7 @@ public:
     bool        curved  = false;  // f or q is not a straight line: Newton's method needs more than one round
     double      ambient = 25.0;   // °C: the air around it
     double      finest  = 0.0;    // s: changes quicker than this are jumps (set by the engine)
+    int         jumped  = 0;      // what made it jump last, 1 to 127, such as a pin and which way: for each the engine remembers how it went; 0: it does not say
     bool        burnt   = false;
     std::string fault;            // what became of it, in words
 
@@ -218,6 +220,7 @@ public:
     virtual double  nextBreak(double) const { return kNever; }  // when it will next jump by itself
     virtual double  longestStep() const { return kNever; }
     virtual double  crossing(const View&) { return kNever; }  // when it noticed something in this step that makes it jump
+    virtual double  slack() const { return 1e-10; }           // s: so much later it may hear of that (a gate passes it on within 10 ns: that is exact)
     virtual bool    digital(int pin) const { return (void)pin, false; }  // this terminal only tells high from low
     virtual bool    accept(const View&, const double*) { return false; }  // the step counts (its currents); true: it jumps now
     virtual bool    settle(const View&) { return false; }     // at rest: takes the state that suits the voltages; true: it was another
@@ -229,6 +232,7 @@ public:
     virtual double  celsius() const { return ambient; }       // its hottest place
     virtual double  seen(Seen) const { return 0.0; }
     virtual void    inherit(const Device&) {}                 // the circuit was changed: goes on from where the old one was
+    virtual void    hold(int what, double x, double y) { (void)what, (void)x, (void)y; }  // a hand pulls something of it towards this place (its own steps of the grid); 0: lets go
     virtual void    join(Hub&) {}                             // where it meets those that it talks to over a bus
     virtual void    wired(const std::vector<char>&) {}        // which of its terminals a wire leads to
     virtual const Screen* screen() const { return nullptr; }  // what it shows, if it is a display

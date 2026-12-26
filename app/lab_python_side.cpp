@@ -18,8 +18,8 @@ import importlib.util
 from collections import deque
 from importlib.machinery import ModuleSpec
 
-HELLO, CALL, GET, SET, IMPORT, HELP, PRINT, BEGIN, LIVES, END, WAIT, WAKE, DONE, OVER, GONE, KNOWS, STOPPED = range(17)
-THING, FUNCTION, BUFFER, LIST, METHOD, FAULT = range(6)
+HELLO, CALL, GET, SET, IMPORT, HELP, PRINT, BEGIN, LIVES, END, WAIT, WAKE, DONE, OVER, GONE, KNOWS, STOPPED, NETS = range(18)
+THING, FUNCTION, BUFFER, LIST, METHOD, FAULT, ARRAY, KIND = range(8)
 
 _in, _out = (msvcrt.open_osfhandle(int(h), way | os.O_BINARY) for h, way in zip(os.environ.pop("DP_LINK").split(","), (os.O_RDONLY, os.O_WRONLY)))
 _events = os.dup(0)  # (While one thread waits for what comes in there, nobody else may even ask what kind of file it is: that would wait too.)
@@ -165,7 +165,20 @@ def _trip(s, data):
             _let(t.turn)
             break
     a, s.answer = s.answer, None
+    if len(a) > 6:
+        _written(a[6])
     return a
+
+
+def _written(files):  # by the lab's libraries: a photo, say
+    for name, data in files.items():
+        path = os.path.join(_folder, name)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with _files.open(path, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            print("(%s could not be written: %s)" % (name, e.strerror))
 
 
 def _let(lock):
@@ -210,7 +223,8 @@ def _do(thing, name, args, names):  # calls something of the lab's
 
 
 # ---- Values ----------------------------------------------------------------------------------------------------------------------
-_PLAIN = frozenset((int, float, str, bool, bytes, type(None)))
+_PLAIN = frozenset((int, float, str, bool, bytes, complex, type(None)))
+_NUMBERS = frozenset("bool int8 uint8 int16 uint16 int32 uint32 int64 uint64 float16 float32 float64 complex64 complex128".split())
 _functions = {}
 
 
@@ -239,15 +253,19 @@ def _give(x, lent=None):
         return (..., LIST, y)
     if isinstance(x, dict):
         return {_give(k): _give(v) for k, v in x.items()}
-    if t.__module__ == "numpy":
-        if getattr(x, "ndim", 0) == 0:
+    if t.__module__ == "numpy" and hasattr(x, "tobytes"):
+        if x.ndim == 0:
             return x.item()
         if x.dtype == "uint8" and x.ndim == 1:
             if lent is None:
                 return x.tobytes()
             lent.append(x)
             return (..., BUFFER, x.tobytes())
-        return x.tolist()
+        if x.dtype.name not in _NUMBERS or not x.dtype.isnative:
+            return x.tolist()
+        if lent is not None:
+            lent.append(x)
+        return (..., ARRAY, x.dtype.name, x.shape, x.tobytes())
     if isinstance(x, (bytearray, memoryview)) or t.__name__ == "array":
         if lent is None:
             return bytes(x)
@@ -266,6 +284,15 @@ def _give(x, lent=None):
         return _picture(x)
     if t.__module__.startswith("torch") and hasattr(x, "tolist"):
         return _give(x.tolist())
+    kind = getattr(x, "__name__", "") if t is type and x.__module__ == "numpy" else x.name if t.__module__.startswith("numpy") and hasattr(x, "itemsize") else ""
+    if kind in _NUMBERS or kind == "bool_":  # np.uint8 or a.dtype
+        return (..., KIND, kind.rstrip("_"), t is not type)
+    if isinstance(x, os.PathLike):
+        return os.fspath(x).replace("\\", "/")
+    if callable(getattr(x, "write", None)) and t is not type:  # a file, or whatever is like one
+        x = _ask(HELP, "_Far", (_give(x.write),))
+        _recent.append(x)
+        return (..., THING, x._id)
     if callable(x):
         n = _number()
         _functions[n] = x
@@ -280,9 +307,11 @@ def _picture(x):  # one of the real Pillow's becomes one of the lab's
     if hasattr(x, "tobytes"):
         if x.mode not in ("1", "L", "RGB"):
             x = x.convert("RGB")
-        x = _ask(IMPORT, "PIL.Image").frombytes(x.mode, x.size, x.tobytes())
+        make = _in_lab("PIL.Image", "frombytes")
+        got, x = _raw(make._id, (x.mode, x.size, x.tobytes()), None), object.__new__(Thing)
+        _adopt(x, got[2])
     elif "Font" in type(x).__name__:  # (the lab has one font only)
-        x = _ask(IMPORT, "PIL.ImageFont").load_default()
+        x = _in_lab("PIL.ImageFont", "load_default")()
     else:
         raise TypeError("the lab cannot take a value of the type " + type(x).__name__)
     _recent.append(x)  # (it must be there until it has been used)
@@ -309,7 +338,8 @@ def _restore(x, now):  # the lab has changed what it was lent
         y.frombytes(now)
         x[:] = y
     elif type(x).__module__ == "numpy":
-        x[:] = list(now)
+        import numpy
+        x[...] = numpy.frombuffer(now, x.dtype).reshape(x.shape)
     else:
         x[:] = now
 
@@ -338,6 +368,14 @@ def _marked(v):
         return bytearray(v[2])
     if what == FUNCTION:
         return _functions.get(v[2])
+    if what == ARRAY:
+        import numpy
+        x = numpy.frombuffer(bytearray(v[4]), v[2]).reshape(v[3])
+        return x if v[3] else x[()]
+    if what == KIND:
+        import numpy
+        x = getattr(numpy, "bool_" if v[2] == "bool" else v[2])
+        return numpy.dtype(x) if v[3] else x
     cls, args = v[2], _take(v[3])
     if type(cls) is str:
         return struct.error(*args) if cls == "struct.error" else getattr(builtins, cls, RuntimeError)(*args)
@@ -376,6 +414,9 @@ def _thing(id, sort, name, of):
                 k = _marked(of) if type(of) is tuple else Thing
             x = object.__new__(k)
         _adopt(x, id)
+        if name == "Image" and sort == "object" and "PIL" not in Finder.names:  # one of the lab's Pillow becomes one of the real
+            from PIL import Image
+            return Image.frombytes(x.mode, x.size, x.tobytes())
     else:
         _counts[id] += 1
     return x
@@ -411,7 +452,8 @@ class Kind(type):  # of the lab's classes
     def __getattr__(cls, name):
         if name.startswith("__") or type.__getattribute__(cls, "_of") is None:
             raise AttributeError("type object '%s' has no attribute '%s'" % (cls.__name__, name))
-        return _ask(GET, (..., THING, cls._of), name)
+)py",
+R"py(        return _ask(GET, (..., THING, cls._of), name)
 
 
 class Thing(metaclass=Kind):  # something that is in the lab
@@ -472,8 +514,7 @@ class Thing(metaclass=Kind):  # something that is in the lab
     def __iter__(self):
         return _help("iter", self)
 
-)py",
-R"py(    def __next__(self):
+    def __next__(self):
         return _help("next", self)
 
     def __getitem__(self, k):
@@ -495,15 +536,32 @@ R"py(    def __next__(self):
         return bool(_help("_leave", self))
 
     def __eq__(self, other):
+        if type(self).__name__ == "numpy.ndarray":
+            return _help("_op", "eq", self, other)
         return self is other or (isinstance(other, Thing) and _help("_same", self, other))
 
-    def __lt__(self, other):
-        return _help("_less", self, other)
+    def __ne__(self, other):
+        return _help("_op", "ne", self, other) if type(self).__name__ == "numpy.ndarray" else not self == other
 
-    def __add__(self, other):
-        return _help("_add", self, other)
+    def __float__(self):
+        return _help("float", self)
+
+    def __int__(self):
+        return _help("int", self)
 
     __hash__ = object.__hash__
+
+
+def _operator(name, turned=False):
+    def f(self, other=None):
+        return _help("_op", name, other, self) if turned else _help("_op", name, self, other)
+    return f
+
+
+for _name in "add sub mul truediv floordiv mod pow matmul and or xor lshift rshift lt le gt ge neg invert abs".split():
+    setattr(Thing, "__%s__" % _name, _operator(_name))
+    if _name not in ("lt", "le", "gt", "ge", "neg", "invert", "abs"):
+        setattr(Thing, "__r%s__" % _name, _operator(_name, True))
 
 
 class Function:  # one of the lab's
@@ -517,8 +575,12 @@ class Function:  # one of the lab's
         return "<function %s of the lab>" % self.__name__
 
 
-def _key(k):
-    return slice(k.start, k.stop, k.step) if isinstance(k, slice) else k
+def _key(k):  # what stands in the brackets; the lab has to make its own slices
+    if type(k) is tuple:
+        return tuple([_key(x) for x in k])
+    if type(k) is slice:
+        return _ask(HELP, "slice", (_give(k.start), _give(k.stop), _give(k.step)))
+    return _ask(HELP, "_dots", ()) if k is ... else k
 
 
 def _raw(of, a, k):  # makes a new one; what comes back is only its number
@@ -542,12 +604,33 @@ def _raw(of, a, k):  # makes a new one; what comes back is only its number
 
 
 def _help(name, *args):
-    if name == "_item" or name == "_put" or name == "_cut":
-        k = args[1]
-        if type(k) is slice:
-            k = _ask(HELP, "slice", (k.start, k.stop, k.step))
-        return _ask(HELP, name, tuple([_give(x) for x in (args[0], k) + args[2:]]))
     return _ask(HELP, name, tuple([_give(x) for x in args]))
+
+
+_modules = {}
+
+
+def _in_lab(module, name):  # what its own library has under this name
+    if module not in _modules:
+        _modules[module] = _ask(IMPORT, module)
+    return _ask(GET, (..., THING, _modules[module].__dict__["_id"]), name)
+
+
+class Mapped:  # picamera2's MappedArray. Its array is a copy here, and goes back in the end
+    def __init__(self, request, stream, reshape=True, write=True):
+        self._of, self._write, self.array = (request, stream, reshape, write), write, None
+
+    def __enter__(self):
+        self._lab = _in_lab("picamera2", "MappedArray")(*self._of)
+        self._lab.__enter__()
+        self.array = self._lab.array
+        return self
+
+    def __exit__(self, *_):
+        if self._write and not isinstance(self.array, Thing):
+            _help("_fill", self._lab, self.array)
+        self._lab.__exit__(None, None, None)
+        self.array = None
 
 
 # ---- Its libraries --------------------------------------------------------------------------------------------------------------------
@@ -555,7 +638,7 @@ class Module(types.ModuleType):
     def __getattr__(self, name):
         if name == "__all__":
             return [n for n in _ask(HELP, "_names", ((..., THING, self._id),)) if n[:1] != "_"]
-        if name.startswith("__"):
+        if name.startswith("__") and name != "__version__":
             raise AttributeError(name)
         v = _ask(GET, (..., THING, self._id), name)
         if name.isupper() or isinstance(v, (Function, type)):  # (they stay as they are)
@@ -591,6 +674,8 @@ class Finder:
             return m
         m = _ask(IMPORT, spec.name)
         m.__dict__.update(__name__=spec.name, __file__="the lab's own library")
+        if spec.name.startswith("picamera2"):
+            m.__dict__["MappedArray"] = Mapped
         return m
 
     @staticmethod
@@ -617,7 +702,7 @@ class Canvas:  # luma's, for the real Pillow
 
 def _libraries(names):
     names = set(names) - {"datetime"} - set(getattr(sys, "stdlib_module_names", ()))
-    for package in ("PIL", "pynmea2"):  # (the real ones are better, if they are there)
+    for package in ("numpy", "PIL", "cv2", "onnxruntime", "tflite_runtime", "ai_edge_litert", "pynmea2"):  # (the real ones are better, if they are there)
         if importlib.util.find_spec(package) is not None:
             names = {n for n in names if n.split(".")[0] != package}
     for n in list(names):  # luma.core.render needs luma.core, and that luma
@@ -625,7 +710,9 @@ def _libraries(names):
             n = n.rpartition(".")[0]
             names.add(n)
     Finder.names = frozenset(names)
-    Finder.after = {"asyncio": _asyncio, "cv2": _cv2, "subprocess": _subprocess, "glob": _glob}
+    after = {"asyncio": _asyncio, "cv2": _cv2, "PIL.Image": _pil, "subprocess": _subprocess, "glob": _glob, "onnxruntime": _onnx, "tflite_runtime.interpreter": _lite,
+             "ai_edge_litert.interpreter": _lite}
+    Finder.after = {n: change for n, change in after.items() if n not in names}
     sys.meta_path.insert(0, Finder)
 
 
@@ -824,7 +911,8 @@ def _asyncio(asyncio):
                 left = None if end is None else end - _now()
                 woken = _ask(WAIT, left if alone else 0.005 if left is None else min(0.005, left))
                 got = super().select(0)
-                if woken or alone:
+)py",
+R"py(                if woken or alone:
                     break
             return got
 
@@ -857,34 +945,120 @@ def _asyncio(asyncio):
             asyncio.new_event_loop = asyncio.events.new_event_loop = Loop
 
 
-def _cv2(cv2):  # A Raspberry Pi in the lab does not look through this computer's own camera.
+def _cv2(cv2):  # Its windows are in the lab; and a Raspberry Pi there does not look through this computer's own camera.
+    def mine(name):
+        def f(*a, **k):
+            return _in_lab("cv2", name)(*a, **k)
+        f.__name__ = f.__qualname__ = name
+        return f
+    for name in ("imshow waitKey waitKeyEx pollKey namedWindow destroyWindow destroyAllWindows moveWindow resizeWindow setWindowTitle getWindowProperty setWindowProperty "
+                 "startWindowThread createTrackbar getTrackbarPos setTrackbarPos setTrackbarMax setTrackbarMin getMouseWheelDelta").split():
+        setattr(cv2, name, mine(name))
+
+    def setMouseCallback(windowName, onMouse, param=None):  # (param may be anything: it stays here)
+        _in_lab("cv2", "setMouseCallback")(windowName, onMouse if not callable(onMouse) else lambda event, x, y, flags, _: onMouse(event, x, y, flags, param))
+    cv2.setMouseCallback = setMouseCallback
     real = cv2.VideoCapture
 
     class VideoCapture:
         def __new__(cls, *a, **k):
-            return object.__new__(cls) if not a or isinstance(a[0], int) else real(*a, **k)
-
-        def isOpened(self):
-            return False
-
-        def read(self, image=None):
-            return False, None
-
-        def grab(self):
-            return False
-
-        def get(self, what):
-            return 0.0
-
-        def set(self, what, value):
-            return False
-
-        def open(self, *a):
-            return False
-
-        def release(self):
-            pass
+            films = a and not isinstance(a[0], int) and not str(a[0]).startswith("/dev/")
+            return real(*a, **k) if films else _in_lab("cv2", "VideoCapture")(*a, **k)
     cv2.VideoCapture = VideoCapture
+
+
+# ---- Neural networks -----------------------------------------------------------------------------------------------------------------------
+# Their runtimes compute with the widest vectors that there are here: in a cycle they do some times as much as on a Raspberry Pi.
+# And the lab shows what goes on in a network: for those who look it gets what went in, and works it out once more.
+_nets, _watched = [], [False]
+
+
+class Net:
+    __slots__ = ("number", "of", "model", "ports", "runs", "at", "takes", "feed", "told", "given")
+
+
+def _network(cls, name, source, feed):
+    begins, real, there = cls.__init__, getattr(cls, name), ctypes.windll.kernel32.IsProcessorFeaturePresent
+    more = 1.2 if there(41) else 0.8 if there(40) else 0.0  # AVX-512, AVX2: about so, by a MobileNet and what it is known to take on Raspberry Pis
+
+    def __init__(self, *a, **k):
+        begins(self, *a, **k)
+        n = self._dp_net = Net()
+        n.number, n.of, n.model, n.ports, n.runs, n.at, n.takes, n.feed, n.told, n.given = _number(), weakref.ref(self), source(*a, **k), None, 0, 0.0, 0.0, None, 0, False
+        _nets.append(n)
+
+    def run(self, *a, **k):
+        s, n = _me(), self._dp_net
+        begin = _used(s)
+        fed = feed(self, n, *a, **k)
+        used = _used(s)
+        s.mark += used - begin  # (what the lab wants to know costs the program no time)
+        at = _now(s)
+        try:
+            out = real(self, *a, **k)
+        finally:
+            s.base += more * max(0, _used(s) - used - 300000) * _slow  # (so much is needed for the call itself)
+        n.at = _now(s)
+        n.takes, n.feed = n.at - at, fed
+        n.runs += 1
+        return out
+    for f, was in ((__init__, begins), (run, real)):
+        f.__name__, f.__qualname__, f.__doc__, f.__wrapped__ = was.__name__, was.__qualname__, was.__doc__, was
+    cls.__init__ = __init__
+    setattr(cls, name, run)
+
+
+def _fed_lite(self, n):  # (what lies in its inputs may be gone after the run)
+    if n.ports is None:
+        n.ports = [(d["name"], d["index"], int(d["shape"].prod()) > 20000) for d in self.get_input_details()]
+    return {name: self.get_tensor(at) for name, at, large in n.ports if not large or _watched[0] or n.runs == 0}
+
+
+def _lite(m):
+    _network(m.Interpreter, "invoke", lambda model_path=None, model_content=None, *a, **k: model_path or model_content, _fed_lite)
+
+
+def _onnx(m):
+    _network(m.InferenceSession, "run", lambda path_or_bytes=None, *a, **k: path_or_bytes, lambda self, n, output_names=None, input_feed=None, *a, **k: input_feed)
+
+
+def _tell_nets(watch):  # (in a thread of its own)
+    _watched[0] = watch
+    gone, all = [n for n in _nets if n.of() is None], []
+    for n in gone:
+        _nets.remove(n)
+    for n in list(_nets):
+        if n.given and (n.told == n.runs or not watch):
+            continue
+        name, data, values = "", None, None
+        if not isinstance(n.model, (bytes, bytearray, memoryview)):
+            name = os.path.basename(os.fsdecode(n.model))
+        if not n.given:
+            n.given = True
+            if not name:
+                data = bytes(n.model)
+            elif os.path.getsize(n.model) < 40000000:
+                with _files.open(n.model, "rb") as f:
+                    data = f.read()
+            n.model = n.model if name else b""
+        runs, feed = n.runs, n.feed
+        if watch:
+            n.told = runs
+            if feed:
+                import numpy
+                values = [(k, x.dtype.name, x.shape, x.tobytes()) for k, x in ((k, numpy.asarray(x)) for k, x in feed.items()) if x.dtype.name in _NUMBERS and x.nbytes < 40000000]
+        all.append((n.number, name, data, runs, n.at, n.takes, values))
+    if all or gone:
+        data = _dumps((NETS, 0, 0.0, 0, 0, all, [n.number for n in gone]), 2)
+        with _door:
+            os.write(_out, struct.pack("<I", len(data)) + data)
+
+
+def _pil(image):
+    def show(self, title=None, **more):
+        _picture(self)
+        _recent[-1].show(title)
+    image.Image.show = show
 
 
 # ---- Files and commands of the Raspberry Pi's Linux: the lab has them, not this computer ---------------------------------------------------
@@ -945,8 +1119,7 @@ def _glob(glob):
 def _command(args):  # as one line
     if isinstance(args, (str, bytes, os.PathLike)):
         args = [args]
-)py",
-R"py(    line = " ".join([os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args])
+    line = " ".join([os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args])
     first = line.split(None, 1)
     return line if first and first[0].rpartition("/")[2] in _COMMANDS else None
 
@@ -1027,6 +1200,11 @@ def _listen():
                 _functions.pop(e[1], None)
             elif e[0] == 3:
                 _show()
+            elif e[0] == 4:
+                try:
+                    _tell_nets(e[1])
+                except Exception:  # (then there is nothing to see)
+                    pass
 
 
 def _insist():  # (the first thread may be where it must not be interrupted)
@@ -1146,7 +1324,8 @@ class Keyboard(io.TextIOBase):
     def readable(self):
         return True
 
-    def readline(self, size=-1):
+)py",
+R"py(    def readline(self, size=-1):
         return _input() + "\n"
 
     read = readline
@@ -1235,7 +1414,7 @@ def _main():
         best = min(best, (_used(s) - begin) / 1973)
     s.mark = _used(s)
     _real.new(_listen, ())
-    _slow, names = _ask(HELLO, sys.version.split()[0], best, threading.get_native_id())
+    _slow, names = _ask(HELLO, sys.version.split()[0], best, threading.get_native_id(), importlib.util.find_spec("numpy") is not None)
     sys.stdout = sys.stderr = sys.__stdout__ = sys.__stderr__ = Console()
     sys.stdin = sys.__stdin__ = Keyboard()
     builtins.input = _input
@@ -1279,6 +1458,7 @@ def _main():
     except BaseException as e:
         _report(e)
     sys.stdout.flush()
+    _ask(HELP, "_last", ())
     _tell(OVER, "" if over[0] == _program else over[0], over[1], over[2])
     os.read(_in, 1)  # (the lab ends it)
 

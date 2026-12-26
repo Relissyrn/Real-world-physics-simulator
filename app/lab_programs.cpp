@@ -7,11 +7,6 @@ namespace dpapp {
 
 namespace {
 
-bool endsWith(const std::wstring& path, const wchar_t* end) {
-    const size_t n = std::wcslen(end);
-    return path.size() > n && _wcsicmp(path.c_str() + path.size() - n, end) == 0;
-}
-
 // Without a mark of its order of bytes, and with lines that end as they do here.
 std::string plain(const std::string& bytes) {
     std::string t;
@@ -173,7 +168,7 @@ bool Lab::isProgram(const std::wstring& path) { return endsWith(path, L".ino") |
 
 bool Lab::takes(const std::wstring& path) const {
     const ckt::Part* p = onlyPart();
-    return isProgram(path) || isFolder(path) || (p && ckt::isBoard(p->is) && !path.empty());
+    return isProgram(path) || isFolder(path) || (p && ckt::isBoard(p->is) && !path.empty()) || (isPicture(path) && cameraFor());
 }
 
 // For the computer that is picked, or for the only one there is.
@@ -381,6 +376,9 @@ void Lab::drawData(const Box& r, const std::string& name, const std::string& byt
     y += 22.0f;
     write(sizeText(bytes.size()), boxOf(x, y, sideW_, 18.0f), kFontSmall, hex(theme::kMuted));
     y += 26.0f;
+    if (isNetwork(name))
+        for (const auto& [file, known] : networks_)
+            if (file.get() == &bytes && !known.second.empty()) y = paragraph(L"The lab cannot read this network: " + known.second, x, y, room, kFontSmall, hex(theme::kBad)) + 8.0f;
     // Its beginning, byte by byte: its place, the numbers, and as letters.
     const float  cw   = widthOf(L"0000000000", kFontCode) / 10.0f;
     const size_t each = room > 73.0f * cw ? 16 : room > 41.0f * cw ? 8 : 4;

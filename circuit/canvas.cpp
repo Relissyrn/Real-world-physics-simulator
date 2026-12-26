@@ -18,7 +18,8 @@ namespace ckt {
 namespace {
 
 // The first seven are framebuf's formats. (TFT: RGB565 with the high byte first, as colour displays want it.)
-enum Format { VLSB, RGB565, GS4, HLSB, HMSB, GS2, GS8, RGB888, TFT };
+// (RGBA: how much one sees of a dot comes last, and is the highest byte of its number.)
+enum Format { VLSB, RGB565, GS4, HLSB, HMSB, GS2, GS8, RGB888, TFT, RGBA };
 
 Gadget& mine(const Call& c) { return *static_cast<Gadget*>(c.self.o); }
 
@@ -85,6 +86,7 @@ struct Paint {
             case GS8: if (i(n)) p[n] = static_cast<char>(c); break;
             case RGB565: if (i(2 * n + 1)) p[2 * n] = static_cast<char>(c), p[2 * n + 1] = static_cast<char>(c >> 8); break;
             case TFT: if (i(2 * n + 1)) p[2 * n] = static_cast<char>(c >> 8), p[2 * n + 1] = static_cast<char>(c); break;
+            case RGBA: if (i(4 * n + 3)) p[4 * n] = static_cast<char>(c >> 16), p[4 * n + 1] = static_cast<char>(c >> 8), p[4 * n + 2] = static_cast<char>(c), p[4 * n + 3] = static_cast<char>(c >> 24); break;
             default: if (i(3 * n + 2)) p[3 * n] = static_cast<char>(c >> 16), p[3 * n + 1] = static_cast<char>(c >> 8), p[3 * n + 2] = static_cast<char>(c); break;
         }
     }
@@ -101,6 +103,7 @@ struct Paint {
             case GS8: return u(n);
             case RGB565: return u(2 * n) | u(2 * n + 1) << 8;
             case TFT: return u(2 * n) << 8 | u(2 * n + 1);
+            case RGBA: return u(4 * n + 3) << 24 | u(4 * n) << 16 | u(4 * n + 1) << 8 | u(4 * n + 2);
             default: return u(3 * n) << 16 | u(3 * n + 1) << 8 | u(3 * n + 2);
         }
     }
@@ -308,7 +311,7 @@ struct Paint {
         if (a <= 0.001) return;
         const long long was = get(x, y);
         const auto      mix = [&](int shift) { return static_cast<long long>(((was >> shift) & 255) + (((c >> shift) & 255) - ((was >> shift) & 255)) * a + 0.5) << shift; };
-        put(x, y, format == RGB888 ? mix(16) | mix(8) | mix(0) : mix(0));
+        put(x, y, format == RGBA ? mix(24) | mix(16) | mix(8) | mix(0) : format == RGB888 ? mix(16) | mix(8) | mix(0) : mix(0));
     }
     double script(int ch, double x, double y, long long c, double large, bool soft) {
         const Glyph q(ch, large);
@@ -625,8 +628,8 @@ Did newCanvas(Call& c) {
     const Value* v = c.get(0, "buffer");
     if (!v || !v->is(Sort::Bytes)) return c.raise("TypeError", "a bytearray is needed, in which the picture lies");
     const long long w = c.whole(1, "width", 0), h = c.whole(2, "height", 0), format = c.whole(3, "format", 0), stride = c.whole(4, "stride", w);
-    if (w < 1 || h < 1 || w > 0xffff || h > 0xffff || stride < w || format < 0 || format > TFT) return c.raise("ValueError", "a picture has a width, a height and one of framebuf's formats");
-    const long long dots = stride * h, need = format == VLSB ? stride * ((h + 7) / 8) : format == HLSB || format == HMSB ? (dots + 7) / 8 : format == GS2 ? (dots + 3) / 4 : format == GS4 ? (dots + 1) / 2 : format == GS8 ? dots : format == RGB565 || format == TFT ? 2 * dots : 3 * dots;
+    if (w < 1 || h < 1 || w > 0xffff || h > 0xffff || stride < w || format < 0 || format > RGBA) return c.raise("ValueError", "a picture has a width, a height and one of framebuf's formats");
+    const long long dots = stride * h, need = format == VLSB ? stride * ((h + 7) / 8) : format == HLSB || format == HMSB ? (dots + 7) / 8 : format == GS2 ? (dots + 3) / 4 : format == GS4 ? (dots + 1) / 2 : format == GS8 ? dots : format == RGB565 || format == TFT ? 2 * dots : format == RGBA ? 4 * dots : 3 * dots;
     if (static_cast<long long>(static_cast<Bytes*>(v->o)->size()) < need - (format == RGB565 ? 2 * (stride - w) : 0))
         return c.raise("ValueError", "the buffer is too small: " + std::to_string(w) + " x " + std::to_string(h) + " dots need " + std::to_string(need) + " bytes in this format");
     const Value held = *v;

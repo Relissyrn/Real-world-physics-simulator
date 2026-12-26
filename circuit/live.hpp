@@ -44,7 +44,7 @@ public:
         double mean = 0.0, rms = 0.0, low = 0.0, high = 0.0, hertz = 0.0;  // hertz 0: no period to be seen
     };
     void       clear();
-    void       add(double t, const double* v, double width);  // straight on from the last values; 'width': how long a bin may be
+    void       add(double t, const double* v, double width, bool jump = false);  // straight on from the last values, or at once; 'width': how long a bin may be
     void       leap() { fresh_ = true; }                      // the next values do not go on from the last ones
     size_t     count() const { return count_; }
     const Bin& operator[](size_t i) const { return bins_[(head_ + i) % bins_.size()]; }
@@ -70,7 +70,7 @@ private:
         double latest[12] = {};
         int    rises = 0;          // of them that are in 'latest'
     };
-    void             count(Bin& b, int i, double t, double v, double span);
+    void             count(Bin& b, int i, double t, double v, double span, bool jump);
     std::vector<Bin> bins_;
     size_t           head_ = 0, count_ = 0;
     bool             fresh_ = true;
@@ -103,6 +103,7 @@ public:
     void program(int id, const std::string& text, const Files& files);  // ... or this one
     bool edited(int id) const;         // that program is not the one that runs
     void replace(int id);              // a new part in the place of a burnt one
+    void hold(int id, int what, double x, double y);  // a hand pulls something of a part (a pendulum's ball 1 or 2) towards this place, seen from its middle; 0: lets go
     void forget();                     // the largest values so far
 
     // ---- Time
@@ -124,13 +125,14 @@ public:
     const Device*  device(int part) const;      // none for a ground, a label, a note, a probe
     Computer*      computer(int part);
     const Computer* computer(int part) const;
+    Camera*        camera(int part);
     // The displays, sensors and other parts that a computer's pins lead to and that it can talk to over a bus.
     const std::vector<int>& partners(int part) const {
         static const std::vector<int> none;
         return part >= 0 && part < static_cast<int>(partners_.size()) ? partners_[static_cast<size_t>(part)] : none;
     }
-    // Bytes have just gone by on this net without their edges, though a scope looks at it: how long each took (s). 0: no.
-    double         hidden(int net) const;
+    // Bytes have just gone by on this net without their edges, though a scope looks at it.
+    Unseen         hidden(int net) const;
     // The scope has begun to look for the edges, but a message is still on its way without them: for how long (s). 0: no.
     double         blind() const;
     void           skip(double budget);  // past that at once, in long steps: there is nothing to be seen

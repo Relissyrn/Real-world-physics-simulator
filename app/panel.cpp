@@ -689,10 +689,12 @@ void App::drawHelp() {
         L"a motor's back-EMF, a line's delay. Parts get hot, and what is asked too much of burns out. The step in time follows the circuit, down to "
         L"picoseconds, so slow and fast ones are equally exact.";
     static const wchar_t kComputers[] =
-        L"A Raspberry Pi 5, 4 or Zero 2 W, a Pico, an Arduino Uno or Nano and an ESP32 have their real pins, with the voltages they bear and "
-        L"the currents they can give. Pick one to write its program: Python with gpiozero or RPi.GPIO on a Raspberry Pi, MicroPython or "
+        L"A Raspberry Pi 5, 4 or Zero 2 W, a Pico, an Arduino Uno or Nano, an ESP32 and an ESP32-CAM have their real pins, with the voltages they "
+        L"bear and the currents they can give. Pick one to write its program: Python with gpiozero or RPi.GPIO on a Raspberry Pi, MicroPython or "
         L"Arduino C++ on the others. It runs in step with the circuit, as fast as the real one would, and prints to the console under it. "
-        L"An Uno and a Nano can also run real machine code, and a Raspberry Pi the Python on this computer with all its packages.";
+        L"An Uno and a Nano can also run real machine code, and a Raspberry Pi the Python on this computer with all its packages. "
+        L"Cameras look at a sheet that you draw on, at a picture or at the pendulum, and neural networks (.onnx, .tflite) run on every one that "
+        L"has the memory for them: its tab Network shows what each layer makes of its numbers.";
 
     // Wrapped paragraphs, measured first so the box fits its contents.
     struct Page {

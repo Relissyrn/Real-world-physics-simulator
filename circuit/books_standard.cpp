@@ -1477,6 +1477,7 @@ def replace(_of, **named):
 )py", nullptr},
     {"enum", kPi, R"py(
 import _core
+_type = type
 class auto: pass
 class Enum:
     def __init_subclass__(cls):
@@ -1501,7 +1502,15 @@ class Enum:
     def _next(last):
         return last + 1
     _next = staticmethod(_next)
-    def __call_class__(cls, x):
+    def __call_class__(cls, x, names=None, module=None, qualname=None, type=None, start=1):
+        if names is not None:
+            all, last = dict(names) if isinstance(names, dict) else {}, None
+            for n in () if all else names.replace(",", " ").split() if isinstance(names, str) else names:
+                if isinstance(n, str):
+                    all[n] = last = start if last is None else cls._next(last)
+                else:
+                    all[n[0]] = n[1]
+            return _type(x, (cls,), all)
         for m in cls.__members__.values():
             if m.value == x:
                 return m

@@ -360,10 +360,11 @@ Did wStore(Call& c) {  // what stays without electricity: from where, and how ma
 Did wCore(Call& c) { return c.f.core = static_cast<int>(c.whole(0, nullptr, c.f.core)), c.give(Value::of(c.f.core)); }
 Did wEnds(Call& c) { return c.f.done = true, c.f.stage = 0, Did::Again; }
 Did wAnew(Call& c) { return c.m.reboot(c.f.clock, "(the board starts again)\n"), c.nothing(); }
+Did wExtra(Call& c) { return c.give(Value::of(static_cast<long long>(c.m.pace.extra))); }  // bytes of the memory that an ESP32-CAM has besides its own
 
 const std::vector<Entry> kWires = {{"i2c", wI2c, 0, 0}, {"uart", wUart, 0, 0}, {"spi", wSpi, 0, 0}, {"lights", wLights, 0, 0}, {"dips", wDips, 0, 0}, {"reset", wReset, 0, 0}, {"tell", wTell, 0, 0}, {"hear", wHear, 0, 0}, {"drain", wDrain, 0, 0}, {"error", wError, 0, 0},
                                     {"output", wOutput, 0, 0}, {"input", wInput, 0, 0}, {"level", wLevel, 0, 0}, {"nobody", wNobody, 0, 0}, {"pwm", wPwm, 0, 0}, {"board", wBoard, 0, 0}, {"text", wText, 0, 0}, {"store", wStore, 0, 0},
-                                   {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0},
+                                   {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0}, {"extra", wExtra, 0, 0},
                                    {"PI", nullptr, OfPi, 'i'}, {"PICO", nullptr, OfPico, 'i'}, {"ESP", nullptr, OfEsp, 'i'}, {"SOFT", nullptr, OfSoft, 'i'}, {"SKETCH", nullptr, OfSketch, 'i'}};
 const std::vector<Entry> kMachinePorts = {{"I2C", mI2c<false>, 0, 0}, {"SoftI2C", mI2c<true>, 0, 0}, {"UART", mUart, 0, 0}, {"SPI", mSpi, 0, 0}, {"SoftSPI", mSoftSpi, 0, 0}, {"bitstream", mBitstream, 0, 0}};
 

@@ -844,7 +844,7 @@ std::string valueOf(const Part& p) {
         case Is::VoltageGain: return "\xC3\x97 " + show("gain");
         case Is::CurrentGain: return show("siemens");
         case Is::Zener: return show("volts");
-        case Is::Diode: case Is::Npn: case Is::Pnp: case Is::Nmos: case Is::Pmos: case Is::OpAmp: case Is::Timer: case Is::Regulator: case Is::Bridge: case Is::Servo:
+        case Is::Diode: case Is::Npn: case Is::Pnp: case Is::Nmos: case Is::Pmos: case Is::OpAmp: case Is::Timer: case Is::Regulator: case Is::Bridge: case Is::Servo: case Is::Pendulum:
             return p.model.empty() ? std::string("own values") : model;
         case Is::Lamp: return show("volts") + ", " + show("watts");
         case Is::Motor: return show("volts");

@@ -57,8 +57,14 @@ std::vector<std::wstring> App::wrapText(const std::wstring& s, float width, Font
             size_t cut = std::wstring::npos;
             for (size_t sp = line.find(L' ', 1); sp != std::wstring::npos && fits(line.substr(0, sp)); sp = line.find(L' ', sp + 1))
                 cut = sp;
-            const size_t next = cut == std::wstring::npos ? cut : line.find_first_not_of(L' ', cut);
-            if (next == std::wstring::npos) break;  // one word wider than the room: it sticks out
+            size_t next = cut == std::wstring::npos ? cut : line.find_first_not_of(L' ', cut);
+            if (cut != std::wstring::npos && next == std::wstring::npos) break;
+            if (cut == std::wstring::npos) {  // one word wider than the room: it goes on in the next line, if it can behind a mark within it
+                size_t most = 1;
+                while (most < line.size() && fits(line.substr(0, most + 1))) ++most;
+                const size_t mark = line.find_last_of(L"._/\\:,;-)=", most - 1);
+                cut = next = mark != std::wstring::npos && 3 * mark > most ? mark + 1 : most;
+            }
             lines.push_back(line.substr(0, cut));
             line.erase(0, next);
         }

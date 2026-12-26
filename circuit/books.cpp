@@ -14,7 +14,7 @@ namespace {
 template <class Test>
 const Book* find(Language l, Test test) {
     const int here = l == Language::Python ? Book::Pi : l == Language::MicroPython ? Book::Micro : Book::Sketch;
-    for (const std::vector<Book>* all : {&chipBooks(), &drawBooks(), &piBooks(), &microBooks(), &arduinoBooks(), &serialBooks(), &signalBooks(), &wireBooks(), &boardBooks(), &standardBooks(), &zeroBooks(), &moreBooks()})
+    for (const std::vector<Book>* all : {&chipBooks(), &drawBooks(), &pilBooks(), &visionBooks(), &piBooks(), &microBooks(), &arduinoBooks(), &serialBooks(), &signalBooks(), &wireBooks(), &boardBooks(), &standardBooks(), &zeroBooks(), &moreBooks(), &numpyBooks(), &networkBooks(), &cameraBooks(), &espCamBooks(), &fileBooks()})
         for (const Book& b : *all)
             if ((b.where & here) && test(b)) return &b;
     return nullptr;
@@ -25,7 +25,7 @@ const Book* find(Language l, Test test) {
 const std::vector<const Book*>& sketchBooks() {
     static const std::vector<const Book*> kAll = [] {
         std::vector<const Book*> all;
-        for (const std::vector<Book>* some : {&arduinoBooks(), &serialBooks(), &wireBooks(), &boardBooks()})
+        for (const std::vector<Book>* some : {&arduinoBooks(), &serialBooks(), &wireBooks(), &boardBooks(), &networkBooks(), &espCamBooks(), &fileBooks()})
             for (const Book& b : *some)
                 if (b.header) all.push_back(&b);
         return all;

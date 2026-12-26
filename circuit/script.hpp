@@ -43,6 +43,9 @@ struct ScriptError {
 
 class Hub;       // bus.hpp
 class Listener;
+class Camera;    // camera.hpp
+class Windows;   // windows.hpp
+struct Mind;     // minds.hpp
 struct Heard {   // a byte that came in at a serial port
     double at     = 0.0;
     int    byte   = 0;
@@ -111,8 +114,9 @@ public:
     // Nobody would miss single edges at this pin that are so close together: no probe looks at them, and nothing hangs on the
     // wire but parts that belong to a bus.
     virtual bool   quick(int gpio, double seconds) const { return (void)gpio, (void)seconds, false; }
-    // And now bytes do go by at this pin without their edges, each in so many seconds, from 'at' until 'ends'.
-    virtual void   hurries(int gpio, double seconds, double at, double ends) { (void)gpio, (void)seconds, (void)at, (void)ends; }
+    // And now bytes do go by at this pin without their edges, each in so many seconds, from 'at' until 'ends'; quick() was asked
+    // about 'fine' seconds.
+    virtual void   hurries(int gpio, double seconds, double fine, double at, double ends) { (void)gpio, (void)seconds, (void)fine, (void)at, (void)ends; }
     // Serial ports (0 to 3): from now on the port keeps what comes in at a pin, byte by byte.
     virtual void   hearken(int port, const Listening& how, double at) { (void)port, (void)how, (void)at; }
     // It listens on up to 'to', or 'next': until one more byte has come. Gives the time that it has got to: less than 'to' if
@@ -133,6 +137,9 @@ public:
     virtual double reference(double at) { return supply(at); }                // V: at the pin AREF
     // What the computer still knows after a restart (an EEPROM): empty until something is written there.
     virtual std::string& stored() { return stored_; }
+    // ---- Cameras: the first, the second ... that is connected; null: there is none. (Only for the moment: ask again each time.)
+    virtual Camera* camera(int which) { return (void)which, nullptr; }
+    virtual void    streams(double amps, double at) { (void)amps, (void)at; }  // they need so much current from now on
 
 private:
     std::string stored_;
@@ -152,6 +159,8 @@ struct Pace {
     int    pwmRange    = 0;       // what stands for "all the time" in analogWrite, if a sketch has said so
     double pwmHertz    = 0.0;     // and how fast it goes on and off; 0: the pin's own way
     double heap        = 0.0;     // bytes that the objects of a MicroPython program can have; 0: as many as they like
+    double figure      = 1e-9;    // s: a sum or a product of two numbers with a point, one of many in a row (numpy, ulab)
+    double extra       = 0.0;     // bytes of a second memory, a chip of its own: an ESP32-CAM's PSRAM
 };
 
 class Runner;  // runner.hpp
@@ -173,8 +182,9 @@ public:
     double clock() const;       // how far it has got; 1e300 when it is over
     bool   ahead() const;       // it goes on while what it has done waits until the circuit has got there
     void   set(std::unique_ptr<Runner> r);  // one that somebody else has made: outside.hpp
-    void   begins();            // the lab computes one more picture
+    void   begins(double budget);  // the lab goes on, and may take so many seconds for it
     bool   waits() const;       // it runs outside the lab, and has not come further than clock() yet
+    bool   halts() const;      // something is worked out for it: the circuit has to wait for it right at clock()
     void   interrupt();         // Ctrl+C
     void   type(const std::string& line);  // a line typed into its console
     bool   over() const;        // it has ended, by itself or by a mistake
@@ -185,6 +195,8 @@ public:
     long long          printedInAll() const;
     std::u32string     screen() const;  // what a terminal shows of it: '\r' goes back to the beginning of a line, some codes clear it
     void               goesOn(const std::string& said, long long inAll);  // what its forerunner printed stays in the console
+    Windows*           windows() const;      // the pictures that it shows; null: it cannot
+    std::vector<std::shared_ptr<Mind>> minds() const;  // the neural networks that it has loaded
     // The program's own variables, to look at: name and value.
     std::vector<std::pair<std::string, std::string>> variables() const;
 
