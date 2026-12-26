@@ -27,9 +27,10 @@ enum class Is {
     OpAmp, Comparator, Timer, Regulator, Not, And, Or, Nand, Nor, Xor, Schmitt, FlipFlop, Bridge, Adc,
     Lamp, Motor, Servo, Relay, Buzzer, Speaker, Ultrasonic,
     Coil, CoilPair, Plates, Wire, Line,
-    Pi5, Pi4, PiZero, Pico, Uno, Nano, Esp32,
+    Pi5, Pi4, PiZero, Pico, Uno, Nano, Esp32, EspCam,
     Oled, TextLcd, Climate, Motion, Lux, Clock, Volts16, Power, Dac12, Expander, Servos16, Memory,  // on an I²C bus
-    Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square,                  // on other wires
+    Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square, Pendulum,        // on other wires
+    Camera,                                                                                         // on a ribbon
     kCount
 };
 constexpr int kKinds = static_cast<int>(Is::kCount);
@@ -121,8 +122,11 @@ struct Part {
 Part makePart(Is is, Spot at = {});
 bool applyModel(Part& p, const std::string& name);  // the values of a real component
 bool isBoard(Is is);
+inline bool isEsp(Is is) { return is == Is::Esp32 || is == Is::EspCam; }
 bool isModule(Is is);  // a display, a sensor or the like that a computer talks to
 bool onTwoWires(Is is);  // such a one on an I²C bus
+constexpr double kReach = 9.5;                      // a double pendulum: both its arms together, in steps of the grid
+constexpr double kMotorEnd = 180.0;                 // °C: there its motors burn out
 double nearestE24(double value);                    // the closest value that resistors are sold with
 double stepE24(double value, int by);               // so many of those values further on
 

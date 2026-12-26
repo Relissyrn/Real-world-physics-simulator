@@ -47,7 +47,7 @@ struct Accuracy {
     double volts    = 1e-6;   // and besides, of a voltage
     double longest  = 1e-3;   // s: no step longer than this
     double finest   = 1e-4;   // changes quicker than this share of the longest step are passed over, not followed
-                              // (but what a chip notices, and when, is found to within 0.1 ns whatever the steps are)
+                              // (but what a chip notices, and when, is found as exactly as it matters to it whatever the steps are: Device::slack())
 };
 
 class Engine {
@@ -130,7 +130,7 @@ private:
     bool newton(double a, double t, bool still, int most, double shunt);
     bool solve(double a, double t, bool still, int most);
     void recall();
-    bool euler(double h);
+    bool euler(double h, const std::vector<double>* change);  // change: about so much is to be expected; or null
     bool trBdf2(double h);
     double errorOf(double h);
     double lastingError(double h);     // of that, what is not over by the end of the step; right after errorOf()
@@ -155,8 +155,8 @@ private:
 
     Lu<double>                lu_;
     Lu<std::complex<double>>  acLu_;
-    std::vector<double>       g_, c_, j_;               // by slot
-    std::vector<double>       x_, xm_, x1_, xBefore_, r_, size_, blur_, peak_;  // by unknown
+    std::vector<double>       g_, c_, j_, airG_, airC_;  // by slot; the last two: what the air adds to each net
+    std::vector<double>       x_, xm_, x1_, xBefore_, r_, rest_, size_, blur_, peak_;  // by unknown
     // By terminal: the currents and charges at the start, in the middle and at the end of a step. (They are kept apart
     // for each terminal: what a big capacitor holds at both its ends then cancels exactly, and drowns nothing.)
     std::vector<double>       f0_, q0_, fm_, qm_, f1_, q1_, star_, amps_;
@@ -164,6 +164,15 @@ private:
     double                    source_ = 1.0;
     bool                      jump_ = true, limited_ = false, soft_ = false, endless_ = false;  // soft_: the steps grow again from a very short one
     int                       since_ = 0;  // steps since the last jump
+    // What is known of the jumps that each pin of each device makes: the edges of one pin are all alike.
+    struct Habit {
+        double closest = 0.0;  // s: how short the first step has to be, for a chip that notices it; 0: not known
+        int    shy     = 0;    // for so many of them no leap: a chip has noticed something after the first step as well
+        std::vector<double> change[2];  // of all unknowns, the last time: in the first step, and in the leap after it
+    };
+    std::vector<Habit>        habits_;      // 128 for each device, and one for what else there is
+    size_t                    jumper_ = 0;  // whose jump it was
+    bool                      leap_ = false;  // the next step tries to skip what nobody may notice
     std::string               error_;
     int                       errorNet_ = 0, errorDevice_ = -1, spark_ = 0;
     long long                 steps_ = 0, rounds_ = 0;

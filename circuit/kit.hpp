@@ -3,7 +3,7 @@
 // =============================================================================
 //  A supply that wakes the chip up, and destroys it if it is too high or the wrong
 //  way round; a current that depends on what it does. modules.cpp builds on it what
-//  hangs on an I²C bus, signals.cpp everything else.
+//  hangs on an I²C bus; signals.cpp everything else, with a Kit's inputs and outputs.
 // =============================================================================
 #pragma once
 
@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace ckt {
 
@@ -85,6 +86,119 @@ protected:
 // When it noticed that a signal has changed from low to high or back: with a little play in between.
 inline double notices(const View& v, int pin, int ground, bool high, double rises, double falls) { return v.passes(pin, ground, high ? falls : rises, !high); }
 
-std::unique_ptr<Device> makeSignal(const Part& p);  // signals.cpp
+// ---- What they have in common: inputs that tell high from low, and outputs --------------------------------------------------------
+class Kit : public Powered {
+public:
+    // rail: the voltage that its logic works with, if the board makes one of its own.
+    Kit(const Part& p, double least, double most, double rail = 1e3) : Powered(p, least, most), rail_(rail) {}
+    void   set(const Part&) override {}
+    double answered() const override { return told; }
+    void   plan(Plan& p) override {
+        planSupply(p);
+        for (In& i : ins_) i.up = p.pair(i.pin, Vcc), i.down = p.pair(i.pin, Gnd);
+        for (Out& o : outs_) o.up = p.quad(o.pin, Vcc, o.pin, Gnd), o.down = p.pair(o.pin, Gnd);
+    }
+    void load(Load& c) override {
+        loadSupply(c);
+        for (const In& i : ins_) {
+            if (i.pull > 0.0) c.ohmic(i.up, i.pin, Vcc, 1.0 / i.pull);
+            c.ohmic(i.down, i.pin, Gnd, 1e-8), c.charge(i.pin, Gnd, i.farads * c.v(i.pin, Gnd)), c.capacity(i.down, i.farads);
+        }
+        for (Out& o : outs_) {
+            if (!awake_ || o.now == Open) {
+                c.ohmic(o.down, o.pin, Gnd, 1e-9);
+            } else if (o.now == Low) {
+                o.firm.pull(c, o.down, o.pin, Gnd, o.ohms, 0.03);
+            } else {
+                double       siemens;
+                const double i = o.firm.amps(c, c.v(o.pin, Gnd) - logic(), o.ohms, 0.03, siemens);
+                c.current(o.pin, Vcc, i), c.slope(o.up, siemens);
+            }
+        }
+        more(c);
+    }
+    double nextBreak(double) const override { return awake_ ? due() : kNever; }
+    double slack() const override { return 2e-9; }  // (a bit on a fast bus lasts 50 ns and more)
+    double crossing(const View& v) override {
+        double t = kNever;
+        for (const In& i : ins_)
+            if (awake_) t = std::min(t, notices(v, i.pin, Gnd, i.high, i.rises * logic(), i.falls * logic()));
+        return t;
+    }
+    bool accept(const View& v, const double* amps) override {
+        const bool turned = fed(v, amps);
+        if (awake_) {
+            for (size_t k = 0; k < ins_.size(); ++k) {
+                In&        i   = ins_[k];
+                const bool now = v.v(i.pin, Gnd) > (turned ? 0.5 : i.high ? i.falls : i.rises) * logic();
+                if (std::exchange(i.high, now) != now && !turned) changed(static_cast<int>(k), now, v.t1);
+            }
+            lives(v);
+        }
+        const bool jump = std::exchange(jumps_, false);
+        return hungry() || jump || turned;
+    }
+    bool digital(int pin) const override {
+        return std::any_of(ins_.begin(), ins_.end(), [pin](const In& i) { return i.pin == pin; }) || std::any_of(outs_.begin(), outs_.end(), [pin](const Out& o) { return o.pin == pin; });
+    }
+    bool atOnce(size_t) const override { return !passesOn_; }
+    void wired(const std::vector<char>& used) override {
+        passesOn_ = false;
+        for (const Out& o : outs_) passesOn_ = passesOn_ || (o.onward && used[static_cast<size_t>(o.pin)]);
+    }
+    void inherit(const Device& d) override {
+        Powered::inherit(d);
+        const Kit& o = static_cast<const Kit&>(d);
+        for (size_t k = 0; k < ins_.size(); ++k) ins_[k].high = o.ins_[k].high;
+        for (size_t k = 0; k < outs_.size(); ++k) outs_[k].now = o.outs_[k].now;
+    }
+
+protected:
+    enum State { Open, Low, High };
+    struct In {
+        int    pin;
+        double rises, falls;  // where it changes, in parts of its logic's voltage
+        double pull;          // Ω from it to the supply; 0: none
+        double farads;
+        bool   high = true;
+        Quad   up{}, down{};
+    };
+    struct Out {
+        int    pin;
+        double ohms;
+        bool   onward;        // it hands on what the module does not need itself
+        State  now = Open;
+        Quad   up{}, down{};
+        Firm   firm{};
+    };
+    int in(const Part& p, const char* name, double rises = 0.6, double falls = 0.4, double pull = 0.0, double farads = 1.5e-11) {
+        ins_.push_back({p.kind().pin(name), rises, falls, pull, farads});
+        return static_cast<int>(ins_.size()) - 1;
+    }
+    int out(const Part& p, const char* name, double ohms = 60.0, bool onward = false) {
+        outs_.push_back({p.kind().pin(name), ohms, onward});
+        return static_cast<int>(outs_.size()) - 1;
+    }
+    bool   high(int input) const { return ins_[static_cast<size_t>(input)].high; }
+    void   put(int output, State s) {
+        State& now = outs_[static_cast<size_t>(output)].now;
+        jumps_     = jumps_ || now != s;
+        now        = s;
+    }
+    double logic() const { return std::clamp(volts_, 1.0, rail_); }
+
+    virtual void   changed(int input, bool nowHigh, double t) { (void)input, (void)nowHigh, (void)t; }
+    virtual void   lives(const View&) {}
+    virtual double due() const { return kNever; }
+    virtual void   more(Load&) {}
+
+    std::vector<In>  ins_;
+    std::vector<Out> outs_;
+    double           rail_;
+    bool             jumps_ = false, passesOn_ = false;
+};
+
+std::unique_ptr<Device> makeSignal(const Part& p);    // signals.cpp
+std::unique_ptr<Device> makePendulum(const Part& p);  // pendulum.cpp
 
 }  // namespace ckt

@@ -37,6 +37,7 @@ CardLook lookOf(ckt::Is is) {
         case ckt::Is::Strip: return {0x23282E, L"WS2812B", 12.5f, -2.45f};
         case ckt::Is::Ring: return {0x23282E, L"WS2812B", 6.5f, -6.5f};
         case ckt::Is::Square: return {0x23282E, L"WS2812B", 7.5f, -6.45f};
+        case ckt::Is::Pendulum: return {theme::light ? 0xE9EDF1u : 0x1A2129u, L"AS5048A", 10.2f, -10.2f};
         default: return {0x2A2F37, L"AT24C256", 2.5f, -3.5f};
     }
 }
@@ -121,7 +122,8 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
     const ckt::Listener* chip  = dynamic_cast<const ckt::Listener*>(d);
     const bool           on    = chip && chip->ready();
     auto                 paint = [&](uint32_t rgb, float strength = 1.0f) { return hex(rgb, strength * alpha); };
-    const Colour         white = paint(0xFFFFFF, 0.92f), dim = paint(0xFFFFFF, 0.5f), soft = paint(0xFFFFFF, 0.62f), gold = paint(0xD0A85C);
+    const uint32_t       print = p.is == ckt::Is::Pendulum && theme::light ? 0x1F2328 : 0xFFFFFF;  // (its board is pale there)
+    const Colour         white = paint(print, 0.92f), dim = paint(print, 0.5f), soft = paint(print, 0.62f), gold = paint(0xD0A85C);
     const uint32_t       bright = 0xFFC14D;
     auto                 loose  = [&](size_t i) { return live < 0 || live_.nets().loose[static_cast<size_t>(live)][i]; };
     auto                 volts  = [&](size_t i) { return live < 0 ? 0.0 : live_.volts(live, static_cast<int>(i)) - live_.volts(live, k.pin("GND")); };
@@ -160,6 +162,7 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
         const std::wstring word = pinWord(name);
         const Colour       tone = loose(i) && live >= 0 ? dim : white;
         if (p.is == Is::Tft) pen.label(word, x, y + 0.72f, 0, kFontPin, tone);
+        else if (py > k.y1) pen.label(word, x, y - 0.72f, 0, kFontPin, tone);
         else if (py < k.y0) name == "GND" ? pen.label(word, x - 0.42f, y, -1, kFontPin, tone) : pen.label(word, x + 0.42f, y, 1, kFontPin, tone);  // (they stand close)
         else pen.label(word, px < k.x0 ? x + 0.45f : x - 0.45f, y, px < k.x0 ? 1 : -1, kFontPin, tone);
     }
@@ -351,6 +354,12 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
             if (dead) right(L"no power", 1.5f, amber);
             right(address, 2.55f, soft), right(look.chip, 3.4f, soft);
             break;
+        case Is::Pendulum: {
+            bool used = false;  // (nobody misses its sensors if nothing leads to them)
+            for (int i = 0; i < k.pin("M1+"); ++i) used = used || !loose(static_cast<size_t>(i));
+            drawPendulum(pen, p, d, on || !used, alpha);
+            break;
+        }
         default: drawKit(pen, p, d, on, alpha); break;
     }
 }
@@ -367,7 +376,8 @@ Way wayOf(ckt::Is is) {
         case ckt::Is::Gps: return {L"serial", L"silent", L"speaks"};
         case ckt::Is::Damp:
         case ckt::Is::Dallas: return {L"1 wire", L"not asked yet", L"answers"};
-        case ckt::Is::Adc: return {L"SPI", L"not asked yet", L"answers"};
+        case ckt::Is::Adc:
+        case ckt::Is::Pendulum: return {L"SPI", L"not asked yet", L"answers"};
         case ckt::Is::Digits4: return {L"2 wires", L"hears nothing yet", L"hears it"};
         case ckt::Is::Strip:
         case ckt::Is::Ring:

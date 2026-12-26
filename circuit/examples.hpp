@@ -15,9 +15,11 @@ struct Example {
     const char* title;
     const char* brief;     // one line
     Sheet (*make)();
+    const char* brings = nullptr;  // a file from the program's own folder that its computer needs
 };
 const std::vector<Example>& examples();
-const std::vector<Example>& softwareExamples();  // the last group of them
+const std::vector<Example>& softwareExamples();  // the last groups of them
+const std::vector<Example>& networkExamples();
 const Example*              exampleNamed(const std::string& key);
 
 // Draws a sheet from code. What it cannot find (a pin, a value) is collected in 'trouble'.

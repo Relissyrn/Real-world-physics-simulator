@@ -132,7 +132,7 @@ Did bJoin(Call& c) {
         if (!v[i].is(Sort::Bytes)) return needs(c, "sequence item " + std::to_string(i) + ": expected a bytes-like object, " + c.m.typeName(v[i]) + " found");
         if (i) s += mine(c).text();
         s += raw(v[i]).text();
-        if (s.size() > kLongestText) return c.raise("MemoryError", "these are too many bytes");
+        if (s.size() > kLongestData) return c.raise("MemoryError", "these are too many bytes");
     }
     return c.give(c.m.data(std::move(s), like(mine(c))));
 }
@@ -146,7 +146,7 @@ Did bReplace(Call& c) {
     size_t            from = 0;
     for (size_t at; most-- != 0 && (at = c.m.search(s, a, from)) != std::string::npos; from = at + a.size()) {
         r.append(s, from, at - from).append(b);
-        if (r.size() > kLongestText) return c.raise("MemoryError", "these are too many bytes");
+        if (r.size() > kLongestData) return c.raise("MemoryError", "these are too many bytes");
     }
     return c.give(c.m.data(r.append(s, from, std::string::npos), like(mine(c))));
 }
@@ -176,7 +176,7 @@ bool byteIn(Call& c, const Value* v, char& b) {
     return b = static_cast<char>(v->i), true;
 }
 bool room(Call& c, size_t more) {
-    if (mine(c).size() + more > kLongestText) return c.raise("MemoryError", "these are too many bytes"), false;
+    if (mine(c).size() + more > kLongestData) return c.raise("MemoryError", "these are too many bytes"), false;
     return c.m.hold(more), true;
 }
 Did aAppend(Call& c) {
@@ -323,7 +323,7 @@ bool shapeOf(Call& c, const Value* v, Shape& shape) {
         bool   said  = false;
         for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
             count = count * 10 + static_cast<size_t>(s[i] - '0'), said = true;
-            if (count > kLongestText) return c.raise("MemoryError", "these are too many bytes"), false;
+            if (count > kLongestData) return c.raise("MemoryError", "these are too many bytes"), false;
         }
         if (i >= s.size()) return c.raise(errorOf(c), "repeat count given without format specifier"), false;
         const char   code = s[i++];
@@ -334,7 +334,7 @@ bool shapeOf(Call& c, const Value* v, Shape& shape) {
         if (!said) count = 1;
         shape.slots.push_back({code, count, shape.size, size});
         shape.size += count * size;
-        if (shape.size > kLongestText) return c.raise("MemoryError", "these are too many bytes"), false;
+        if (shape.size > kLongestData) return c.raise("MemoryError", "these are too many bytes"), false;
     }
     return true;
 }
@@ -623,6 +623,7 @@ bool bytesIn(Call& c, const Value& v, std::string& s, const char* what) {
         return needs(c, std::string(what) + ": a bytes-like object is required, not 'str' (\"...\".encode() makes one)"), false;
     }
     if (Value said; v.is(Sort::Instance) && c.m.asks(v, "__bytes__", {}, said) && said.is(Sort::Bytes)) return s = raw(said).text(), true;
+    if (v.is(Sort::Array)) return s = c.m.rawOfArray(v), true;
     std::vector<Value> all;
     if (v.whole() || !c.m.iterate(v, all)) return v.whole() ? needs(c, std::string(what) + ": a bytes-like object is required, not 'int' (bytes([number]) makes one)"), false : false;
     s.clear();
@@ -646,7 +647,7 @@ Did toBytes(Call& c) {
         if (Value said; v->is(Sort::Instance) && c.m.asks(*v, "__bytes__", {}, said)) return said.is(Sort::Bytes) ? c.give(c.m.data(raw(said).text(), kind)) : needs(c, "__bytes__ returned non-bytes");
     if (v->whole()) {
         if (v->i < 0) return c.raise("ValueError", "negative count");
-        if (v->i > static_cast<long long>(kLongestText)) return c.raise("MemoryError", "these are too many bytes");
+        if (v->i > static_cast<long long>(kLongestData)) return c.raise("MemoryError", "these are too many bytes");
         c.m.toil(static_cast<size_t>(v->i));
         return c.give(c.m.data(std::string(static_cast<size_t>(v->i), '\0'), kind));
     }

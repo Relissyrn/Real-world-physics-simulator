@@ -81,6 +81,7 @@ public:
         more(c);
     }
     double nextBreak(double) const override { return awake_ ? std::min(due(), turns_) : kNever; }
+    double slack() const override { return 2e-9; }
     double crossing(const View& v) override {
         if (!awake_) return kNever;
         const double vdd = std::max(1.0, v.v(Vcc, Gnd));
@@ -1204,6 +1205,7 @@ int vitalPins(Is is) {
         case Is::Gps: case Is::Damp: case Is::Dallas: case Is::Strip: case Is::Ring: case Is::Square: return 3;
         case Is::Matrix: case Is::Banner: case Is::Digits8: return 5;
         case Is::Tft: return 6;
+        case Is::Pendulum: return 11;
         default: return 4;
     }
 }

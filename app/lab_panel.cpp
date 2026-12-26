@@ -37,6 +37,7 @@ std::wstring shortName(ckt::Is is) {
         case ckt::Is::Tft: return L"Colour LCD";
         case ckt::Is::Damp: return L"DHT22";
         case ckt::Is::Dallas: return L"DS18B20";
+        case ckt::Is::Pendulum: return L"Pendulum";
         default: return fromUtf8(ckt::kindOf(is).name);
     }
 }
@@ -56,7 +57,7 @@ void Lab::layout() {
     } else {
         const ckt::Part* p      = onlyPart();
         const float      shelfW = snap(W < 1250.0f ? 174.0f : 212.0f), usual = W < 1250.0f ? 300.0f : 348.0f;
-        const float      sideW  = snap(p && ckt::isBoard(p->is) && boardTab_ == 0 ? std::clamp(codeShare_ * W, usual, std::max(usual, 0.6f * W)) : usual);
+        const float      sideW  = snap(p && ckt::isBoard(p->is) && (boardTab_ == 0 || boardTab_ == 4) ? std::clamp(codeShare_ * W, usual, std::max(usual, 0.6f * W)) : usual);
         const float      barH   = snap(kBarH);  // (all edges on whole pixels: the kept pictures must not overlap)
         const float      scopeH = snap(scopeOpen_ ? std::clamp(scopeShare_ * H, 130.0f, std::max(130.0f, H - barH - 160.0f)) : 34.0f);
         bar_   = {0.0f, 0.0f, W, barH};
@@ -72,6 +73,9 @@ void Lab::layout() {
     if (moved && fitted_) fit(true, other);
     else if (area_.right < was.right)
         if (const ckt::Part* p = onlyPart()) show(sheet_.part(p->id));
+    if (a_.focus_ != laidFocus_)
+        for (Opened& o : opened_)
+            if (!o.moved) o.right = 0.0f;  // (it looks for another place)
     laidW_ = W, laidH_ = H, laidFocus_ = a_.focus_;
 }
 
@@ -79,6 +83,8 @@ void Lab::draw() {
     made_.clear();
     clips_.clear();
     thick_ = 1.0f;
+    const std::shared_ptr<ckt::Mind> mind = netSeen_.lock();
+    netSeen_.reset();
     if (touched_.x != a_.mouseX_ || touched_.y != a_.mouseY_ || held() || glides_ || carried_.on || pulled_.on || edit_) touchedAt_ = now_, touched_ = {a_.mouseX_, a_.mouseY_};
     if (showField_) drawSheet();  // (the picture of the field changes all the time)
     else kept(a_.phaseLayer_, area_, &Lab::drawSheet, paused_ || now_ < touchedAt_ + 0.3 || a_.pictureWanted_ ? 0.0 : 0.04);
@@ -88,6 +94,7 @@ void Lab::draw() {
         kept(a_.overlayLayer_, side_, &Lab::drawSide);
         kept(a_.panelLayer_, bar_, &Lab::drawBar);
     }
+    if (mind && mind != netSeen_.lock()) leaveNetwork(*mind);
     if (carried_.on && !inside(area_, a_.mouseX_, a_.mouseY_) && a_.mouseInside_) {  // on its way from the shelf
         const Box r = boxOf(a_.mouseX_ - 40.0f, a_.mouseY_ - 20.0f, 80.0f, 40.0f);
         round({r.left - 4.0f, r.top - 4.0f, r.right + 4.0f, r.bottom + 4.0f}, 7.0f, hex(theme::kSurface, 0.9f));
@@ -726,6 +733,17 @@ void Lab::drawMiniature(const ckt::Sheet& s, const Box& r) {
     a_.dc_->SetTransform(was);
 }
 
+// Some bring a file from this program's own folder along: the network that was trained last.
+void Lab::openExample(const ckt::Example& e) {
+    ckt::Sheet  s = e.make();
+    std::string bytes;
+    if (e.brings && readFile(exeDirectory() + fromUtf8(e.brings), bytes))
+        for (ckt::Part& p : s.parts)
+            if (ckt::isBoard(p.is)) p.files.put(e.brings, bytes);
+    load(std::move(s), fromUtf8(std::string("opening ") + e.title));
+    if (e.brings && bytes.empty()) a_.showNotice(fromUtf8(e.brings) + L" is not beside this program. Train one with ppo_train.exe, or give the computer one of yours: + File.", true);
+}
+
 // The picture of a ready circuit, drawn once into a bitmap of its own.
 ID2D1Bitmap1* Lab::thumb(size_t i, float w, float h, bool make) {
     const float key = a_.dpi_ * (theme::light ? -1.0f : 1.0f) * (american_ ? 1.5f : 1.0f);
@@ -786,7 +804,7 @@ void Lab::drawGallery() {
             const Id id{wExample, static_cast<int>(i), 0};
             hot(q, id, [this, i] {
                 gallery_ = false;
-                load(ckt::examples()[i].make(), fromUtf8(std::string("opening ") + ckt::examples()[i].title));
+                openExample(ckt::examples()[i]);
             });
             round(q, 8.0f, hex(over(id) ? theme::kBtnHot : theme::kCard));
             edge(q, 8.0f, hex(over(id) ? theme::kAccent : theme::kLine), over(id) ? 1.4f : 1.0f);

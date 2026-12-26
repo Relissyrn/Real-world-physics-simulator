@@ -4,6 +4,7 @@
 #pragma once
 
 #include "script.hpp"
+#include "windows.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,8 @@ namespace ckt {
 constexpr double kForever       = 1e300;
 constexpr int    kMostArguments = 8;    // of a function that is started side by side with the program
 constexpr size_t kMostFibers    = 200;  // that run side by side: a real computer has an end to them too
-constexpr size_t kLongestText   = 10000000, kLongestList = 2000000;
+constexpr double kShare         = 0.8;  // of the time that the lab may take: so long it waits at most for what another core works out
+constexpr size_t kLongestText   = 10000000, kLongestList = 2000000, kLongestData = 80000000;  // (data: a photo, as it is)
 
 // An instruction that cannot be carried out to its end throws this; the program gets it as an exception of its own.
 struct Trouble {
@@ -30,7 +32,9 @@ struct Full {
 struct Raised {};
 
 // ---- Values ---------------------------------------------------------------------------------------------------------
-enum class Sort : unsigned char { Str, List, Tuple, Dict, Func, Native, Bound, Cell, Range, Iter, Class, Instance, Gadget, Module, Bytes, Set, Special, Gen };
+enum class Sort : unsigned char { Str, List, Tuple, Dict, Func, Native, Bound, Cell, Range, Iter, Class, Instance, Gadget, Module, Bytes, Set, Special, Gen, Array, Dtype };
+// The kinds of numbers that arrays hold (arrays.hpp), in the order of numpy.
+enum class Number : unsigned char { Bool, I8, U8, I16, U16, I32, U32, I64, U64, F16, F32, F64, C64, C128 };
 
 class Machine;
 
@@ -48,19 +52,20 @@ struct Object {
 
 class Value {
 public:
-    enum Type : unsigned char { tNothing, tNone, tBool, tInt, tFloat, tObject };  // tNothing: not set yet
-    Value() : t(tNothing), i(0) {}
-    Value(const Value& v) : t(v.t), i(v.i) { if (t == tObject) ++o->refs; }
-    Value(Value&& v) noexcept : t(v.t), i(v.i) { v.t = tNothing; }
+    // tNothing: not set yet; tWhole, tReal: a number that remembers its kind, as those of numpy do: np.float32(0.5)
+    enum Type : unsigned char { tNothing, tNone, tBool, tInt, tFloat, tObject, tWhole, tReal };
+    Value() : t(tNothing), kind(Number::Bool), i(0) {}
+    Value(const Value& v) : t(v.t), kind(v.kind), i(v.i) { if (t == tObject) ++o->refs; }
+    Value(Value&& v) noexcept : t(v.t), kind(v.kind), i(v.i) { v.t = tNothing; }
     ~Value() { drop(); }
     Value& operator=(const Value& v) {
         if (v.t == tObject) ++v.o->refs;
         drop();
-        t = v.t, i = v.i;
+        t = v.t, kind = v.kind, i = v.i;
         return *this;
     }
     Value& operator=(Value&& v) noexcept {
-        if (this != &v) drop(), t = v.t, i = v.i, v.t = tNothing;
+        if (this != &v) drop(), t = v.t, kind = v.kind, i = v.i, v.t = tNothing;
         return *this;
     }
     static Value none() { return make(tNone, 0); }
@@ -72,6 +77,15 @@ public:
         v.t = tFloat, v.f = x;
         return v;
     }
+    static Value of(Number k, long long n) {
+        Value v = make(tWhole, n);
+        return v.kind = k, v;
+    }
+    static Value of(Number k, double x) {
+        Value v;
+        v.t = tReal, v.kind = k, v.f = x;
+        return v;
+    }
     static Value of(Object* p) {
         Value v;
         v.t = tObject, v.i = 0, v.o = p, ++p->refs;
@@ -79,12 +93,14 @@ public:
     }
     bool nothing() const { return t == tNothing; }
     bool isNone() const { return t == tNone; }
-    bool number() const { return t == tBool || t == tInt || t == tFloat; }
-    bool whole() const { return t == tBool || t == tInt; }
+    bool number() const { return t >= tBool && t != tObject; }
+    bool whole() const { return t == tBool || t == tInt || t == tWhole; }
+    bool broken() const { return t == tFloat || t == tReal; }  // it has a point
     bool is(Sort s) const { return t == tObject && o->sort == s; }
-    double real() const { return t == tFloat ? f : static_cast<double>(i); }
+    double real() const { return broken() ? f : t == tWhole && kind == Number::U64 ? static_cast<double>(static_cast<unsigned long long>(i)) : static_cast<double>(i); }
 
     Type t;
+    Number kind;  // of tWhole and tReal
     union {
         long long i;
         double    f;
@@ -232,7 +248,9 @@ enum class Thing {
     ArduinoServo, Serial, Thread, Event, Lock, Dog,
     File,                                                                 // filing.cpp
     Pattern,                                                              // patterns.cpp
-    Outer                                                                 // a function of a program that runs outside (outside.cpp)
+    Outer,                                                                // a function of a program that runs outside (outside.cpp)
+    Network, Tensor,                                                      // network_python.cpp
+    Film                                                                  // camera_python.cpp
 };
 struct Gadget : Object {
     Thing       thing;
@@ -251,6 +269,11 @@ struct OpenFile : Gadget {  // filing.cpp
     bool                               open  = true, binary = false, reads = false, writes = false, adds = false, named = false;
     explicit OpenFile(const char* n) : Gadget(Thing::File, n) {}
     const std::string&                 text() const { return own ? *own : *put; }
+};
+struct Writing {  // how numpy writes arrays (np.set_printoptions)
+    int         precision = 8, threshold = 1000, edge = 3, width = 75;
+    bool        suppress = false;
+    std::string between  = " ";
 };
 struct Module : Object {
     int         id;
@@ -355,6 +378,7 @@ struct Fiber {
     bool                 sureHigh = false;
     std::vector<int>     bits;
     std::shared_ptr<Chat> chat;            // what it has just asked chips, and what they have answered
+    std::shared_ptr<void> chore;           // what another core of this PC works out for it
     // It does what a thread outside the lab asks for, one thing after the other. Idle: it has nothing to do at the moment.
     bool                 outer = false, idle = false;
 };
@@ -426,7 +450,7 @@ public:
         return Value::of(static_cast<Object*>(l));
     }
     Value data(std::string s, Bytes::Kind k = Bytes::Fixed) {
-        if (s.size() > kLongestText) throw Trouble{"MemoryError", "these are too many bytes"};
+        if (s.size() > kLongestData) throw Trouble{"MemoryError", "these are too many bytes"};
         hold(s.capacity());
         return Value::of(static_cast<Object*>(make<Bytes>(std::move(s), k)));
     }
@@ -449,6 +473,11 @@ public:
     void toil(size_t bytes) const {
         if ((worked_ += bytes) > 1500000000u) throw Trouble{"RuntimeError", "this takes too long"};
     }
+    // A library makes so many sums and products of numbers with a point in a row; before that it has to look at what it was given.
+    void reckon(double sums) const {
+        if ((sums_ += sums) > 2e9) throw Trouble{"RuntimeError", "this takes too long"};
+        reckoned_ += sums * pace.figure + 12.0 * pace.instruction, ++worked_;
+    }
 
     // ---- Running
     void   start(double t);
@@ -460,6 +489,7 @@ public:
     Fiber* spawn(const Value& fn, std::vector<Value> args, double at);  // null: there are too many already
     // Calls a function of the program from within a built-in one, and waits for its result; false: an exception.
     bool   callNow(Fiber& f, const Value& fn, std::vector<Value> args, Value& result);
+    Value  toldOf(const Value& cls);  // the __init_subclass__ of what this class is made from, or nothing
     int    takes(const Value& fn) const;                          // how many arguments a function must be given; -1: unknown
     void   print(const std::string& s);
     bool   raise(Fiber& f, Value& e);                             // false: nobody caught it (and e is what it has become on its way)
@@ -488,6 +518,7 @@ public:
     void        store(Dict& d, const Value& key, const Value& v);
     void        remove(Dict& d, int at);
     size_t      search(const std::string& in, const std::string& what, size_t from = 0) const;  // as std::string::find()
+    std::string rawOfArray(const Value& v);                        // an array's numbers as they lie in the memory
     const char* typeName(const Value& v) const;
     bool        format(const Value& v, const std::string& spec, std::string& text);  // false: an exception
     bool        percent(Fiber* f, const std::string& how, const Value& with, Value& result, const Bytes* raw = nullptr);  // "%d V" % x; raw: b"%d V" % x
@@ -508,6 +539,8 @@ public:
     // Calls it at once; false: there is none. Throws Raised if it ends with an exception.
     bool         asks(const Value& of, const char* name, std::vector<Value> args, Value& result) const;
     bool        compare(int op, const Value& a, const Value& b, bool& result);     // false: thrown_ says why
+    bool        compared(int op, const Value& a, const Value& b, Value& result);   // the same for a program: of arrays it is an array
+    Value       cutOf(const Value& lo, const Value& hi, const Value& by);          // from:to:step
     bool        binary(int op, const Value& a, const Value& b, Value& result);
 
     // ---- In the background
@@ -528,6 +561,9 @@ public:
     bool                                over    = false;
     double                              began   = 0.0;
     double                              limit   = 0.0;  // how far the present run goes at most
+    bool                                busy    = false;  // another core works something out for it: the simulated time stands still
+    double                              patience = 0.0;   // s that may be waited for that at once: kShare of what the lab may take
+    bool                                inside() const { return within_ > 0; }  // in a function that a built-in one has called, which cannot wait
     int                                 lineNow = 0;
     std::map<int, Value>                signals;       // what the program wants to happen at a signal: a function; 0 the usual, 1 nothing
     std::vector<std::pair<Value, Value>> lastly;       // what it wants to be called at its end, each with the function that it was registered by
@@ -567,6 +603,9 @@ public:
     long long                           park = 1;       // where the random() of an Uno stands
     std::uint64_t                       luck = 1;       // and rand()
     std::vector<int>                    timed;          // pins of a sketch that a timer drives (analogWrite)
+    Windows                             windows;        // what it shows
+    std::vector<std::weak_ptr<Mind>>    minds;          // its neural networks
+    std::vector<std::shared_ptr<Mind>>  mindsNow() const;  // those that are still there
     struct Beam {                                       // a channel of an ESP32's PWM
         double           hertz = 1000.0;
         int              bits  = 8;
@@ -581,6 +620,7 @@ public:
     Outer*                              outer = nullptr;  // the program itself runs outside, and this machine only serves it
     void                                leave(double at);  // that program has ended
     std::shared_ptr<Buses>              buses;          // what is known of the wires to chips
+    Writing                             writing;        // how it writes arrays
 
 private:
     enum class Went { On, Stop, Lost };                           // Stop: it cannot go on for now; Lost: an exception nobody caught
@@ -636,6 +676,7 @@ private:
     double                               since_   = -1.0;          // when the present instruction called the first of them; -1: it has not
     std::uint64_t                        taken_ = 0, allowed_ = 0; // bytes made since they were weighed, and that may be made until the next time
     mutable std::uint64_t                worked_ = 0;              // bytes that the present instruction has gone through
+    mutable double                       reckoned_ = 0.0, sums_ = 0.0;  // s: what it has reckoned took so long; and how many sums that were
     Object*                              bin_ = nullptr;           // objects that are about to go
     bool                                 emptying_ = false;
 };
@@ -669,6 +710,8 @@ const std::vector<Book>& chipBooks();   // books_chips.cpp: what the others are 
 const std::vector<Book>& piBooks();     // books_pi.cpp
 const std::vector<Book>& microBooks();  // books_micro.cpp
 const std::vector<Book>& drawBooks();   // books_draw.cpp
+const std::vector<Book>& pilBooks();    // books_pil.cpp
+const std::vector<Book>& visionBooks(); // books_vision.cpp
 const std::vector<Book>& arduinoBooks();  // books_sketch.cpp
 const std::vector<Book>& serialBooks();   // books_serial.cpp
 const std::vector<Book>& signalBooks();   // books_signals.cpp
@@ -677,6 +720,11 @@ const std::vector<Book>& boardBooks();    // books_board.cpp
 const std::vector<Book>& standardBooks(); // books_standard.cpp
 const std::vector<Book>& zeroBooks();     // books_zero.cpp
 const std::vector<Book>& moreBooks();     // books_more.cpp
+const std::vector<Book>& numpyBooks();    // books_numpy.cpp
+const std::vector<Book>& networkBooks();  // books_networks.cpp
+const std::vector<Book>& cameraBooks();   // books_camera.cpp
+const std::vector<Book>& espCamBooks();   // books_espcam.cpp
+const std::vector<Book>& fileBooks();     // books_files.cpp
 const std::vector<const Book*>& sketchBooks();  // all that have a header
 const Book* bookNamed(const std::string& name, Language l);
 bool        packageNamed(const std::string& name, Language l);  // it only holds others: "luma" of luma.core.render
@@ -727,6 +775,7 @@ const std::vector<Entry>& ioEntries();
 const std::vector<Entry>& jsonEntries();
 const std::vector<Entry>& coreEntries();                                     // helpers.cpp: _core
 Did         fileOpen(Call& c);
+const std::string* fileNamed(const Machine& m, const std::string& path);     // what is in this file; null: there is none
 NativeFn    fileMethod(const std::string& name);
 bool        fileAttribute(Machine& m, const Gadget& g, const std::string& name, Value& out);
 bool        fileLine(Machine& m, Gadget& g, Value& out);               // the next one; false: there is none
@@ -755,6 +804,15 @@ Did         wHear(Call& c);
 Did         wDrain(Call& c);
 Did         aShiftOut(Call& c);
 Did         aShiftIn(Call& c);
+// network_python.cpp: _networks
+const std::vector<Entry>& networkEntries();
+NativeFn    networkMethod(const Gadget& g, const std::string& name);
+// pillow.cpp: _pillow
+const std::vector<Entry>& pillowEntries();
+const std::vector<Entry>& visionEntries();
+// camera_python.cpp: _camera
+const std::vector<Entry>& cameraEntries();
+NativeFn    cameraMethod(const std::string& name);
 // canvas.cpp: pictures
 const std::vector<Entry>& drawEntries();                                     // _draw, which only the libraries know
 NativeFn    canvasMethod(const std::string& name);
@@ -777,13 +835,14 @@ bool        waits(Machine& m, Fiber& f, double until);
 bool        parks(Fiber& f, double most);
 
 // Python's operators.
-enum Operator { kAdd, kSub, kMul, kDiv, kFloor, kMod, kPow, kAnd, kOr, kXor, kShl, kShr, kLess, kLessEqual, kGreater, kGreaterEqual, kEqual, kNotEqual };
+enum Operator { kAdd, kSub, kMul, kDiv, kFloor, kMod, kPow, kAnd, kOr, kXor, kShl, kShr, kLess, kLessEqual, kGreater, kGreaterEqual, kEqual, kNotEqual, kAt };  // kAt: a @ b, of matrices
 
 std::string floatText(double x, bool single = false);  // as Python writes it (single: as a number of 32 bits, like MicroPython)
 std::string utf8(unsigned long u);  // the character with this number
 
 // C++'s numbers: a value as another type, and a op b in a type (false: division by zero).
 Value castTo(const Value& v, int type, bool from64 = false);  // from64: v is an unsigned long long, which may be above what v.i holds
+Value seenAs(const Value& v, int type);                       // the same bytes as something else: *(uint32_t*)&x
 bool  arithmetic(int op, int type, Value& a, const Value& b);
 // What stands behind a % in the text of sprintf(), such as %-8.3f or %05ld.
 struct Slot {

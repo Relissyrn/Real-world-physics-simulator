@@ -27,7 +27,12 @@ class Print:
         elif isinstance(x, int):
             b = bytes((x & 255,))
         else:
-            b = bytes([v & 255 for v in (x if n < 0 else x[:n])])
+            if n >= 0:
+                x = x[:n]
+            try:
+                b = bytes(x)
+            except ValueError:  # (char can be below 0)
+                b = bytes([v & 255 for v in x])
         return self.send(b if n < 0 else b[:n])
     def print(self, s):
         return self.send(s.encode())

@@ -107,6 +107,16 @@ class EspClass:
         return "v5.1"
     def getFlashChipSize(self):
         return 4194304
+    def getPsramSize(self):
+        return _wires.extra()
+    def getFreePsram(self):
+        return max(0, _wires.extra() - 36000)
+    def getMinFreePsram(self):
+        return self.getFreePsram()
+    def getMaxAllocPsram(self):
+        return max(0, _wires.extra() - 98000)
+    def getMaxAllocHeap(self):
+        return 110580
     def getSketchSize(self):
         return 290000
     def getEfuseMac(self):
@@ -116,11 +126,32 @@ class EspClass:
 ESP = EspClass()
 def esp_restart():
     _wires.anew()
+def psramFound():
+    return _wires.extra() > 0
+def psramInit():
+    return _wires.extra() > 0
+def heap_caps_get_free_size(caps):
+    return ESP.getFreePsram() if caps & 1024 else 291000
+def heap_caps_get_largest_free_block(caps):
+    return ESP.getMaxAllocPsram() if caps & 1024 else 110580
 def temperatureRead():
     return 53.33
 def touchRead(pin):
     raise NotImplementedError("the ESP32's pads that feel a finger are not simulated: a push button does the same")
 )py", R"h(
+#include <esp_err.h>
+#define MALLOC_CAP_EXEC 1
+#define MALLOC_CAP_32BIT 2
+#define MALLOC_CAP_8BIT 4
+#define MALLOC_CAP_DMA 8
+#define MALLOC_CAP_SPIRAM 1024
+#define MALLOC_CAP_INTERNAL 2048
+#define MALLOC_CAP_DEFAULT 4096
+#define log_e(...)
+#define log_w(...)
+#define log_i(...)
+#define log_d(...)
+#define log_v(...)
 #define portTICK_PERIOD_MS 1
 #define portTICK_RATE_MS 1
 #define pdMS_TO_TICKS(ms) (ms)
@@ -187,11 +218,20 @@ public:
   const char* getSdkVersion();
   uint32_t getFlashChipSize();
   uint32_t getSketchSize();
+  uint32_t getPsramSize();
+  uint32_t getFreePsram();
+  uint32_t getMinFreePsram();
+  uint32_t getMaxAllocPsram();
+  uint32_t getMaxAllocHeap();
   uint64_t getEfuseMac();
   uint32_t getCycleCount();
 };
 extern EspClass ESP;
 void esp_restart();
+bool psramFound();
+bool psramInit();
+size_t heap_caps_get_free_size(uint32_t caps);
+size_t heap_caps_get_largest_free_block(uint32_t caps);
 float temperatureRead();
 uint16_t touchRead(uint8_t pin);
 )h"},

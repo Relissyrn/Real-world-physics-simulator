@@ -22,8 +22,16 @@ std::unique_ptr<Device> makeBoard(const Part& p);          // boards.cpp
 // (bend(), level() and steep() are in curves.hpp.)
 // A diode as it matters around chips: conducts above 0.65 V, with a few ohms. No exponential: chips have dozens.
 inline double clamp(double v, double siemens, double& g) {
+    const double x = (v - 0.65) / 0.04;
+    if (x < -10.0) {  // the foot of the curve, where most of them are most of the time: (1 + y / 8)^8 instead of e^y is as smooth, and ends
+        const double y = 1.0 + 0.125 * (x + 10.0);
+        if (y <= 0.0) return g = 0.0;
+        const double y2 = y * y, y7 = y2 * y2 * y2 * y;
+        g = siemens * 4.5398e-5 * y7;
+        return 0.04 * y * g;
+    }
     double       slope;
-    const double i = siemens * 0.04 * bend((v - 0.65) / 0.04, slope);
+    const double i = siemens * 0.04 * bend(x, slope);
     g              = siemens * slope;
     return i;
 }

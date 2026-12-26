@@ -1059,7 +1059,7 @@ hello from the second tab
     };
     return all;
 }
-Ran runsWith(const WithFiles& p, double seconds, std::shared_ptr<Disk> disk = nullptr) {
+Ran runsWith(const WithFiles& p, double seconds, std::shared_ptr<Disk> disk = nullptr, const char* board = nullptr) {
     Files files;
     for (size_t k = 1; k < p.files.size(); ++k) files.put(p.files[k].first, p.files[k].second);
     NoPins      pins;
@@ -1068,6 +1068,7 @@ Ran runsWith(const WithFiles& p, double seconds, std::shared_ptr<Disk> disk = nu
     Pace        pace;
     Ran         r;
     pace.intBits = p.language == Language::Arduino ? 16 : 32;
+    if (board) pace.board = board;
     if (!disk) disk = std::make_shared<Disk>();
     if (!run.load(p.files[0].second, p.language, pins, pace, e, files, disk)) return r.mistake = e.text, r.line = e.line, r;
     run.start(0.0);
@@ -1351,7 +1352,7 @@ void testQuickConverter() {
 // A Python that is played: what each of its threads computes and says is written down, and time outside goes on only while the lab
 // waits for it. (Whether a real one gets on with the lab is a matter for app_tests.cpp.)
 struct Played : Link {
-    enum What { Hello, Call, Get, Set, Import, Help, Print, Begin, Lives, End, Wait, Wake, Done, Over };
+    enum What { Hello, Call, Get, Set, Import, Help, Print, Begin, Lives, End, Wait, Wake, Done, Over, Gone, Knows, Stopped, Nets };
     using Things = std::vector<int>;  // the numbers of what it has got from the lab so far
     struct Act {
         double works = 0.0;  // s outside: so long it computes first,
@@ -1470,6 +1471,13 @@ struct Played : Link {
         }
     }
 };
+// A pin gets the name of a net.
+void call(Draft& d, const char* pin, const char* net) {
+    Spot at;
+    if (!d.sheet.pinAt(pin, at)) d.trouble += std::string(" There is no pin ") + pin + ".";
+    else if (std::strcmp(net, "GND") == 0) d.ground(at.x, at.y);
+    else d.label(net, at.x, at.y);
+}
 struct PlayedDoors : Outdoors {
     std::function<std::unique_ptr<Link>()> opens;
     bool may(const std::string&, const Files&, std::string&) override { return true; }
@@ -1488,7 +1496,7 @@ std::unique_ptr<Played> playedBlinker() {
     P::Thread main, other;
     main.lives = true;
     main.acts  = {
-        {0.3, 0.0, false, P::Hello, just(P::text("3.11") + P::real(P::kCall) + P::whole(100))},
+        {0.3, 0.0, false, P::Hello, just(P::text("3.11") + P::real(P::kCall) + P::whole(100) + "F")},
         {0.0, 0.0, false, P::Import, just(P::text("gpiozero"))},
         {0.0, 0.0, false, P::Get, [](const P::Things& t) { return P::thing(t.empty() ? 0 : t[0]) + P::text("LED"); }},
         {0.0, 0.0, false, P::Call, call(1, nullptr, P::row({P::whole(17)}))},
@@ -1531,7 +1539,7 @@ struct PlayedRun {
     void go(double seconds, int most) {
         for (double at = 0.0; at < seconds && !r->ended() && pictures < most;) {
             pins.t1 = at + 1e-3;
-            r->begins(), ++pictures;
+            r->begins(0.01), ++pictures;
             int guard = 0;
             do r->run(pins.t1);
             while (r->clock() < pins.t1 - 1e-9 && !r->behind() && ++guard < 1000);
@@ -1584,6 +1592,72 @@ void testOutside() {
         senseless += p.r->wrong().text.find("makes no sense") != std::string::npos;
     }
     if (senseless < 24) bad += say(" only %d of 240 damaged messages are noticed;", senseless);
+
+    // A neural network that it computes itself: the lab is told what goes in, and works it out once more for those who look.
+    for (const bool wrong : {false, true}) {
+        using P = Played;
+        std::string one(784, '\x80');
+        for (size_t y = 4; y < 24; ++y) one[28 * y + 13] = one[28 * y + 14] = '\x7F';
+        const auto bytes = [](const std::string& s) { return "s" + P::four(static_cast<int>(s.size())) + s; };
+        const auto tells = [&](const std::string& model, int runs) {
+            const std::string shape = P::row({P::whole(1), P::whole(28), P::whole(wrong ? 27 : 28), P::whole(1)}), in = P::row({P::text("x"), P::text("int8"), shape, bytes(one)});
+            const std::string all   = P::row({P::row({P::whole(5), P::text("digits.tflite"), model, P::whole(runs), P::real(0.01), P::real(2e-4), P::row({in})})}) + P::row({P::whole(4)});
+            return P::Act{0.0, 0.0, false, P::Nets, [all](const P::Things&) { return all; }};
+        };
+        const std::string file = modelNamed("digits.tflite");
+        PlayedRun p([&] {
+            auto l = playedBlinker();
+            std::vector<P::Act>& acts = l->threads[0].acts;
+            acts = {acts[0], tells(bytes(file), 1), tells("N", 7), acts.back()}, l->threads.resize(1);
+            return l;
+        });
+        p.go(1.0, 100000);
+        if (wrong) {
+            if (p.r->wrong().text.find("makes no sense") == std::string::npos) bad += " a picture of the wrong size goes into a network;";
+            continue;
+        }
+        const auto minds = p.r->minds();
+        if (minds.size() != 1 || minds[0]->name != "digits.tflite" || minds[0]->runs != 7 || !minds[0]->apart || minds[0]->in.size() != 1) {
+            bad += " the lab does not see its network: " + p.r->wrong().text + ";";
+            continue;
+        }
+        ckt::Run run;
+        run.in = minds[0]->in;
+        minds[0]->net->run(run);
+        const signed char* const y = run.out.at(0).as<signed char>();
+        if (std::max_element(y, y + 10) - y != 1) bad += " it reads something else than a one;";
+    }
+
+    // This computer never has time for it when it is its turn. The circuit has to wait for it right where it is: its pulses are
+    // all as long as each other, and another board measures them.
+    {
+        PlayedDoors doors;
+        doors.opens = [] {
+            using P = Played;
+            auto       p    = playedBlinker();
+            const auto late = [](P::Act a) { return a.halts = 0.005, a.held = true, a; };
+            std::vector<P::Act>& acts = p->threads[0].acts;
+            const P::Act on = acts[7], off = acts[6], over = acts.back();
+            acts.resize(4), p->threads.resize(1);
+            const auto sleep = [](double s) { return P::Act{0.0, 0.0, false, P::Help, [s](const P::Things&) { return P::text("_sleep") + P::row({P::real(s)}); }}; };
+            for (int k = 0; k < 15; ++k)
+                for (const P::Act& a : {sleep(1e-3 + 1e-5 * k), late(on), sleep(5e-5), late(off)}) acts.push_back(a);
+            acts.push_back(over);
+            return p;
+        };
+        Draft d("", "");
+        d.put(Is::Pi4, "PI1", 0, 0).put("chip", 1.0);
+        d.put(Is::Pico, "PI2", 60, 0).text = "from machine import Pin, time_pulse_us\np = Pin(15, Pin.IN)\nprint(*[time_pulse_us(p, 1, 3000000) for k in range(15)])\n";
+        call(d, "PI1.GPIO17", "A"), call(d, "PI2.GP15", "A"), call(d, "PI1.GND", "GND"), call(d, "PI2.GND", "GND");
+        Live l;
+        l.doors = &doors, l.window(2.0), l.update(d.done());
+        for (int k = 0; k < 3000 && l.time() < 1.0; ++k) l.run(1.0 / 60.0, 10.0);
+        const std::string        told = l.computer(l.sheet().named("PI2"))->program().printed();
+        std::istringstream       in(told);
+        std::vector<int>         wide;
+        for (int us; in >> us;) wide.push_back(us);
+        if (wide.size() != 15 || *std::max_element(wide.begin(), wide.end()) - *std::min_element(wide.begin(), wide.end()) > 1) bad += " its pulses, in microseconds: " + told + l.error() + d.trouble + ";";
+    }
     result(bad.empty(), "A program outside the lab keeps the circuit's time", bad.empty() ? say("computing, sleeping, waiting, held up, two threads; 240 damaged messages, %d of them senseless", senseless) : bad);
 }
 

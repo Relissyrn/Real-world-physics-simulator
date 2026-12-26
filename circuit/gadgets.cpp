@@ -115,8 +115,15 @@ void unclaim(Machine& m, Gadget& g, double at) {
 
 // Outputs: num[0..2] are the values of up to three pins (0 to 1), num[4] the frequency; flag[0]: a high pin is "on",
 // flag[1]: with PWM.
-void set(Machine& m, Gadget& g, int k, double value, double at) {
+// The parts of a motor, forward_device, backward_device and enable_device, are devices of their own as soon as somebody asks for them.
+Gadget* piece(const Gadget& g, int k) {
+    if (g.thing != Thing::Motor || g.call[2].nothing()) return nullptr;
+    return static_cast<Gadget*>(static_cast<List*>(g.call[2].o)->v[static_cast<size_t>(k)].o);
+}
+double turning(const Gadget& g, int k) { return piece(g, k) ? piece(g, k)->num[0] : g.num[k]; }  // one way, and the other way
+void   set(Machine& m, Gadget& g, int k, double value, double at) {
     g.num[k] = value;
+    if (Gadget* d = piece(g, k)) return set(m, *d, 0, value, at);
     if (g.pins[k] < 0) return;
     const double duty = g.flag[0] ? value : 1.0 - value;
     if (g.flag[1] ? m.pins.pwm(g.pins[k], g.num[4], duty, at) : m.pins.output(g.pins[k], duty > 0.5, at)) m.acted(at);
@@ -156,6 +163,7 @@ Did zToggle(Call& c) {
 bool fed(const Gadget& g) { return g.thing == Thing::Output || g.thing == Thing::Pwm || g.thing == Thing::Rgb || g.thing == Thing::Motor || g.thing == Thing::Servo; }  // it can have a source
 Did  zClose(Call& c) {
     if (fed(mine(c))) mine(c).call[0] = Value();
+    for (int k = 0; k < 3 && piece(mine(c), k); ++k) piece(mine(c), k)->pins[0] = -1;
     return c.f.clock += kLibrary, unclaim(c.m, mine(c), c.f.clock), c.nothing();
 }
 Did zEnter(Call& c) { return c.give(c.self); }
@@ -324,7 +332,7 @@ Did zDrive(Call& c) {
     c.f.clock += kLibrary;
     Gadget& g = mine(c);
     if (!g.flag[1]) speed = speed > 0.0 ? 1.0 : 0.0;
-    drive(c.m, g, Way == 0 ? 0.0 : Way == 2 ? g.num[1] - g.num[0] : Way * speed, c.f.clock);
+    drive(c.m, g, Way == 0 ? 0.0 : Way == 2 ? turning(g, 1) - turning(g, 0) : Way * speed, c.f.clock);
     return c.nothing();
 }
 
@@ -1616,7 +1624,7 @@ const struct {
     {Thing::Serial, "begin", yBegin}, {Thing::Serial, "print", yPrint}, {Thing::Serial, "println", yPrintln}, {Thing::Serial, "write", yWrite}, {Thing::Serial, "available", yAvailable},
     {Thing::Serial, "read", yNext<true>}, {Thing::Serial, "peek", yNext<false>}, {Thing::Serial, "readString", yReadString}, {Thing::Serial, "readStringUntil", yReadUntil}, {Thing::Serial, "readBytes", yReadBytes<false>}, {Thing::Serial, "readBytesUntil", yReadBytes<true>}, {Thing::Serial, "parseInt", yParse<true>},
     {Thing::Serial, "parseFloat", yParse<false>}, {Thing::Serial, "flush", yFlush}, {Thing::Serial, "printf", yPrintf}, {Thing::Serial, "setTimeout", yPatience}, {Thing::Serial, "end", yEnd},
-    {Thing::Serial, "getTimeout", yHowLong}, {Thing::Serial, "find", yFind}, {Thing::Serial, "availableForWrite", yRoom}, {Thing::Serial, "setRxBufferSize", aNothing}, {Thing::Serial, "setTxBufferSize", aNothing}};
+    {Thing::Serial, "getTimeout", yHowLong}, {Thing::Serial, "find", yFind}, {Thing::Serial, "availableForWrite", yRoom}, {Thing::Serial, "setRxBufferSize", aNothing}, {Thing::Serial, "setDebugOutput", aNothing}, {Thing::Serial, "setTxBufferSize", aNothing}};
 
 bool anyOf(const std::string& s, std::initializer_list<const char*> names) {
     return std::any_of(names.begin(), names.end(), [&s](const char* n) { return s == n; });
@@ -1645,6 +1653,8 @@ NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
         if (name == "close" || name == "__exit__") return zClose;
         if (name == "__enter__") return zEnter;
     }
+    if (g.thing == Thing::Network || g.thing == Thing::Tensor) return networkMethod(g, name);
+    if (g.thing == Thing::Film) return cameraMethod(name);
     return g.thing == Thing::Canvas ? canvasMethod(name) : g.thing == Thing::File ? fileMethod(name) : portMethod(g, name);
 }
 
@@ -1703,8 +1713,21 @@ Did      gadgetAttribute(Machine& m, Fiber& f, Gadget& g, const std::string& nam
             return d == Did::Done ? give(name == "value" ? Value::of(v) : Value::of(v > 0.1)) : d;
         }
         case Thing::Motor:
-            if (is({"value"})) return give(Value::of(g.num[0] - g.num[1]));
-            if (is({"is_active"})) return give(Value::of(g.num[0] + g.num[1] > 0.0));
+            if (is({"value"})) return give(Value::of(turning(g, 0) - turning(g, 1)));
+            if (is({"is_active"})) return give(Value::of(turning(g, 0) + turning(g, 1) > 0.0));
+            if (is({"forward_device", "backward_device"}) || (is({"enable_device"}) && g.pins[2] >= 0)) {
+                if (!piece(g, 0)) {
+                    std::vector<Value> all;
+                    for (int k = 0; k < 3; ++k) {
+                        const bool wave = k < 2 && g.flag[1];
+                        Gadget*    d    = m.make<Gadget>(wave ? Thing::Pwm : Thing::Output, wave ? "PWMOutputDevice" : "DigitalOutputDevice");
+                        d->pins[0] = g.pins[k], d->num[0] = k < 2 ? g.num[k] : 1.0, d->num[4] = g.num[4], d->flag[0] = true, d->flag[1] = wave;
+                        all.push_back(Value::of(static_cast<Object*>(d)));
+                    }
+                    g.call[2] = m.list(all, Sort::Tuple);
+                }
+                return give(Value::of(static_cast<Object*>(piece(g, name[0] == 'f' ? 0 : name[0] == 'b' ? 1 : 2))));
+            }
             break;
         case Thing::Servo: {
             const bool off = std::isnan(g.num[0]);

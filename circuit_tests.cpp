@@ -9,6 +9,11 @@
 #include "circuit/curves.hpp"
 #include "circuit/examples.hpp"
 #include "circuit/field.hpp"
+#include "circuit/minds.hpp"
+#include "circuit/models.hpp"
+#include "circuit/network.hpp"
+#include "circuit/network_chore.hpp"
+#include "circuit/network_curves.hpp"
 #include "circuit/review.hpp"
 #include "circuit_tests_programs.hpp"
 
@@ -18,15 +23,20 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <numeric>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -2137,6 +2147,18 @@ int placeOf(const Sheet& s, const char* name) {
     return std::max(0, i);
 }
 Part& partOf(Sheet& s, const char* name) { return s.parts[static_cast<size_t>(placeOf(s, name))]; }
+// A ready circuit, with the file that its computer needs (from the current folder, as the app takes it from its own).
+Sheet opened(const Example& e, bool* complete = nullptr) {
+    Sheet         s = e.make();
+    std::ifstream f;
+    if (e.brings) f.open(e.brings, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    if (complete) *complete = !e.brings || !bytes.empty();
+    if (!bytes.empty())
+        for (Part& p : s.parts)
+            if (isBoard(p.is)) p.files.put(e.brings, bytes);
+    return s;
+}
 int   traceOf(const Live& l, const char* name) {
     for (int k = 0; k < Record::kMost; ++k)
         if (l.channels()[static_cast<size_t>(k)].part && l.channels()[static_cast<size_t>(k)].name == name) return k;
@@ -2497,7 +2519,7 @@ void testEnergy() {
     double      worst = 0.0, sums = 0.0;
     std::string where, bad;
     for (const Example& e : examples()) {
-        Sheet s = e.make();
+        Sheet s = opened(e);
         if (std::string(e.key) == "relay") partOf(s, "S1").pressed = true;  // (else nothing flows)
         Live         l;
         const double w = s.option("window", 0.02);
@@ -2735,10 +2757,11 @@ void testMeters() {
 
 // One of the ready circuits, at work.
 struct Runner {
+    bool   complete = true;  // (stands before the sheet: opening that finds it out)
     Sheet  s;
     Live   l;
     double window = 0.0;
-    explicit Runner(const char* key) : s(exampleNamed(key)->make()), window(s.option("window", 0.02)) { l.window(window), l.update(s); }
+    explicit Runner(const char* key) : s(opened(*exampleNamed(key), &complete)), window(s.option("window", 0.02)) { l.window(window), l.update(s); }
     void            go(double seconds) { l.run(seconds, kPatience); }
     void            put(const char* part, const char* key, double v) { partOf(s, part).put(key, v), l.update(s); }
     void            press(const char* part, bool down) { partOf(s, part).pressed = down, l.update(s); }
@@ -2761,7 +2784,7 @@ void testExamples() {
     for (const Example& e : examples()) {
         Runner r(e.key);
         if (r.s.option("trouble", 0.0) > 0.0) bad += std::string(" ") + e.key + ": " + r.s.about.substr(r.s.about.rfind('\n') + 1);
-        if (std::any_of(r.s.parts.begin(), r.s.parts.end(), [](const Part& p) { return runsOutside(p); })) {  // (it needs a real Python: app_tests.cpp)
+        if (std::any_of(r.s.parts.begin(), r.s.parts.end(), [](const Part& p) { return runsOutside(p); }) || !r.complete) {  // (it needs a real Python: app_tests.cpp; or a file that is not here)
             ++sober;
             continue;
         }
@@ -2977,6 +3000,8 @@ struct Mistakes {
 #include "circuit_tests_signals.hpp"
 #include "circuit_tests_software.hpp"
 #include "circuit_tests_boards.hpp"
+#include "circuit_tests_networks.hpp"
+#include "circuit_tests_pictures.hpp"
 namespace {
 
 // Mistakes that people make: each is found, and where a remedy is offered it helps.
@@ -3077,6 +3102,18 @@ void testReview() {
         Sheet s = example("pi");
         partOf(s, "PI1").put("volts", 4.4);
         look("a weak supply", s, "on its 5 V pin", 0.5, false);
+    }
+    {   // Cameras: none, one whose ribbon leads nowhere, one that does not fit, and one that looks for a pendulum
+        const auto pictures = [](const Live& l) { return l.computer(placeOf(l.sheet(), "PI1"))->program().printed().find("(480, 640") != std::string::npos; };
+        Filming    none(Is::Pi4, kPiModel, false, false), loose(Is::Pi5, kPiModel), other(Is::Pi4, kPiModel), swing(Is::Pi4, kPiModel), chip(Is::EspCam, "#include \"esp_camera.h\"\nvoid setup() {}\nvoid loop() {}\n", true, false);
+        look("a program without a camera", none.d.done(), "takes pictures, and no camera", 1.0, true, pictures);
+        look("a sketch without a camera", chip.d.done(), "takes pictures, and no camera", 0.1, true);
+        loose.d.sheet.wires.clear();
+        look("a loose ribbon", loose.d.done(), "The ribbon of CAM1", 1.0, true, pictures);
+        other.camera().put("camera", 3.0);
+        look("a camera of another kind", other.d.done(), "does not fit PI1", 1.0, true, pictures);
+        swing.camera().put("scene", 2.0);
+        look("no pendulum before the camera", swing.d.done(), "looks for a double pendulum", 0.1, false);
     }
     {
         Sheet s = example("multivibrator");
@@ -3190,9 +3227,12 @@ int main(int argc, char** argv) {
         {"makers", testDiodeSheets}, {"makers", testTransistorSheets}, {"makers", testMosfetSheets}, {"makers", testChipSheets}, {"makers", testPowerSheets}, {"makers", testPinSheets},
         {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges},
         {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview},
-        {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
+        {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"faults", testChangesAmid}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
         {"boards", testPorts}, {"boards", testDimming}, {"boards", testBeside}, {"boards", testAnew}, {"boards", testAlone}, {"boards", testBoardWords}, {"boards", testSideBySide}, {"chip", testInstructions}, {"chip", testOtherInstructions}, {"chip", testChipPorts}, {"chip", testCompiled}, {"files", testFiles},
         {"zero", testZero}, {"linux", testLinux}, {"terminal", testTerminal}, {"adc", testQuickConverter}, {"outside", testOutside},
+        {"pendulum", testPendulum}, {"pendulum", testAngles}, {"pendulum", testBalance}, {"networks", testPowers}, {"networks", testAnswers}, {"networks", testDigits}, {"networks", testStages}, {"cameras", testReaders}, {"networks", testLearnedSine}, {"cameras", testWatching},
+        {"cameras", testPiCamera}, {"cameras", testEspCamera}, {"memory", testSketchMemory}, {"networks", testSketchNetworks}, {"networks", testMeanwhile}, {"damaged", testDamaged},
+        {"libraries", testNumpy}, {"libraries", testPillow}, {"libraries", [] { testOpenCv(0); }}, {"libraries", [] { testOpenCv(1); }}, {"libraries", [] { testOpenCv(2); }},
         {"kits", [] { testKits(0); }}, {"kits", [] { testKits(1); }}, {"kits", [] { testKits(2); }}, {"kitquick", testQuickKits}, {"kitfaults", testSerialTalks}, {"kitfaults", testKitFaults}, {"kitmistakes", testKitMistakes}, {"large", testLarge}};
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took

@@ -10,6 +10,7 @@
 //  The resistance of an output and the point at which an input changes are typical values between the limits there.
 // =============================================================================
 #include "boards.hpp"
+#include "camera.hpp"
 #include "runner.hpp"
 
 #include <algorithm>
@@ -40,6 +41,7 @@ void column(Board& b, const char* spec, int x, int y, int number, int count) {
         p.name = w;
         static const std::pair<const char*, Foot> kFeet[] = {
             {"GND", Foot::Ground}, {"AGND", Foot::Ground}, {"5V", Foot::Five}, {"VSYS", Foot::Five}, {"3V3", Foot::Three}, {"VIN", Foot::Input}, {"VBUS", Foot::Input},
+            {"CAM", Foot::Camera}, {"CAM0", Foot::Camera}, {"CAM1", Foot::Camera},
             {"RESET", Foot::Reset}, {"RST", Foot::Reset}, {"RUN", Foot::Reset}, {"EN", Foot::Reset}, {"3V3_EN", Foot::Enable}, {"AREF", Foot::Reference}, {"VREF", Foot::Reference}, {"IOREF", Foot::Rail}};
         for (const auto& f : kFeet)
             if (w == f.first) p.foot = f.second;
@@ -95,6 +97,35 @@ while True:
     sleep(0.5)
 )";
 
+const char* const kCamBlink = R"(# The red LED on the back is on GPIO 33. It lights when that pin is low.
+from machine import Pin
+from time import sleep
+
+led = Pin(33, Pin.OUT, value=1)
+
+while True:
+    led.value(not led.value())
+    print("LED:", "off" if led.value() else "on")
+    sleep(0.5)
+)";
+const char* const kCamSketch = R"(// The red LED on the back is on GPIO 33. It lights when that pin is low.
+const int led = 33;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(led, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(led, LOW);
+  Serial.println("on");
+  delay(500);
+  digitalWrite(led, HIGH);
+  Serial.println("off");
+  delay(500);
+}
+)";
+
 Board raspberry(Is is, const char* key, const char* name, const char* brief, const char* about) {
     Board b;
     b.is = is, b.key = key, b.name = name, b.brief = brief, b.about = about, b.letter = "PI";
@@ -103,12 +134,15 @@ Board raspberry(Is is, const char* key, const char* name, const char* brief, con
     column(b, "3V3 GPIO2/SDA=2 GPIO3/SCL=3 GPIO4=4 GND GPIO17=17 GPIO27=27 GPIO22=22 3V3 GPIO10/MOSI=10 GPIO9/MISO=9 GPIO11/SCLK=11 GND GPIO0=0 GPIO5=5 GPIO6=6 GPIO13=13 GPIO19=19 GPIO26=26 GND", -8, -10, 1, 2);
     column(b, "5V 5V GND GPIO14/TXD=14 GPIO15/RXD=15 GPIO18=18 GND GPIO23=23 GPIO24=24 GND GPIO25=25 GPIO8/CE0=8 GPIO7/CE1=7 GPIO1=1 GND GPIO12=12 GND GPIO16=16 GPIO20=20 GPIO21=21", 8, -10, 2, 2);
     std::sort(b.pins.begin(), b.pins.end(), [](const HeaderPin& p, const HeaderPin& q) { return p.number < q.number; });
+    if (is == Is::Pi5) column(b, "CAM0", -2, 11, 0, 0), column(b, "CAM1", 2, 11, 0, 0);
+    else column(b, "CAM", 0, 11, 0, 0);
     b.fixed = 1800.0, b.pullsUp = 8, b.pullsDown = 27;
     b.usbVolts = 5.1, b.usbAmps = 3.0, b.usbOhms = 0.06, b.draws = 0.6;
     b.brown  = 2.9;
     b.second = {3.3, 0.6, 0.04, 3.9, 4.2, true};
     b.pace   = {2.5e-7, 2e-6, 1e-4, 32, 8, 10, 3.3, 0.0};
-    b.room = 8000000;  // (of its SD card a circuit's file could not hold all)
+    b.pace.figure = 1.2e-9;
+    b.room = 64000000;  // (as much of its SD card as this program can spare)
     b.real = {1.95e-7, 4, 4e9};
     return b;
 }
@@ -119,13 +153,13 @@ std::vector<Board> makeBoards() {
                              "for LEDs, not for motors, which need a transistor. Programs are written in Python, with gpiozero or RPi.GPIO. It has no converter for analog voltages: an MCP3008 adds one.";
     {
         Board b = raspberry(Is::Pi5, "pi5", "Raspberry Pi 5", "40 pins, 3.3 V, Python", kHeader);
-        b.usbAmps = 5.0, b.draws = 0.8, b.real = {8.5e-8, 4, 8e9};
+        b.usbAmps = 5.0, b.draws = 0.8, b.real = {8.5e-8, 4, 8e9}, b.pace.figure = 4e-10;
         all.push_back(b);
     }
     all.push_back(raspberry(Is::Pi4, "pi4", "Raspberry Pi 4", "40 pins, 3.3 V, Python", kHeader));
     {
         Board b = raspberry(Is::PiZero, "pizero", "Raspberry Pi Zero 2 W", "40 pins, 3.3 V, Python, small", kHeader);
-        b.usbAmps = 2.0, b.draws = 0.35, b.rises = 1.4, b.falls = 1.1, b.pace.instruction = 5e-7, b.real = {6e-7, 4, 5e8};
+        b.usbAmps = 2.0, b.draws = 0.35, b.rises = 1.4, b.falls = 1.1, b.pace.instruction = 5e-7, b.real = {6e-7, 4, 5e8}, b.pace.figure = 3e-9;
         all.push_back(b);
     }
     {
@@ -144,7 +178,7 @@ std::vector<Board> makeBoards() {
         b.second = {3.3, 0.6, 0.06, 1.6, 1.8, true};
         b.hertz  = 1000.0;
         b.pace   = {1e-6, 1.5e-6, 5e-6, 32, 16, 16, 3.3, 0.0};
-        b.pace.heap = 233e3;
+        b.pace.heap = 233e3, b.pace.figure = 7e-7;  // (numbers with a point are reckoned by a program there: 70 cycles)
         all.push_back(b);
     }
     {
@@ -188,7 +222,21 @@ std::vector<Board> makeBoards() {
         b.second = {3.3, 0.8, 0.05, 0.0, 1.15, false};
         b.hertz  = 1000.0;
         b.pace   = {6e-7, 8e-7, 6e-5, 32, 16, 12, 3.3, 0.0};
-        b.pace.heap = 160e3;
+        b.pace.heap = 160e3, b.pace.figure = 1e-7;
+        all.push_back(b);
+        // The same chip on a small board with a connector for a camera, 4 MB of memory more, and a white LED that is bright enough for pictures.
+        b.is = Is::EspCam, b.key = "esp32cam", b.name = "ESP32-CAM", b.brief = "ESP32 with a connector for a camera", b.letter = "ESP";
+        b.about = "An ESP32 with 4 MB of memory more and a connector for a small camera (OV2640), which programs use with esp_camera.h or MicroPython's camera module. GPIO 4 also switches its white flash light, GPIO 33 the red "
+                  "LED on its back (it lights when the pin is low). While the camera runs, IO0 carries its clock; IO16 belongs to the memory. The real one has no USB socket: here it sits on its programmer board, which has one.";
+        b.starter = kCamBlink, b.other = kCamSketch, b.room = 32000000;  // (most of it on its memory card)
+        b.pins.clear();
+        column(b, "5V GND IO12=12 IO13=13 IO15=15 IO14=14 IO2=2 IO4=4", -8, -4, 0, 0);
+        column(b, "3V3 IO16=16 IO0=0 GND VCC U0R/RX=3 U0T/TX=1 GND", 8, -4, 0, 0);
+        column(b, "CAM", 0, 5, 0, 0);
+        for (HeaderPin& p : b.pins)
+            if (p.name == "VCC") p.foot = Foot::Three;  // (a bridge of solder on the board chooses: 3.3 V, as it is sold)
+        b.inside = {33}, b.led = 33, b.sinks = true, b.flash = 4, b.flashAmps = 0.13, b.adc = {12, 13, 14, 15, 2, 4, 0}, b.dac = {}, b.inputs = {};
+        b.draws = 0.08, b.pace.extra = 4192123.0, b.pace.heap = 4.1e6;
         all.push_back(b);
     }
     return all;
@@ -209,6 +257,17 @@ struct Line {  // a GPIO
     bool          state = false;                            // what the input sees
     bool          dead  = false;
     double        hurt  = 0.0;                              // how far it is from dying: 1
+    // What the circuit feels of it. (A new duty cycle is nothing yet: only the next edge is.)
+    std::pair<int, double> drives() const {
+        if (dead) return {0, 0.0};
+        switch (mode) {
+            case PinLook::Output: case PinLook::Pwm: case PinLook::Wave: return {high ? 2 : 1, 0.0};
+            case PinLook::Analog: return {3, share};
+            case PinLook::Drain: if (!high) return {1, 0.0}; break;
+            default: break;
+        }
+        return {pull == PinHost::Up ? 4 : pull == PinHost::Down ? 5 : 0, 0.0};
+    }
 };
 
 // The receiver of a serial port: it looks at the wire in the middle of each bit.
@@ -311,11 +370,15 @@ public:
     char             lonely[64] = {};
     std::vector<Listener*> there[64];
     struct Hurry {
-        double seconds = 0.0, at = 0.0, ends = 0.0;
+        double seconds = 0.0, fine = 0.0, at = 0.0, ends = 0.0;
     };
     Hurry            hurry[64];       // the last bytes that have gone by without their edges
     bool             always = false;  // every edge over a bus is to be a real one
     bool             anew   = false;  // the program wants the computer to start again
+    std::vector<Camera*> cameras;     // at its connectors
+    std::string      kinds;           // which ones they were when there were any
+    bool             asked = false;   // the program has looked for them
+    double           films  = 0.0;    // A: that they need now
 
     // A program is translated only when its board gets power, or when somebody asks for it: whenever a circuit is
     // changed, its boards are made anew, and most of these take over the program that is running.
@@ -323,14 +386,14 @@ public:
         text = words, language = l, rate = instruction;
         restart();
     }
-    void restart() { waits = true, good = asks = false, bad = {}; }
+    void restart() { waits = true, good = asks = asked = false, bad = {}; }
     void ready() {
         if (!waits) return;
         waits            = false;
         Pace pace        = board.pace;
         pace.instruction = rate;
-        pace.board       = board.is == Is::Nano ? "NANO" : board.is == Is::Esp32 ? "ESP32" : board.is == Is::Pico ? "PICO" : board.is == Is::Pi5 ? "PI5" : board.is == Is::Pi4 ? "PI4" : board.is == Is::PiZero ? "PI0" : "UNO";
-        if (language == Language::Arduino && board.language != Language::Arduino) pace.instruction *= 0.05, pace.pin *= 0.2, pace.pwmBits = 8, pace.adcBits = board.is == Is::Esp32 ? 12 : 10;  // (C++ is quicker)
+        pace.board       = board.is == Is::Nano ? "NANO" : isEsp(board.is) ? "ESP32" : board.is == Is::Pico ? "PICO" : board.is == Is::Pi5 ? "PI5" : board.is == Is::Pi4 ? "PI4" : board.is == Is::PiZero ? "PIZERO" : "UNO";
+        if (language == Language::Arduino && board.language != Language::Arduino) pace.instruction *= 0.05, pace.pin *= 0.2, pace.pwmBits = 8, pace.adcBits = isEsp(board.is) ? 12 : 10;  // (C++ is quicker)
         if (chip && board.fixed > 0.0) {
             bad  = {0, "its program is to run in a real Python, and that only the lab itself can start"};
             good = doors && doors->may(text, files, bad.text), asks = doors && !good && bad.text.empty();
@@ -342,7 +405,7 @@ public:
         if (good || !chip) asks = false;
     }
     void quiet() {  // the pins as they are without a program
-        acts.clear(), dues.clear(), said.clear(), anew = false;
+        acts.clear(), dues.clear(), said.clear(), anew = false, films = 0.0;
         for (Ear& e : ears) e.quiet();
         for (int g = 0; g < 64; ++g) {
             Line fresh;
@@ -483,6 +546,10 @@ public:
     void reboot(double at) override {
         later(at, at, [this] { anew = true; });
     }
+    Camera* camera(int which) override { return asked = true, which >= 0 && which < static_cast<int>(cameras.size()) ? cameras[static_cast<size_t>(which)] : nullptr; }
+    void    streams(double amps, double at) override {
+        later(at, at, [this, amps] { films = amps; });
+    }
     Hub* hub() override { return meets; }
     bool wired(int g) const override { return g >= 0 && g < 64 && foot[g] >= 0; }
     void spoke(Spoken what) override {
@@ -502,9 +569,10 @@ public:
     }
     const std::vector<Listener*>& at(int g) const override { return beyond(g) ? there[0] : there[g]; }
     // (With 3000 bytes across a scope's picture nobody can tell one from the next.)
-    bool quick(int g, double seconds) const override { return !always && !beyond(g) && (foot[g] < 0 || (lonely[g] && (looks[g] <= 0.0 || looks[g] > 3000.0 * seconds))); }
-    void hurries(int g, double seconds, double at, double ends) override {
-        if (!beyond(g)) hurry[g] = {seconds, at, ends};
+    static constexpr double kEnough = 3000.0;  // so many of them on the scope are too many to be seen
+    bool quick(int g, double seconds) const override { return !always && !beyond(g) && (foot[g] < 0 || (lonely[g] && (looks[g] <= 0.0 || looks[g] > kEnough * seconds))); }
+    void hurries(int g, double seconds, double fine, double at, double ends) override {
+        if (!beyond(g)) hurry[g] = {seconds, fine, at, ends};
     }
     void hearken(int port, const Listening& how, double at) override {
         Ear& e = ears[port & 3];
@@ -535,7 +603,7 @@ public:
         if (beyond(g)) return 0.0;
         if (foot[g] < 0) return alone(lines[g], at) ? 1.0 : 0.0;
         const double all = std::max(0.5, view.at(rail, at) - view.at(ground, at)), v = across(g, at);
-        if (board.is == Is::Esp32) return std::clamp((v - 0.1) / (0.965 * all - 0.1), 0.0, 1.0);  // blind at both ends
+        if (isEsp(board.is)) return std::clamp((v - 0.1) / (0.965 * all - 0.1), 0.0, 1.0);  // blind at both ends
         return std::clamp(v / all, 0.0, 1.0);
     }
     double edge(int g, bool rising, double from, double to) override {
@@ -568,7 +636,7 @@ private:
         return lines[g];
     }
     bool act(int g, const Line& l, double at) {
-        if (foot[g] < 0 && g != board.led) return put(l, g, at), false;  // nothing is connected: nobody else has to know
+        if (foot[g] < 0 && g != board.led && g != board.flash) return put(l, g, at), false;  // nothing is connected: nobody else has to know
         queue({at, g, l});
         return true;
     }
@@ -621,7 +689,7 @@ public:
         brain_->quiet();
         fresh_ = true;
     }
-    int  side(int pin) const override { return used_[static_cast<size_t>(pin)] ? 0 : pin + 1; }  // (a pin without a wire is joined to nothing)
+    int  side(int pin) const override { return used_[static_cast<size_t>(pin)] && b_.pins[static_cast<size_t>(pin)].foot != Foot::Camera ? 0 : pin + 1; }  // (a pin without a wire is joined to nothing)
     void wired(const std::vector<char>& which) override {
         used_ = which;
         used_.resize(b_.pins.size(), 0);
@@ -644,8 +712,8 @@ public:
         std::fill(brain_->foot, brain_->foot + 64, -1);
         brain_->ground = G, brain_->rail = logic_, brain_->aref = -1;
         for (int k = 0; k < pins; ++k) {
-            if (!used_[static_cast<size_t>(k)]) continue;
             const HeaderPin& h = b_.pins[static_cast<size_t>(k)];
+            if (!used_[static_cast<size_t>(k)] || h.foot == Foot::Camera) continue;
             if (h.foot == Foot::Reference) brain_->aref = k;
             Leg              f;
             f.pin = k, f.gpio = h.gpio, f.foot = h.foot;
@@ -691,7 +759,7 @@ public:
         double g;
         for (int r : {2, 3}) {
             // What it needs itself: an Uno from 5 V, a Raspberry Pi most of it from 5 V, the others from 3.3 V.
-            const double some = b_.logic > 4.0 ? (r == 2 ? 1.0 : 0.0) : b_.fixed > 0.0 ? (r == 2 ? 0.75 : 0.3) : r == 2 ? 0.0 : 1.0, own = some * draws_;
+            const double some = b_.logic > 4.0 ? (r == 2 ? 1.0 : 0.0) : b_.fixed > 0.0 ? (r == 2 ? 0.75 : 0.3) : r == 2 ? 0.0 : 1.0, own = some * draws_ + (r == 3 ? brain_->films + flash() * b_.flashAmps : 0.0);
             c.current(G + r, G, own * level(c.v(G + r, G) / 1.5, g)), c.slope(quad(r, 0), own * g / 1.5);
             const double farads = r == 2 ? (b_.fixed > 0.0 ? 2.2e-4 : 4.7e-5) : 2.2e-5;
             c.charge(G + r, G, farads * c.v(G + r, G)), c.capacity(quad(r, 0), farads);
@@ -716,10 +784,8 @@ public:
             if (f.gpio < 0) continue;
             const Line& l = brain_->lines[f.gpio];
             if (l.dead) continue;
-            const double above = clamp(c.v(k, logic_), 0.1, g);
-            c.current(k, logic_, above), c.slope(f.up, g);
-            const double below = clamp(c.v(G, k), 0.1, g);
-            c.current(G, k, below), c.slope(f.down, g);
+            if (const double above = clamp(c.v(k, logic_), 0.1, g); g > 0.0) c.current(k, logic_, above), c.slope(f.up, g);
+            if (const double below = clamp(c.v(G, k), 0.1, g); g > 0.0) c.current(G, k, below), c.slope(f.down, g);
             if (b_.fixed > 0.0 && (f.gpio == 2 || f.gpio == 3)) c.ohmic(f.up, k, logic_, 1.0 / b_.fixed);
             if (f.gpio == b_.usbIn) c.ohmic(f.up, k, logic_, 1e-3);
             switch (l.mode == PinLook::Drain && !l.high ? PinLook::Output : l.mode) {
@@ -754,6 +820,7 @@ public:
             if (f.gpio >= 0) t = std::min(t, brain_->lines[f.gpio].due);
         return brain_->dues.empty() ? t : std::min(t, brain_->dues.front().at);
     }
+    double slack() const override { return 1e-8; }
     double crossing(const View& v) override {
         double t = v.passes(logic_, G, on_ ? b_.brown : b_.brown + 0.15, !on_);
         for (const Leg& f : feet_)
@@ -765,9 +832,15 @@ public:
         bool       jump = false;
         const auto dt   = v.t1 - v.t0;
         // What the program did up to now, and the edges of the PWM signals.
+        jumped      = 0;
         size_t done = 0;
-        for (; done < m.acts.size() && m.acts[done].at <= v.t1 + 1e-12; ++done)
-            if (m.acts[done].gpio >= 0) m.put(m.acts[done].line, m.acts[done].gpio, v.t1), jump = true;
+        for (; done < m.acts.size() && m.acts[done].at <= v.t1 + 1e-12; ++done) {
+            const int g = m.acts[done].gpio;
+            if (g < 0) continue;
+            const auto was = m.lines[g].drives();
+            m.put(m.acts[done].line, g, v.t1);
+            if (m.foot[g] >= 0 && m.lines[g].drives() != was) jump = true, jumped = 2 * g + 1 + m.lines[g].high;
+        }
         m.acts.erase(m.acts.begin(), m.acts.begin() + static_cast<std::ptrdiff_t>(done));
         const double near = std::max(1e-13, 1e-15 * v.t1);
         while (!m.dues.empty() && m.dues.front().at <= v.t1 + near) {
@@ -788,8 +861,9 @@ public:
         for (const Leg& f : feet_) {
             if (f.gpio < 0) continue;
             Line& l = m.lines[f.gpio];
-            if (l.due <= v.t1 + near) Brain::beat(l, v.t1 + near), jump = true;
+            if (l.due <= v.t1 + near) Brain::beat(l, v.t1 + near), jump = true, jumped = 2 * f.gpio + 1 + l.high;
         }
+        for (Camera* c : m.cameras) c->flash = flash();
         // The supply and the reset pin.
         const double logic = v.v(logic_, G), five = v.v(Five, G);
         bool         held = false, enabled = true;
@@ -848,11 +922,14 @@ public:
     }
     double heat() const override { return heat_; }
     double seen(Seen s) const override { return s == kLevel ? (on_ ? 1.0 : 0.0) : s == kGlow ? light() : 0.0; }
-    double light() const override {
-        if (b_.led < 0 || !on_) return 0.0;
-        const Line& l = brain_->lines[b_.led];
-        return l.mode == PinLook::Pwm ? l.duty : l.mode == PinLook::Analog ? l.share : l.mode == PinLook::Output && l.high ? 1.0 : 0.0;
+    double lit(int gpio, bool sinks) const {
+        if (gpio < 0 || !on_) return 0.0;
+        const Line&  l = brain_->lines[gpio];
+        const double x = l.mode == PinLook::Pwm ? l.duty : l.mode == PinLook::Analog ? l.share : l.mode == PinLook::Output && l.high ? 1.0 : 0.0;
+        return !sinks ? x : l.mode == PinLook::Pwm || l.mode == PinLook::Output || l.mode == PinLook::Analog ? 1.0 - x : 0.0;
     }
+    double light() const override { return lit(b_.led, b_.sinks); }
+    double flash() const override { return lit(b_.flash, false); }
     void inherit(const Device& d) override {
         const Mini& o = static_cast<const Mini&>(d);
         if (&o.b_ != &b_) return;
@@ -884,6 +961,15 @@ public:
             if (const int g = b_.pins[k].gpio; g >= 0) brain_->looks[g] = looks[k], brain_->lonely[g] = lonely[k], brain_->there[g] = there[k];
     }
 
+    bool sees(const std::vector<Camera*>& cameras) override {
+        std::string kinds;
+        for (const Camera* c : cameras) kinds += c->sensor().key, kinds += ' ';
+        brain_->cameras = cameras;
+        if (kinds.empty() || kinds == brain_->kinds) return false;
+        brain_->kinds = kinds;
+        return brain_->asked && (again(), true);
+    }
+
     // ---- The program goes on
     double run(const View& v, double until) override {
         Brain& m = *brain_;
@@ -892,7 +978,7 @@ public:
         m.view = v;
         m.program.run(until);
         m.view = View{};
-        return m.acts.empty() ? kNever : m.acts.front().at;
+        return !m.acts.empty() ? m.acts.front().at : m.program.halts() ? m.program.clock() : kNever;
     }
     double clock() const override { return on_ && brain_->good ? brain_->program.clock() : kNever; }
     bool   waits() const override { return on_ && brain_->good && brain_->acts.empty() && brain_->program.waits(); }
@@ -901,7 +987,7 @@ public:
     const Program&     program() const override { return brain_->ready(), brain_->program; }
     void               type(const std::string& line) override { brain_->ready(), brain_->program.type(line); }
     void               interrupt() override { brain_->ready(), brain_->program.interrupt(); }
-    void               begins() override { brain_->ready(), brain_->program.begins(); }
+    void               begins(double budget) override { brain_->ready(), brain_->program.begins(budget); }
     void               leads(Outdoors* doors) override {
         if (brain_->doors == doors) return;
         brain_->doors = doors, brain_->part = part;
@@ -916,14 +1002,14 @@ public:
     int                restarts() const override { return fell_; }
     double             lowest() const override { return lowest_; }
     const std::deque<Spoken>& spoken() const override { return brain_->said; }
-    double             hidden(int pin, double now) const override {
+    Unseen             hidden(int pin, double now) const override {
         const int g = b_.pins[static_cast<size_t>(pin)].gpio;
-        if (g < 0 || brain_->looks[g] <= 0.0 || !brain_->quick(g, brain_->hurry[g].seconds)) return 0.0;
-        return now > brain_->hurry[g].at - 1.0 && now < brain_->hurry[g].at + 3.0 ? brain_->hurry[g].seconds : 0.0;
+        if (g < 0 || brain_->looks[g] <= 0.0 || !brain_->quick(g, brain_->hurry[g].fine) || now <= brain_->hurry[g].at - 1.0 || now >= brain_->hurry[g].at + 3.0) return {};
+        return {brain_->hurry[g].seconds, Brain::kEnough * brain_->hurry[g].fine};
     }
     double             blind(int pin, double now) const override {
         const int g = b_.pins[static_cast<size_t>(pin)].gpio;
-        if (g < 0 || brain_->looks[g] <= 0.0 || brain_->quick(g, brain_->hurry[g].seconds)) return 0.0;
+        if (g < 0 || brain_->looks[g] <= 0.0 || brain_->quick(g, brain_->hurry[g].fine)) return 0.0;
         return now >= brain_->hurry[g].at && now < brain_->hurry[g].ends ? brain_->hurry[g].ends - now : 0.0;
     }
     bool               listens(int gpio) const override {
@@ -1064,7 +1150,7 @@ Kind boardKind(const Board& b) {
     int top = 0, bottom = 0;
     for (const HeaderPin& p : b.pins) {
         k.pins.push_back({p.name.c_str(), p.x, p.y});
-        top = std::min(top, p.y), bottom = std::max(bottom, p.y);
+        if (p.foot != Foot::Camera) top = std::min(top, p.y), bottom = std::max(bottom, p.y);
     }
     k.x0 = -b.half, k.x1 = b.half, k.y0 = static_cast<float>(top) - 1.5f, k.y1 = static_cast<float>(bottom) + 1.0f;
     k.fields = {{"usb", "Power", "", 0.0, 1.0, 1.0, sChoice, true, "Where it gets its power from. Without the cable it needs a supply at its 5 V, VIN or VSYS pin.", "Only from the circuit|USB cable"}};

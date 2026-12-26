@@ -195,6 +195,14 @@ private:
                 two('I', own(2), n[1], "DC " + num(v("idle") + v("load") * 1e-3 / k));
                 break;
             }
+            case Is::Pendulum:  // only its two motors, held fast
+                for (int k = 0; k < 2; ++k) {
+                    const size_t a = static_cast<size_t>(p.kind().pin("M1+") + 2 * k);
+                    const int    b = k + 1;
+                    r(n[a], own(b), v("ohms"), b), two('L', own(b), n[a + 1], num(v("henries")), b);
+                }
+                out_ << "* " << p.name << ": a double pendulum; here only the windings of its two motors, as if somebody held its arms\n";
+                break;
             case Is::Speaker: {  // the cone is a resonant circuit behind the coil
                 const double k = v("bl"), m = v("grams") * 1e-3, w = 2.0 * kPi * v("hertz"), damp = m * w / v("q");
                 r(n[0], own(1), v("ohms"), 1), two('L', own(1), own(2), num(v("henries")), 1);

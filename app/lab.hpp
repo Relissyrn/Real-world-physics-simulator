@@ -6,6 +6,7 @@
 //   lab_sheet.cpp    the sheet: what is under the mouse, moving, wiring; the wires, their voltages and currents
 //   lab_symbols.cpp  the symbols of the parts, and the pictures of the mini-computers
 //   lab_modules.cpp  the pictures of the modules that computers talk to, what displays show, and the list of what is said
+//   lab_camera.cpp   the camera: what it sees, and drawing on that; the windows in which programs show pictures
 //   lab_panel.cpp    the bar at the top, the shelf of parts, menus, tooltips and the ready circuits
 //   lab_side.cpp     what is picked: its values, readings and limits, the program of a computer
 //   lab_programs.cpp how programs come into being: from files, by the Arduino IDE's compiler (lab_tools.cpp), and where
@@ -19,8 +20,10 @@
 #include "lab_tools.hpp"
 
 #include "../circuit/analysis.hpp"
+#include "../circuit/camera.hpp"
 #include "../circuit/examples.hpp"
 #include "../circuit/review.hpp"
+#include "../circuit/windows.hpp"
 
 #include <functional>
 #include <set>
@@ -85,6 +88,7 @@ private:
     void values();                    // only values have changed: no wire, no part
     void undoRedo(bool redo);
     void load(ckt::Sheet s, const std::wstring& what);  // another circuit
+    void openExample(const ckt::Example& e);            // a ready one, with the file that it needs
     void afresh();                    // nothing of the last circuit goes on
     void restart();
     void pause(bool on) { paused_ = on; }
@@ -129,7 +133,7 @@ private:
     enum What {  // the first number of a widget's name
         wNone, wBar, wShelf, wSearch, wGroup, wTile, wGallery, wExample, wMenu, wItem, wEdit, wFold, wSplit, wTool, wMistake, wWords,
         wSide, wName, wText, wModel, wChoice, wDial, wRow, wValue, wFinding, wReading, wLimit, wTrace, wPart, wTabs, wCode, wConsole,
-        wScope, wTag, wNetTag, wUnder, wLegend
+        wScope, wTag, wNetTag, wUnder, wLegend, wPaper, wOpened, wNet
     };
     enum class Icon { Play, Pause, Restart, Step, Undo, Redo, Up, Down, Right, Left, Close, Search, Stop };
     struct Id {
@@ -144,6 +148,7 @@ private:
         LPCWSTR                                 cursor = IDC_HAND;
         std::function<void()>                   click, twice;  // released where it was pressed; pressed twice
         std::function<void(float, float, bool)> drag;          // where the mouse is while it is held; true: pressed just now
+        std::function<void(float, float)>       drop;          // where it was let go
         std::function<void(double, bool)>       wheel;         // notches; finely
         bool                                    steps = false;  // the wheel moves it in steps: whole notches only
         std::wstring                            title, tip, keys;
@@ -243,7 +248,7 @@ private:
     float                codeShare_ = 0.36f;            // of the window's width, for a computer's program
 
     // ---- The sheet (lab_sheet.cpp) ---------------------------------------------------------------------------------------
-    enum class Hold { None, Widget, Pan, Back, Choose, Move, Stretch, Wire, Press };  // Back: the scope's time
+    enum class Hold { None, Widget, Pan, Back, Choose, Move, Stretch, Wire, Press, Grab, Draw };  // Back: the scope's time; Grab: a pendulum's ball; Draw: with a camera's pen
     struct Under {  // what the mouse is over
         enum What { Nothing, Pin, Joint, Part, Wire } what = Nothing;
         int       id = 0, pin = -1, stretch = 0;
@@ -342,6 +347,7 @@ private:
     View               goal_;
     Hold               hold_ = Hold::None;
     int                holdButton_ = 0;
+    bool               pressTwice_ = false;
     float              pressX_ = 0.0f, pressY_ = 0.0f, panX0_ = 0.0f, panY0_ = 0.0f;
     bool               moved_ = false;
     Under              under_, pressed_;
@@ -364,6 +370,13 @@ private:
     std::vector<Level> netShown_;                                 // smoothed, so that nothing flickers
     std::map<int, float> stress_;                                 // by part: how near it is to its limits (1: at one)
     std::map<int, float> shafts_;                                 // by part: where a motor's shaft is
+    std::map<int, std::vector<Point>> trails_;                    // by part: where a pendulum's lower ball has been, the oldest first (steps from its middle)
+    struct Held {                                                 // a pendulum's ball that the mouse pulls
+        int   part = 0, ball = 0;
+        Point to{};
+    } held_;
+    int  ballAt(float x, float y, const ckt::Part& p) const;      // under the mouse: 1, 2, or 0
+    void pullBall(float x, float y);
     double             legendVolts_ = 1.0, legendField_ = 1e-6;
     float              toolsEnd_ = 0.0f;  // how far the row of tools at the sheet's foot reaches
     double             lastDots_ = 0.0;
@@ -396,6 +409,8 @@ private:
     void drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
     void drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
     void drawKit(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha);
+    void drawPendulum(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha);
+    static void ballsOf(const ckt::Part& p, const ckt::Device* d, Point (&ball)[2]);  // in steps from its middle
     void drawScreen(const Pen& pen, const ckt::Part& p, const ckt::Screen& s, float x0, float y0, float x1, float y1, float alpha);
     struct Shown {  // what a display shows, as the graphics card has it
         ID2D1Bitmap* bitmap = nullptr;
@@ -409,12 +424,56 @@ private:
         double told = -1.0, until = 0.0;
     };
     std::map<int, Chatter> chatter_;             // by the part's id
+    bool keepPicture(Shown& q, const ckt::Picture& p);
+
+    // ---- Cameras, and the pictures that programs show (lab_camera.cpp) ---------------------------------------------------
+    void drawCamera(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
+    void drawCameraTools();
+    bool paperAt(float x, float y, const ckt::Part& p, float& u, float& v) const;  // on the sheet before a camera: in thousandths of its height, from its middle
+    bool paperUnder(float x, float y) const;     // a pen would draw here
+    bool beginStroke(float x, float y, const ckt::Part& p);
+    void goOnStroke(float x, float y);
+    void clearPaper(int id);
+    static bool matters(const ckt::Part& p, const ckt::Field& f);
+    void drawCameraButtons(const ckt::Part& p, float& y);  // beside its values
+    static bool isPicture(const std::wstring& path);  // by its name
+    int  cameraFor() const;                      // the id of the one that a picture is meant for, or 0
+    void loadPicture(int id);
+    bool loadPicture(int id, const std::wstring& path);
+    struct Drawn {                               // the line that is being drawn
+        int         part = 0;
+        std::string was;                         // what was drawn before
+        ckt::Stroke stroke;
+    } drawn_;
+    struct Opened {                              // a window that a program has opened
+        int               key = 0, part = 0;     // whose program it is
+        std::string       title;
+        float             x = 0.0f, y = 0.0f, wide = 0.0f, high = 0.0f;
+        bool              moved = false, sized = false;  // by somebody; it has been as wide as its picture wants it
+        Box               picture{};             // where that is
+        float             right = 0.0f, bottom = 0.0f;  // where the sheet ended when it got its place
+        const ckt::Shown* shown = nullptr;       // (while they are drawn)
+        Shown             is;
+        int               frame = 0;
+    };
+    static constexpr float kTitle = 25.0f;     // how high their titles are
+    void          drawOpened();
+    void          place(Opened& n) const;
+    bool          openedKey(WPARAM key);
+    ckt::Windows* openedWindows() const;           // of the program that gets the keys
+    ckt::Windows* windowsOf(int part) const;
+    void          touch(int key, int what, float x, float y, int notches = 0);  // the mouse, for a program that wants to know
+    std::vector<Opened> opened_;                   // the one in front last
+    int   openedFocus_ = 0, openedCount_ = 0, openedFrame_ = 0;
+    Point openedAt_{};                             // where it was taken
     void drawTile(ckt::Is is, const Box& r);
+    void ribbon(const std::vector<Point>& way, float alpha);
     void words(const std::wstring& s, float x, float y, FontId font, const Colour& c, int side);  // side: -1 ends at x, 0 centred, 1 begins
 
     // ---- What is picked (lab_side.cpp) -----------------------------------------------------------------------------------
     static constexpr float kGutter = 36.0f;      // of the program: for the numbers of its lines
     void drawSide();
+    void drawScrolled(float& y, const std::function<void(const Box&)>& paint);
     void drawHead(const ckt::Part& p, float& y);
     void drawPart(const ckt::Part& p, float& y);
     void drawWireInfo(const ckt::Wire& w, float& y);
@@ -478,7 +537,7 @@ private:
     std::wstring seenText(const ckt::Part& p, int live) const;
     float    sideScroll_ = 0.0f, sideMost_ = 0.0f, sideX_ = 0.0f, sideW_ = 0.0f;  // (where it begins and how wide it is, without its margins)
     int      sideFor_ = -1;                      // the part that it was last scrolled for
-    int      boardTab_ = 0;                      // 0: the program, 1: the pins, 2: its values, 3: its buses
+    int      boardTab_ = 0;                      // 0: the program, 1: the pins, 2: its values, 3: its buses, 4: its neural networks
     std::vector<ckt::Spoken> said_;              // what the list of conversations shows, the newest first
     int      saidFor_ = 0;
     double   saidRate_ = 0.0;                    // how many there are in a second
@@ -502,6 +561,24 @@ private:
     int      consoleFor_ = 0;
     long long consoleSeen_ = 0;
     size_t   consoleWide_ = 0;
+
+    // ---- Neural networks (lab_network.cpp) -------------------------------------------------------------------------------
+    struct Net;                                  // one, as it is drawn
+    using Minds = std::vector<std::shared_ptr<ckt::Mind>>;
+    static bool isNetwork(const std::string& name);  // a file that has one, by its name
+    Minds networksOf(const ckt::Part& p, int live);  // that the program has loaded, and those that lie beside it
+    std::shared_ptr<ckt::Mind> networkIn(const ckt::Part& p, const std::string& name, const std::shared_ptr<const std::string>& bytes);
+    void  drawNetworks(const ckt::Part& p, int live, const Box& r, float& y);
+    void  drawNetwork(const std::shared_ptr<ckt::Mind>& mind, const ckt::Part& p, const Box& r, float x, float w, float& y, float scrolled);  // r: what is in sight
+    bool  drawNetworkFile(const Box& r, const ckt::Part& p, int live);  // the one that is open beside the program; false: it cannot be read
+    void  dropNetworks();
+    static void leaveNetwork(ckt::Mind& m);      // nobody looks at it any more
+    std::shared_ptr<Net>     net_;
+    std::string              netName_;           // the one that was chosen
+    std::weak_ptr<ckt::Mind> netSeen_;           // the one that is in sight
+    std::map<std::shared_ptr<const std::string>, std::pair<std::shared_ptr<ckt::Mind>, std::wstring>> networks_;  // of files that were looked at: or why they cannot be read
+    float                    netScroll_ = 0.0f, netMost_ = 0.0f;  // of the open file
+    std::string              netFile_;
 
     // ---- The instruments (lab_scope.cpp) ---------------------------------------------------------------------------------
     enum Tab { tScope, tSpectrum, tBode, tSweep, tNoise, kTabs };
@@ -588,8 +665,9 @@ private:
 };
 
 std::wstring labValue(double v, const char* unit, int digits = 3, bool trim = false);  // "4.7 kΩ"
-inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is); }        // drawn as the board that it is, in its colours
+inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is) || is == ckt::Is::Camera; }  // drawn as the board that it is, in its colours
 std::wstring clipboardText(HWND window);
+bool         endsWith(const std::wstring& path, const wchar_t* end);  // whichever letters are capitals
 bool         readFile(const std::wstring& path, std::string& bytes);  // (64 MB of it at most)
 bool         writeFile(const std::wstring& path, const std::string& bytes);
 bool         setClipboardText(HWND window, const std::wstring& t);

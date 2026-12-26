@@ -30,6 +30,8 @@ struct Oops {
 };
 
 // ---- Words -----------------------------------------------------------------------------------------------------------------
+constexpr int kLongest = 2000000;  // an array: how many elements it can have (a neural network is an array of some 100,000 bytes)
+
 enum class Tok { End, Name, Whole, Broken, Char, Text, Sign };
 struct Token {
     Tok         kind;
@@ -41,7 +43,7 @@ struct Token {
     const Book* book     = nullptr;  // the library in whose header it stands
 };
 struct Macro {
-    bool                     takes = false;
+    bool                     takes = false, rest = false;  // its last name stands for all that are left: (what, ...)
     std::vector<std::string> names;
     std::vector<Token>       body;
     const Book*              book = nullptr;  // the library that defines it
@@ -71,6 +73,7 @@ public:
     explicit Reader(Machine& m) : m_(m) {
         const std::string board = m.pace.board;
         define("ARDUINO", 10819), define("F_CPU", m.pace.intBits == 16 ? 16000000 : board == "ESP32" ? 240000000 : 133000000);
+        if (m.pace.extra > 0.0) define("BOARD_HAS_PSRAM");
         if (m.pace.intBits == 16) define("__AVR__"), define("__AVR_ATmega328P__"), define("ARDUINO_ARCH_AVR"), define("ARDUINO_AVR_" + board);
         else if (board == "ESP32") define("ESP32"), define("ARDUINO_ARCH_ESP32"), define("ARDUINO_ESP32_DEV");
         else define("ARDUINO_ARCH_RP2040"), define("PICO_RP2040"), define("ARDUINO_RASPBERRY_PI_PICO");
@@ -91,7 +94,8 @@ public:
         static const std::pair<const char*, std::set<std::string>> kQuiet[] = {
             {"HardwareSerial.h", {"HardwareSerial", "Serial1", "Serial2"}}, {"Stream.h", {"Stream", "Print"}},
             {"Esp.h", {"ESP", "hw_timer_t", "timerBegin", "TaskHandle_t", "xTaskCreate", "xTaskCreatePinnedToCore", "vTaskDelay", "vTaskDelete", "xTaskGetTickCount", "xPortGetCoreID", "portTICK_PERIOD_MS",
-                       "portMUX_TYPE", "esp_timer_get_time", "temperatureRead", "touchRead", "esp_restart"}},
+                       "portMUX_TYPE", "esp_timer_get_time", "temperatureRead", "touchRead", "esp_restart", "psramFound", "psramInit", "esp_err_t", "esp_err_to_name", "ESP_OK", "heap_caps_malloc",
+                       "heap_caps_calloc", "heap_caps_get_free_size", "heap_caps_get_largest_free_block", "MALLOC_CAP_SPIRAM", "MALLOC_CAP_INTERNAL", "gpio_num_t"}},
             {"RP2040Support.h", {"rp2040", "analogReadTemp"}}};
         for (const auto& [header, names] : kQuiet) {
             if ((std::strcmp(header, "Esp.h") == 0 && !macros_.count("ESP32")) || (std::strcmp(header, "RP2040Support.h") == 0 && !macros_.count("PICO_RP2040"))) continue;
@@ -107,6 +111,7 @@ public:
             out.insert(after.base(), first.begin(), first.end());
         }
         expand(out, all, 0);
+        all = flat(all);
         all.push_back({Tok::End, last, ""});
         return all;
     }
@@ -161,6 +166,82 @@ private:
         if (!live.empty()) throw Oops{line, "an #if or #ifdef is never closed: #endif is missing"};
         return line;
     }
+    // Namespaces are taken away: what stands in them stands by itself, and names before a '::' that are theirs are left out. What only says where something
+    // has to lie in the memory (alignas) goes as well. The templates of a library: with TfLite<1, 1, 2000> ml; the numbers are the first ones that its
+    // constructor takes, and value<float>(0) is value_float(0).
+    static std::vector<Token> flat(const std::vector<Token>& in) {
+        const auto is      = [&in](size_t k, const char* s) { return k < in.size() && (in[k].kind == Tok::Sign || in[k].kind == Tok::Name) && in[k].text == s; };
+        const auto named   = [&in](size_t k) { return k < in.size() && in[k].kind == Tok::Name; };
+        const auto closing = [&](size_t k, const char* a, const char* b) {  // where the bracket ends that begins at k
+            for (int open = 0; k < in.size(); ++k) {
+                open += is(k, a) ? 1 : is(k, b) ? -1 : *b == '>' && is(k, ">>") ? -2 : 0;
+                if (open <= 0) break;
+            }
+            return k;
+        };
+        std::set<std::string> spaces = {"std"}, templates, names;
+        for (size_t i = 0; i < in.size(); ++i) {
+            if (is(i, "namespace"))
+                for (size_t k = i + 1; named(k); k += 2) spaces.insert(in[k].text);
+            if (!in[i].book || in[i].kind != Tok::Name) continue;
+            names.insert(in[i].text);
+            if (const size_t k = is(i, "template") ? closing(i + 1, "<", ">") : 0; k && named(k + 2)) templates.insert(in[k + 2].text);
+        }
+        std::vector<Token> out;
+        std::vector<char>  braces;  // of those that are open: does one belong to a namespace?
+        for (size_t i = 0; i < in.size(); ++i) {
+            if ((is(i, "using") && is(i + 1, "namespace")) || (is(i, "namespace") && is(i + 2, "="))) {
+                while (i < in.size() && !is(i, ";")) ++i;
+                continue;
+            }
+            if (is(i, "inline") && is(i + 1, "namespace")) continue;
+            if (is(i, "namespace")) {
+                while (i + 1 < in.size() && !is(i, "{") && !is(i + 1, ";")) ++i;
+                braces.push_back(1);
+                continue;
+            }
+            if (is(i, "{")) braces.push_back(0);
+            if (is(i, "}") && !braces.empty()) {
+                const char gone = braces.back();
+                braces.pop_back();
+                if (gone) continue;
+            }
+            if ((is(i, "alignas") || is(i, "__attribute__") || is(i, "__aligned")) && is(i + 1, "(")) {
+                i = closing(i + 1, "(", ")");
+                continue;
+            }
+            if (named(i) && spaces.count(in[i].text) && is(i + 1, "::") && !(i && (is(i - 1, ".") || is(i - 1, "->")))) {
+                ++i;
+                continue;
+            }
+            if (is(i, "::") && named(i + 1) && spaces.count(in[i + 1].text) && is(i + 2, "::")) continue;
+            if (in[i].book && is(i, "template")) {
+                i = closing(i + 1, "<", ">");
+                continue;
+            }
+            if (named(i) && is(i + 1, "<") && named(i + 2) && is(i + 3, ">") && is(i + 4, "(") && names.count(in[i].text + "_" + in[i + 2].text)) {
+                out.push_back(in[i]);
+                out.back().text += "_" + in[i + 2].text, i += 3;
+                continue;
+            }
+            out.push_back(in[i]);
+            if (!named(i) || !templates.count(in[i].text) || !is(i + 1, "<")) continue;
+            const size_t             end = closing(i + 1, "<", ">");
+            const std::vector<Token> all(in.begin() + static_cast<std::ptrdiff_t>(std::min(i + 2, in.size())), in.begin() + static_cast<std::ptrdiff_t>(std::min(std::max(end, i + 2), in.size())));
+            const std::vector<Token> args = flat(all);
+            const Token              sign{Tok::Sign, in[i].line, ""};
+            i = end;
+            if (named(i + 1)) out.push_back(in[++i]);  // (the name of the object)
+            else if (!is(i + 1, "(")) continue;        // (a pointer: nothing is made)
+            out.push_back(sign), out.back().text = "(";
+            out.insert(out.end(), args.begin(), args.end());
+            const bool more = is(i + 1, "(") || is(i + 1, "{");
+            if (more && !is(i + 2, ")") && !is(i + 2, "}")) out.push_back(sign), out.back().text = ",";
+            else if (!more) out.push_back(sign), out.back().text = ")";
+            if (more) ++i;  // (its own bracket goes on)
+        }
+        return out;
+    }
     static bool dead(const std::vector<char>& live) { return std::any_of(live.begin(), live.end(), [](char k) { return k != 1; }); }
     void directive(const std::string& d, int line, std::vector<char>& live, std::vector<Token>& out, const Book* book) {
         size_t i = 1;
@@ -198,6 +279,7 @@ private:
                 while (true) {
                     const std::string p = word();
                     if (!p.empty()) m.names.push_back(p);
+                    if (d.compare(std::min(i, d.size()), 3, "...") == 0) i += 3, m.rest = true, m.names.push_back("__VA_ARGS__");
                     while (i < d.size() && d[i] == ' ') ++i;
                     if (i < d.size() && d[i++] == ',') continue;
                     break;
@@ -227,16 +309,22 @@ private:
         static const std::set<std::string> kPlain = {"Arduino.h", "Servo.h", "ESP32Servo.h", "math.h", "stdint.h", "stdlib.h", "string.h", "stdio.h", "stdbool.h", "stddef.h", "inttypes.h", "ctype.h",
                                                      "avr/pgmspace.h", "pgmspace.h", "avr/interrupt.h", "util/delay.h", "avr/power.h", "avr/io.h", "avr/wdt.h", "limits.h", "float.h", "assert.h",
                                                      "cmath", "cstdint", "cstdlib", "cstring", "climits", "cfloat", "algorithm", "esp_system.h", "esp_random.h", "esp_timer.h", "esp32-hal-ledc.h",
-                                                     "esp32-hal-timer.h", "freertos/FreeRTOS.h", "freertos/task.h", "driver/ledc.h", "pico/stdlib.h"};
+                                                     "esp32-hal-timer.h", "esp32-hal-psram.h", "esp32-hal-cam.h", "esp_heap_caps.h", "driver/gpio.h", "driver/rtc_io.h", "freertos/FreeRTOS.h", "freertos/task.h", "driver/ledc.h", "pico/stdlib.h"};
         if (!includes.insert(name).second || kPlain.count(name)) return;
         if (const std::string* own = m_.files.find(name)) return void(divide(*own, m_.source(name) + 1, nullptr, out));
+        if (name.rfind("tensorflow/lite/", 0) == 0) return include("TensorFlowLite.h", line, out);  // (it is all in one here)
         std::string near_;
         const bool  avr = macros_.count("__AVR__") != 0;
         if ((name == "TimerOne.h" || name == "MsTimer2.h") && !avr)
             throw Oops{line, name + " is made for the Arduino Uno and Nano: " + (macros_.count("ESP32") ? "an ESP32 has Ticker.h and timerBegin()" : "here loop() has to look at millis()")};
+        if (avr && name.find("TensorF") != std::string::npos)
+            throw Oops{line, "TensorFlow Lite needs a processor with 32 bits and more memory (an ESP32, a Pico). For " + std::string(macros_.count("ARDUINO_AVR_NANO") ? "a Nano" : "an Uno") + " a small network can be written down as arrays: the weights, and loops that multiply and add up"};
+        if (name == "esp_camera.h" && !macros_.count("BOARD_HAS_PSRAM")) throw Oops{line, "this board has no camera: esp_camera.h is for the ESP32-CAM"};
+        const bool card = (name == "SD.h" || name == "SD_MMC.h") && !macros_.count("BOARD_HAS_PSRAM"), flash = name == "LittleFS.h" || name == "FS.h" || name == "SPIFFS.h" || name == "Preferences.h";
+        if (flash && (avr || (macros_.count("PICO_RP2040") && name[0] != 'L' && name[0] != 'F'))) throw Oops{line, avr ? "this board has no files: EEPROM.h keeps up to 1024 bytes" : "this belongs to the ESP32: LittleFS.h keeps files on a Pico"};
         if (name == "Ticker.h" && !macros_.count("ESP32")) throw Oops{line, std::string("Ticker.h is made for the ESP32: ") + (avr ? "TimerOne.h or MsTimer2.h does it here" : "here loop() has to look at millis()")};
         for (const Book* b : sketchBooks()) {
-            if (name == b->name) {
+            if (name == b->name && !card) {
                 std::vector<Token> all;
                 divide(b->header, line, b, all);
                 for (Token& t : all) t.book = t.book ? t.book : b;  // (what the program defines does not touch it)
@@ -252,7 +340,8 @@ private:
                                                                        {"TFT_eSPI.h", "Adafruit_ST7735.h drives the same display"}, {"U8g2lib.h", "Adafruit_SSD1306.h drives the same display"},
                                                                        {"U8x8lib.h", "Adafruit_SSD1306.h drives the same display"}, {"DHTesp.h", "DHT.h reads the same sensor"},
                                                                        {"SimpleDHT.h", "DHT.h reads the same sensor"}, {"dht.h", "DHT.h (in capital letters) reads the same sensor"},
-                                                                       {"WiFi.h", "there is no radio in this circuit"}, {"ESP8266WiFi.h", "there is no radio in this circuit"}, {"SD.h", "there is no memory card in this circuit"}};
+                                                                       {"WiFi.h", "there is no radio in this circuit"}, {"ESP8266WiFi.h", "there is no radio in this circuit"}, {"SD.h", "there is no memory card in this circuit (an ESP32-CAM has one)"},
+                                                                       {"SD_MMC.h", "there is no memory card in this circuit (an ESP32-CAM has one)"}, {"SdFat.h", "SD_MMC.h writes on the ESP32-CAM's card"}};
         for (const auto& [given, words] : kInstead)
             if (name == given) throw Oops{line, "the library " + name + " is not simulated here: " + words};
         throw Oops{line, near_.empty() ? "the library " + name + " is not simulated here" + (avr ? ". Choose \"Machine code\" above the program: then the Arduino IDE's compiler takes the libraries that you have installed" : "")
@@ -381,7 +470,7 @@ private:
             return;
         }
         if (c & 0x80) throw Oops{line, s.compare(i, 2, "\xE2\x80") == 0 ? "use the plain quotes ' and \" (these ones were made for books)" : "this character has no meaning in a program (outside of a text)"};
-        static const char* const kSigns[] = {"...", "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--", "::", "->",
+        static const char* const kSigns[] = {"...", "##", "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--", "::", "->",
                                              "+", "-", "*", "/", "%", "&", "|", "^", "~", "!", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".", ";", "=", "?"};
         for (const char* k : kSigns) {
             if (s.compare(i, std::strlen(k), k) != 0) continue;
@@ -416,13 +505,15 @@ private:
                     const std::string& t = in[i].kind == Tok::Sign ? in[i].text : "";
                     if (t == "(") ++open;
                     if (t == ")" && --open == 0) break;
-                    if (t == "," && open == 1) args.emplace_back();
+                    if (t == "," && open == 1 && !(m.rest && args.size() == m.names.size())) args.emplace_back();
                     else args.back().push_back(in[i]);
                 }
             }
             std::vector<Token> body;
             for (const Token& t : m.body) {
                 const auto p = t.kind == Tok::Name ? std::find(m.names.begin(), m.names.end(), t.text) : m.names.end();
+                if (t.kind == Tok::Sign && t.text == "##") continue;  // (, ##__VA_ARGS__)
+                if (m.rest && p != m.names.end() && p + 1 == m.names.end() && (args.size() < m.names.size() || args.back().empty()) && !body.empty() && body.back().text == ",") body.pop_back();
                 if (p == m.names.end()) body.push_back(t);
                 else if (static_cast<size_t>(p - m.names.begin()) < args.size()) {
                     const auto& a = args[static_cast<size_t>(p - m.names.begin())];
@@ -785,10 +876,38 @@ Did nMeans(Call& c) {  // bytes, how, an array or object that they are to fill: 
     c.m.toil(b.size());
     return c.give(read(b.data(), c.pos[1], c.n > 2 ? c.pos[2] : Value::none()));
 }
+// An array seen as one of another type: a copy, in which the same bytes mean something else.
+Did nOther(Call& c) {  // array, the type of its elements, the other one
+    if (!c.pos[0].is(Sort::List)) return c.nothing();
+    const std::vector<Value>& all = static_cast<List*>(c.pos[0].o)->v;
+    const CType               from = static_cast<CType>(c.pos[1].i), to = static_cast<CType>(c.pos[2].i);
+    const size_t              one = static_cast<size_t>(bytesOf(from)), next = static_cast<size_t>(bytesOf(to));
+    std::string               b(all.size() * one + 8, '\0');
+    c.m.toil(all.size() * one);
+    for (size_t k = 0; k < all.size(); ++k) lay(seenAs(all[k], from), c.pos[1], &b[k * one]);
+    std::vector<Value> r(all.size() * one / next);
+    for (size_t k = 0; k < r.size(); ++k) r[k] = read(&b[k * next], c.pos[2], Value::none());
+    const Value v = c.m.list(std::move(r));
+    static_cast<List*>(v.o)->fixed = true;
+    return c.give(v);
+}
+// malloc() and its like: how many bytes, 0 malloc, 1 ps_malloc, 2 heap_caps_malloc, that one's wishes, bytes of an element, its type. NULL: so much is not there in one piece.
+Did nAllot(Call& c) {
+    const long long bytes = c.pos[0].i, how = c.pos[1].i, one = std::max(1ll, c.pos[3].i);
+    const bool      esp = std::strcmp(c.m.pace.board, "ESP32") == 0, outside = how == 1 || (how == 2 && (c.pos[2].i & 1024));
+    const double    most = outside || (how == 0 && bytes > 16384 && c.m.pace.extra > 0.0) ? c.m.pace.extra : c.m.pace.intBits == 16 ? 1400.0 : esp ? 110580.0 : 190000.0;
+    if (bytes <= 0 || static_cast<double>(bytes) > most) return c.nothing();
+    const long long n = bytes / one;
+    if (n > kLongest) return c.raise("MemoryError", "an array cannot have this length: " + std::to_string(n));
+    const auto  type = static_cast<CType>(c.pos[4].i);
+    const Value v    = c.m.list(std::vector<Value>(static_cast<size_t>(n), type == cF32 || type == cF64 ? Value::of(0.0) : Value::of(0)));
+    static_cast<List*>(v.o)->fixed = true, static_cast<List*>(v.o)->cells = static_cast<signed char>(type);
+    return c.give(v);
+}
 Did nSure(Call& c) { return c.give(c.pos[0].is(Sort::Str) ? c.pos[0] : c.m.str("")); }  // a text from a library
 Did nRow(Call& c) {  // new int[n]: how many, the first of them
     const long long n = c.pos[0].i;
-    if (n < 0 || n > 100000) return c.raise("MemoryError", "an array cannot have this length: " + std::to_string(n));
+    if (n < 0 || n > kLongest) return c.raise("MemoryError", "an array cannot have this length: " + std::to_string(n));
     const Value l = c.m.list(std::vector<Value>(static_cast<size_t>(n), c.pos[1]));
     static_cast<List*>(l.o)->fixed = true;
     return c.give(l);
@@ -924,11 +1043,28 @@ Did tMemcpy(Call& c) {  // to, from, how many bytes
     std::copy(from.begin(), from.begin() + static_cast<std::ptrdiff_t>(n), to.begin());
     return c.nothing();
 }
+Did tMemcpyOther(Call& c) {  // the same between two types; the last two: what the arrays are made of
+    const CType     to = static_cast<CType>(c.pos[3].i), from = static_cast<CType>(c.pos[4].i);
+    const long long n = c.pos[2].i, room = static_cast<long long>(std::min(cells(c.pos[0]).size() * static_cast<size_t>(bytesOf(to)), cells(c.pos[1]).size() * static_cast<size_t>(bytesOf(from))));
+    if (n < 0 || n > room) return c.raise("IndexError", "memcpy() with " + std::to_string(n) + " bytes, and one of the arrays has " + std::to_string(room) + " (a real one would overwrite other memory)");
+    const size_t one = static_cast<size_t>(bytesOf(to)), old = static_cast<size_t>(bytesOf(from)), bytes = static_cast<size_t>(n);
+    std::string  b(bytes + 16, '\0');
+    char         part[8] = {};
+    for (size_t k = 0; k * old < bytes; ++k) lay(seenAs(cells(c.pos[1])[k], from), c.pos[4], part), b.replace(k * old, old, part, old);
+    std::vector<Value>& all = cells(c.pos[0]);
+    for (size_t k = 0; k * one < bytes; ++k) {
+        if (bytes - k * one < one) lay(seenAs(all[k], to), c.pos[3], part), b.replace(bytes, one, part + (bytes - k * one), one - (bytes - k * one));  // (the end of it stays)
+        all[k] = read(&b[k * one], c.pos[3], Value::none());
+    }
+    c.m.toil(bytes);
+    return c.nothing();
+}
 std::string asBytes(const Value& v, long long one) {  // how it stands in the memory; one: how many bytes an element has (below 0: with decimals), 0: a text
     if (v.is(Sort::Str)) return text(v) + '\0';
     std::string b;
-    for (const Value& k : v.is(Sort::List) ? static_cast<List*>(v.o)->v : std::vector<Value>()) {
+    for (const Value& x : v.is(Sort::List) ? static_cast<List*>(v.o)->v : std::vector<Value>()) {
         unsigned char    p[8] = {};
+        const Value      k    = std::abs(one) < 4 ? x : seenAs(x, one == -4 ? cF32 : one == -8 ? cF64 : one == 4 ? cU32 : cU64);
         const float      f = static_cast<float>(k.real());
         const double     d = k.real();
         const long long  w = k.i;
@@ -1185,7 +1321,7 @@ const ThingMethod kThingMethods[] = {
     {cSerial, "begin", cVoid, "u|uii"}, {cSerial, "print", cArray, "|*i"}, {cSerial, "println", cArray, "|*i"}, {cSerial, "write", cArray, "*"}, {cSerial, "available", cArray, ""}, {cSerial, "read", cArray, ""},
     {cSerial, "readBytes", cArray, "au"}, {cSerial, "readBytesUntil", cArray, "iau"}, {cSerial, "peek", cArray, ""}, {cSerial, "readString", cString, ""}, {cSerial, "readStringUntil", cString, "i"}, {cSerial, "parseInt", cI32, ""}, {cSerial, "parseFloat", cF32, ""},
     {cSerial, "flush", cVoid, ""}, {cSerial, "setTimeout", cVoid, "u"}, {cSerial, "end", cVoid, ""}, {cSerial, "printf", cVoid, "s"},
-    {cSerial, "getTimeout", cU32, ""}, {cSerial, "find", cBool, "s"}, {cSerial, "availableForWrite", cArray, ""}, {cSerial, "setRxBufferSize", cVoid, "u"}, {cSerial, "setTxBufferSize", cVoid, "u"}};
+    {cSerial, "getTimeout", cU32, ""}, {cSerial, "find", cBool, "s"}, {cSerial, "availableForWrite", cArray, ""}, {cSerial, "setRxBufferSize", cVoid, "u"}, {cSerial, "setTxBufferSize", cVoid, "u"}, {cSerial, "setDebugOutput", cVoid, "i"}};
 
 const struct {
     const char* name;
@@ -1252,6 +1388,15 @@ public:
     }
     void program() {
         scopes_.emplace_back();
+        // Is an array of numbers seen as one of another type anywhere, (uint8_t*)letters? Then each element is taken for what the reader says it is.
+        for (size_t k = 1; k + 1 < t_.size() && !mixed_; ++k) mixed_ = sign(t_[k], "*") && t_[k - 1].kind == Tok::Name && (sign(t_[k + 1], ")") || sign(t_[k + 1], ">")) && !t_[k].book;
+        for (const Book* b : books_) mixed_ = mixed_ || std::strcmp(b->name, "TensorFlowLite.h") == 0;  // (data.uint8 and data.int8 are the same bytes)
+        for (size_t k = 0; k + 3 < t_.size(); ++k) {  // char* that lead to memory of their own: p = (char*)malloc(20), p = new char[20]
+            if (t_[k].kind != Tok::Name || !sign(t_[k + 1], "=")) continue;
+            const bool   cast = sign(t_[k + 2], "(") && k + 6 < t_.size() && t_[k + 3].text == "char" && sign(t_[k + 4], "*") && sign(t_[k + 5], ")");
+            const Token& what = t_[cast ? k + 6 : k + 2];
+            if (cast ? what.text.find("alloc") != std::string::npos : what.text == "new" && t_[k + 3].text == "char") roomy_.insert(t_[k].text);
+        }
         signatures();
         addresses();
         m_.program.code.resize(1 + functions_.size());
@@ -1517,19 +1662,20 @@ private:
             t = f;
             return n;
         }
-        const bool points = take("*");
+        const bool points = take("*"), twice = points && now().book && take("*");  // (a library gives back an array there)
         if (points) {
             if (at("*")) wrong("pointers to pointers are not supported here");
             if (t.array()) wrong("pointers to arrays are not supported here");
-            if (t.held()) t.pointer = true;
-            else if (isCharacter(t.base) && (t.fixed || !parameter)) t.base = cChars, t.fixed = false;
+            if (t.held()) t.pointer = true, t.fixed = false;  // (const Thing* p: what it leads to is const, not p)
+            else if (isCharacter(t.base) && (t.fixed || !parameter) && (t.fixed || !roomy_.count(now().text))) t.base = cChars, t.fixed = false;
             else if (t.base == cString) wrong("a pointer to a String is not supported here; a function can change a String& that it is given");
         }
-        while (takeWord("const")) {}
+        while (takeWord("const")) t.fixed = t.fixed || t.pointer;
         if (take("&") && !t.fixed) t.ref = true;  // (what cannot be changed is as good as a copy)
         const std::string n = parameter && now().kind != Tok::Name ? "" : name();
         starred_ = points;
         if (points && t.base != cChars && !t.pointer) t.dims.push_back(-1);
+        if (twice) t.ref = true;
         dimensions(t);
         if (parameter && t.fixed && t.chars()) t.base = cChars, t.fixed = false, t.dims.clear();
         while (takeWord("PROGMEM")) {}
@@ -1546,14 +1692,14 @@ private:
             Ptr        e = assignment();
             Value      v;
             if (!constant(*e, v) || v.t == Value::tFloat) throw Oops{l, "the length of an array must be a whole number that is known beforehand (a const int, or a number)"};
-            if (v.i < 1 || v.i > 100000) throw Oops{l, "an array cannot have this length: " + std::to_string(v.i)};
+            if (v.i < 1 || v.i > kLongest) throw Oops{l, "an array cannot have this length: " + std::to_string(v.i)};
             d.push_back(static_cast<int>(v.i));
             need("]", "after the length of the array");
         }
         t.dims.insert(t.dims.begin(), d.begin(), d.end());  // (typedef int Row[3]; Row rows[2];)
         double all = 1.0;
         for (int k : t.dims) all *= std::max(1, k);
-        if (all > 1e6 || t.dims.size() > 8) wrong("an array cannot have so many " + std::string(all > 1e6 ? "elements" : "dimensions"));
+        if (all > kLongest || t.dims.size() > 8) wrong("an array cannot have so many " + std::string(all > kLongest ? "elements" : "dimensions"));
     }
 
     // ---- The first time through: which functions and classes are there?
@@ -1587,7 +1733,7 @@ private:
         if (tok(k).text == "operator") return true;
         if (!sign(tok(k + 1), "(")) return false;
         const size_t end = closing(k + 1);
-        if (in) return true;
+        if (in || sign(tok(k + 2), "...")) return true;
         if (sign(tok(end + 1), "{") || end == k + 2) return sign(tok(end + 1), "{") || sign(tok(end + 1), ";");
         // Parameters begin with a type. Type::kValue and Type(3) are values: this is an object that is made of them.
         const size_t past = pastType(k + 2);
@@ -2204,7 +2350,7 @@ private:
         if (equal && nowhere(*b) && b->b && a->type.number()) b = number(Value::of(0), int_, line);
         if (!nowhere(*b)) a = spelled(std::move(a)), b = spelled(std::move(b));
         else if (!equal) throw Oops{line, "with nullptr there is only == and !="};
-        else if (a->type.text() || a->type.chars()) {
+        else if (a->type.text() || (a->type.chars() && a->type.dims[0] >= 0)) {
             Ptr empty_ = call(tEmpty, cBool, line, list(spelled(std::move(a))));
             return op == kEqual ? std::move(empty_) : negated(std::move(empty_));
         }
@@ -2234,15 +2380,18 @@ private:
     static bool holds(const Node& n) { return n.is == Is::Local || n.is == Is::Global || n.is == Is::Element || n.is == Is::Field; }
     void        canHold(const Node& n, int line) const {
         if (!holds(n)) throw Oops{line, n.is == Is::Const && !n.plain ? "this is a constant: it keeps its value" : "what stands before the = cannot be given a value"};
-        const Node* root = &n;
+        const Node* root = &n;  // (whose name is told)
         while (!root->type.fixed && (root->is == Is::Element || root->is == Is::Field) && !(root->is == Is::Field && root->kids[0]->type.ref)) root = root->kids[0].get();
-        if (root->type.fixed) throw Oops{line, "'" + root->name + "' is const: it keeps its value"};
+        const bool leads = root == &n && n.type.dims.size() == 1 && n.type.dims[0] < 0;  // const int* p: p itself may lead elsewhere
+        const bool fixed = root->type.fixed;
+        while (root->name.empty() && !root->kids.empty()) root = root->kids[0].get();
+        if (fixed && !leads) throw Oops{line, "'" + root->name + "' is const: it keeps its value"};
     }
     static bool isPort(const Node& n) { return n.is == Is::Native && n.fn == arduinoFunction("PORT"); }
     Ptr assign(Ptr target, Ptr v, int line) {
         if (isPort(*target)) return call(arduinoFunction("PORT="), cU8, line, list(std::move(target->kids[0]), to(std::move(v), plain(cU8))));
         canHold(*target, line);
-        if (target->type.chars()) throw Oops{line, "a char array is not given a text like this: strcpy(" + (target->name.empty() ? "name" : target->name) + ", \"...\") does it"};
+        if (target->type.chars() && target->type.dims[0] >= 0) throw Oops{line, "a char array is not given a text like this: strcpy(" + (target->name.empty() ? "name" : target->name) + ", \"...\") does it"};
         if (target->type.array() && target->type.dims[0] >= 0) throw Oops{line, "a whole array cannot be given new values at once: its elements can, name[0] = ..."};
         if (target->is == Is::Element && target->kids[0]->type.text()) {  // a character of a text
             std::vector<Ptr> args = list(copy(*target->kids[0]), std::move(target->kids[1]), to(std::move(v), plain(char_)));
@@ -2275,7 +2424,7 @@ private:
         if (a.is == Is::Braced) return t.thing() && !t.pointer ? 1 : t.array() ? 2 : -1;
         if (nowhere(a)) return points(t) || t.text() ? 1 : a.b && t.number() ? 3 : -1;
         if (a.is == Is::Function || t.base == cCall || from.base == cCall) return t.base == cCall && t.dims.empty() && from.dims.empty() && (a.is == Is::Function || from.base == cCall) ? 0 : -1;
-        if (t.ref && !t.held()) return holds(a) && from.base == t.base && from.dims.empty() ? 0 : -1;
+        if (t.ref && !t.held()) return holds(a) && from.base == t.base && (t.array() ? from.dims.size() == 1 && from.dims[0] < 0 : from.dims.empty()) ? 0 : -1;
         if (from.chars() && t.text()) return t.base == cChars ? 1 : 2;
         if (t.chars() && from.base == cChars && from.dims.empty()) return 2;
         if (t.thing() && t.pointer && from.base == cThing && from.dims.size() == 1 && !from.pointer && from.cls == t.cls) return 1;
@@ -2335,12 +2484,13 @@ private:
         for (size_t i = 0; i < f.takes.size(); ++i) {
             if (i < args.size()) args[i] = given(std::move(args[i]), f.takes[i]);
             else args.push_back(copy(*f.otherwise[i]));
+            if (f.cls ? !f.cls->foreign : !f.book) onlyRead(*args[i], f.takes[i]);
         }
         if (!f.shows) return;
         // Whatever can be printed goes to a library as a text.
         std::vector<Ptr> rest(std::make_move_iterator(args.begin() + static_cast<std::ptrdiff_t>(f.takes.size())), std::make_move_iterator(args.end()));
         args.resize(f.takes.size());
-        if (f.name == "printf") {
+        if (f.name == "printf" || f.name == "MicroPrintf" || f.name == "Report") {
             printable(rest, 0, f.name, l);
             args.push_back(call(tFormat, cString, l, std::move(rest)));
             return;
@@ -2453,15 +2603,19 @@ private:
         return call(nCopy, cThing, l, list(std::move(v), std::move(p), std::move(cls)), t);
     }
     // A value that is going to stay in a variable.
+    static void onlyRead(const Node& n, const Type& t) {
+        if (n.is == Is::Native && n.fn == nOther && !t.fixed) throw Oops{n.line, "what this leads to is a copy here, which can be read and not changed: write const " + std::string(nameOf(t.base)) + "*"};
+    }
     Ptr kept(Ptr v, const Type& t) {
         Ptr x = to(std::move(v), t);
+        onlyRead(*x, t);
         if (x->is == Is::Refer) throw Oops{x->line, "a pointer to a single number can only be given to a function here; an array of one element can be kept: int name[1]"};
         return t.ref ? std::move(x) : own(std::move(x));
     }
     Ptr given(Ptr a, const Type& t) {  // to a function
         if (t.ref && !t.held()) {      // which may change it
             if (inBox(*a)) return std::move(a->kids[0]);
-            if (!holds(*a) || a->type.base != t.base || a->type.array()) throw Oops{a->line, "this function changes what it is given: here it needs a variable of the type " + nameOf(t)};
+            if (!holds(*a) || a->type.base != t.base || (t.array() ? a->type.dims.size() != 1 || a->type.dims[0] >= 0 : a->type.array())) throw Oops{a->line, "this function changes what it is given: here it needs a variable of the type " + nameOf(t)};
             return lent(std::move(a));
         }
         Ptr v = to(std::move(a), t);
@@ -2879,6 +3033,21 @@ private:
             if (!a->type.number() || nowhere(*a)) return to(std::move(a), t);
             return constant(*a, v) && v.i == 0 ? to(none(l), t) : call(nHide, cVoid, l, list(to(std::move(a), plain(cI32)), number(Value::of(0), int_, l)), t);
         }
+        if (points_ && a->is == Is::Native && a->fn == nAllot) {  // (T*)malloc(...)
+            if (t.number()) {
+                a->kids[3]->value = Value::of(bytesOf(t.base)), a->kids[4]->value = Value::of(static_cast<int>(t.base));
+                return t.dims = {-1}, a->type = t, std::move(a);
+            }
+            if (t.held() && t.cls) {
+                Value       v;
+                const auto  one = sizeOf(t);
+                Ptr         n = arith(kDiv, std::move(a->kids[0]), number(Value::of(one), cU32, l), l), made = empty(t, l);
+                if (constant(*n, v) && v.i == 1) return made->type.pointer = true, std::move(made);
+                Ptr plan_ = planned(t.cls, l);
+                return t.dims = {-1}, call(nRepeat, cVoid, l, list(std::move(made), std::move(n), std::move(plan_)), t);
+            }
+            throw Oops{l, "malloc() gives room for numbers and for objects of a class here: (int*)malloc(...)"};
+        }
         if (a->type.array() && a->type.base == cVoid && !nowhere(*a)) {  // a void* becomes again what it was
             Ptr as = number(Value::of(static_cast<int>(isCharacter(t.base) && points_ ? cChars : t.base) + (points_ ? 0 : kItself)), int_, l);
             if (!points_ && t.number()) return to(call(nSeen, cI64, l, list(std::move(a), std::move(as))), t);
@@ -2899,6 +3068,10 @@ private:
             return a;
         }
         if (a->type.text() && bytesOf(t.base) == 1) return t.dims = {-1}, call(tCells, cVoid, l, list(std::move(a)), t);
+        if (a->type.dims.size() == 1 && a->type.base <= cF64 && a->type.base != cVoid && !a->type.pointer && t.base <= cF64 && a->is != Is::Refer) {
+            Ptr is = number(Value::of(static_cast<int>(a->type.base)), int_, l), as = number(Value::of(static_cast<int>(t.base)), int_, l);
+            return t.dims = {-1}, call(nOther, cVoid, l, list(std::move(a), std::move(is), std::move(as)), t);
+        }
         throw Oops{l, "memory of one type cannot be seen as another here (" + nameOf(a->type) + " as " + nameOf(t) + "*)"};
     }
     template <class Each>
@@ -3560,13 +3733,36 @@ private:
             return call(tStrtol, n == "strtol" ? cI32 : cU32, l, std::move(args));
         }
         if (n == "memcpy" || n == "memmove") {
-            if (args.size() != 3 || args[0]->type.dims.empty() || args[1]->type.dims.empty() || args[0]->type.base != args[1]->type.base || args[0]->type.base > cF64)
-                throw Oops{l, n + "() needs two arrays of the same type here, and how many bytes: " + n + "(to, from, sizeof(to))"};
+            if (args.size() != 3 || args[0]->type.dims.empty() || args[1]->type.dims.empty() || args[0]->type.base > cF64 || args[1]->type.base > cF64 || args[0]->type.base == cVoid || args[1]->type.base == cVoid)
+                throw Oops{l, n + "() needs two arrays of numbers here, and how many bytes: " + n + "(to, from, sizeof(to))"};
             if (args[0]->is != Is::Refer) canHold(*args[0], l);
             const int one = bytesOf(args[0]->type.base);
             args[2]       = to(std::move(args[2]), plain(cU32));
+            if (args[0]->type.base != args[1]->type.base) {
+                for (int k : {0, 1}) args.push_back(number(Value::of(static_cast<int>(args[static_cast<size_t>(k)]->type.base)), int_, l));
+                return call(tMemcpyOther, cVoid, l, std::move(args));
+            }
             return call(one == 1 ? tMemcpy<1> : one == 2 ? tMemcpy<2> : one == 4 ? tMemcpy<4> : tMemcpy<8>, cVoid, l, std::move(args));
         }
+        const bool ps = n.compare(0, 3, "ps_") == 0, caps = n.compare(0, 10, "heap_caps_") == 0;
+        const std::string allot = n.substr(ps ? 3 : caps ? 10 : 0);
+        if ((ps || caps) && where_ != OnEsp) throw Oops{l, n + "() is a word of the ESP32: malloc() does it here"};
+        if (allot == "malloc" || allot == "calloc") {
+            const size_t needs = (allot == "calloc" ? 2u : 1u) + (caps ? 1u : 0u);
+            if (args.size() != needs) throw Oops{l, n + "() takes " + std::string(allot == "calloc" ? "how many, and how many bytes each of them has" : "how many bytes") + (caps ? ", and where: MALLOC_CAP_8BIT" : "")};
+            for (Ptr& a : args) a = to(std::move(a), plain(cU32));
+            Ptr where = caps ? std::move(args.back()) : number(Value::of(0), cU32, l), bytes = allot == "calloc" ? arith(kMul, std::move(args[0]), std::move(args[1]), l) : std::move(args[0]);
+            std::vector<Ptr> all = list(to(std::move(bytes), plain(cU32)), number(Value::of(ps ? 1 : caps ? 2 : 0), int_, l), std::move(where));
+            all.push_back(number(Value::of(1), int_, l)), all.push_back(number(Value::of(static_cast<int>(cU8)), int_, l));
+            Type v = plain(cVoid);
+            v.dims = {-1};
+            return call(nAllot, cVoid, l, std::move(all), v);
+        }
+        if (allot == "free") {
+            if (args.size() != 1 || !(args[0]->type.array() || args[0]->type.pointer || nowhere(*args[0]))) throw Oops{l, n + "() takes what malloc() has given"};
+            return make(Is::Comma, l, plain(cVoid), std::move(args[0]), number(Value::of(0), int_, l));
+        }
+        if (allot == "realloc") throw Oops{l, n + "() is not there: malloc() a new piece, memcpy(), and free() the old one"};
         if (n == "itoa" || n == "ltoa" || n == "utoa" || n == "ultoa") {
             const CType t = n == "itoa" ? int_ : n == "utoa" ? unsignedOf(int_) : n == "ltoa" ? cI32 : cU32;
             if (args.size() == 3) args[0] = to(std::move(args[0]), plain(t));
@@ -3617,6 +3813,9 @@ private:
     }
     void load(const Node& n, bool lent_ = false) { emit(n.is == Is::Local ? oLocal : oGlobal, n.a, n.is == Is::Local && lent_); }
     void store(const Node& n) { emit(n.is == Is::Local ? oSetLocal : oSetGlobal, n.a); }
+    void taken(const Type& t) {  // an element of an array
+        if (mixed_ && t.number()) emit(oCast, 0, 1, t.base);
+    }
     // What a library gave is of the type that its header promises.
     void sure(const Type& t) {
         if (t.number()) emit(oCast, 0, 0, t.base);
@@ -3731,7 +3930,7 @@ private:
                 const bool  after = step && !n.before && keep;  // x++: the old value is what counts
                 const bool first  = !step && !simple(*n.kids[1]);  // a += f(): f() comes first, and may change a
                 if (first) value(*n.kids[1]);
-                if (element) value(*t.kids[0]), value(*t.kids[1]), emit(oDup2), emit(oElement);
+                if (element) value(*t.kids[0]), value(*t.kids[1]), emit(oDup2), emit(oElement), taken(t.type);
                 else if (member_) value(*t.kids[0]), emit(oDup), emit(oAttr, t.a);
                 else load(t);
                 if (after) {
@@ -3761,7 +3960,7 @@ private:
             }
             case Is::Element:
                 value(*n.kids[0], keep), value(*n.kids[1], keep);
-                if (keep) line_ = n.line, emit(oElement);
+                if (keep) line_ = n.line, emit(oElement), taken(n.type);
                 if (keep && n.type.base == cUChar && n.kids[0]->type.text()) emit(oCast, 0, 0, cUChar);
                 break;
             case Is::Native: case Is::Method:
@@ -3991,7 +4190,7 @@ private:
             if (at("=") && t.base != cArray) {
                 ++i_;
                 const Token& next_ = now();
-                if (t.base == cChars && t.dims.empty() && (next_.kind == Tok::Name || sign(next_, "&"))) {  // char* p = name; is that array itself
+                if (t.base == cChars && t.dims.empty() && (next_.kind == Tok::Name || sign(next_, "&") || sign(next_, "("))) {  // char* p = name; is that array itself
                     Ptr x = assignment();
                     if (x->type.chars()) t = x->type, t.fixed = first.fixed;
                     e = kept(std::move(x), t);
@@ -4062,7 +4261,24 @@ private:
     Ptr bracketed(const char* of) {
         need("(", std::string("after '") + of + "'");
         const int  l     = now().line;
-        if (isType(now()) && ahead().kind == Tok::Name) wrong(std::string("a variable cannot be declared in the condition of '") + of + "' here: declare it in the line before");
+        if (isType(now()) && !sign(ahead(), "(") && !sign(ahead(), "{") && !sign(ahead(), "::")) {  // if (File f = ...): it lives as long as what follows
+            if (std::strcmp(of, "do ... while") == 0) wrong("a variable cannot be declared here: declare it before the 'do'");
+            Type              t = type();
+            const std::string n = declarator(t);
+            if (t.ref || !at("=")) wrong("a variable in the condition of '" + std::string(of) + "' needs its value at once: " + of + " (" + nameOf(t) + " " + n + " = ...)");
+            ++i_;
+            Ptr e = assignment();
+            if (t.base == cArray) t = e->type, t.ref = false;
+            if (t.base == cChars && e->type.chars()) t = e->type;
+            Symbol s;
+            s.where = Symbol::Local, s.at = locals_++, s.type = t;
+            value(*kept(std::move(e), t)), emit(oSetLocal, s.at);
+            scopes_.back()[n] = s;
+            need(")", std::string("after the condition of '") + of + "'");
+            Ptr v  = make(Is::Local, l, t);
+            v->a   = s.at, v->name = n;
+            return condition(std::move(v));
+        }
         const bool meant = at("(") && t_[closing(i_) + 1].text == ")";  // if ((c = next())) says that it is no mistake
         Ptr        e     = expression();
         if (e->is == Is::Assign && at(")") && !meant) throw Oops{l, "this gives a value; to compare, write == (if it is meant like this: a second pair of brackets around it)"};
@@ -4133,6 +4349,7 @@ private:
         if (at("{")) return block();
         if (take(";")) return;
         if (takeWord("if")) {
+            scopes_.emplace_back();
             std::vector<int> ends;
             while (true) {  // if, else if, else if ... else
                 const int no = jumpUnless(*bracketed("if"));
@@ -4150,17 +4367,19 @@ private:
                 break;
             }
             for (int j : ends) land(j);
+            scopes_.pop_back();
             return;
         }
         if (takeWord("while")) {
             const int again = next();
+            scopes_.emplace_back();
             Ptr       c     = bracketed("while");
             Value     v;
             const int out = constant(*c, v) && v.real() != 0.0 ? -1 : jumpUnless(*c);
             loops_.push_back({false, {}, {}, {}, -1});
             one();
             const Loop k = std::move(loops_.back());
-            loops_.pop_back();
+            loops_.pop_back(), scopes_.pop_back();
             for (int j : k.again) code_->ins[static_cast<size_t>(j)].a = again;
             line_ = l;
             emit(oJump, again);
@@ -4176,7 +4395,7 @@ private:
             loops_.pop_back();
             for (int j : k.again) land(j);
             if (!takeWord("while")) wrong("after 'do { ... }' there must be 'while (...)'");
-            value(*bracketed("while"));
+            value(*bracketed("do ... while"));
             emit(oIfTrue, again);
             need(";", "after 'do { ... } while (...)'");
             for (int j : k.ends) land(j);
@@ -4398,6 +4617,8 @@ private:
     bool                                       starred_ = false;  // the last declarator had a star
     size_t                                     i_ = 0;
     CType                                      int_, double_, char_;
+    bool                                       mixed_ = false;  // some arrays are seen as if they were of another type
+    std::set<std::string>                      roomy_;          // the names of char* that lead to memory of their own
     int                                        where_ = 0, second_ = 0;  // which kind of board it is; the program of its second core
     std::vector<Function>                      functions_;
     std::vector<std::map<std::string, Symbol>> scopes_;
