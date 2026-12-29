@@ -290,8 +290,15 @@ void testSideBySide() {
         const char* name;
         int         bits;  // of C++'s int; 0: MicroPython or Python
         Language    language;
+        double      extra = 0.0;  // an ESP32-CAM has this much memory besides
     };
-    static const Try kAll[] = {{"UNO", 16, Language::Arduino}, {"ESP32", 32, Language::Arduino}, {"PICO", 32, Language::Arduino}, {"PICO", 0, Language::MicroPython}, {"ESP32", 0, Language::MicroPython}, {"PI4", 0, Language::Python}};
+    static const Try kAll[] = {{"UNO", 16, Language::Arduino}, {"ESP32", 32, Language::Arduino}, {"PICO", 32, Language::Arduino}, {"PICO", 0, Language::MicroPython}, {"ESP32", 0, Language::MicroPython}, {"PI4", 0, Language::Python},
+                              {"ESP32", 32, Language::Arduino, 4192123.0}, {"ESP32", 0, Language::MicroPython, 4192123.0}};
+    const auto elsewhere = [](const std::string& said) {  // made for one kind of board, and it says so
+        for (const char* k : {"TensorFlow Lite needs", " is made for the ", "this belongs to the ", "this board has no ", "there is no memory card", "no module named 'camera'", "no module named 'esp"})
+            if (said.find(k) != std::string::npos) return true;
+        return false;
+    };
     std::string bad;
     int         programs = 0;
     size_t      most[3]  = {};  // libraries, of each language
@@ -301,7 +308,7 @@ void testSideBySide() {
             Program     p;
             ScriptError e;
             Pace        pace;
-            pace.board = t.name, pace.intBits = t.bits ? t.bits : 32, pace.instruction = 1e-7, pace.volts = t.bits == 16 ? 5.0 : 3.3;
+            pace.board = t.name, pace.intBits = t.bits ? t.bits : 32, pace.instruction = 1e-7, pace.volts = t.bits == 16 ? 5.0 : 3.3, pace.extra = t.extra;
             ++programs;
             if (!p.load(text, t.language, pins, pace, e)) return e.text;
             p.start(0.0);
@@ -315,9 +322,11 @@ void testSideBySide() {
             if (!said.empty() && bad.size() < 600) bad += std::string(" ") + t.name + ", " + of + ": " + said + ";";
         };
         std::vector<std::string> all;
-        for (const std::string& n : librariesFor(t.language))
-            if (says(t.bits ? "#include <" + n + ">\nvoid setup() { Serial.begin(9600); Serial.println(\"ok\"); }\nvoid loop() {}\n" : "import " + n + "\nprint('ok')\n").empty()) all.push_back(n);
-            else if (n != "TimerOne.h" && n != "MsTimer2.h" && n != "Ticker.h") wrong(n, "it is of no use alone");  // (these are made for one kind of board)
+        for (const std::string& n : librariesFor(t.language)) {
+            const std::string said = says(t.bits ? "#define CAMERA_MODEL_AI_THINKER\n#include <" + n + ">\nvoid setup() { Serial.begin(9600); Serial.println(\"ok\"); }\nvoid loop() {}\n" : "import " + n + "\nprint('ok')\n");
+            if (said.empty()) all.push_back(n);
+            else if (!elsewhere(said)) wrong(n, "it is of no use alone: " + said);
+        }
         size_t& top = most[t.bits ? 0 : t.language == Language::MicroPython ? 1 : 2];
         top         = std::max(top, all.size());
         if (!t.bits) {  // all of them in one program, from the first to the last and back
@@ -330,8 +339,8 @@ void testSideBySide() {
         for (size_t k = 0; k < all.size(); ++k) {
             const std::string &a = all[k], &b = all[(k + 1) % all.size()];
             if (a.compare(0, 7, "MPU6050") == 0 && b.compare(0, 7, "MPU6050") == 0) continue;  // (each has a class MPU6050: one of them is all that a sketch can have)
-            wrong(a + " and " + b, says("#include <" + a + ">\n#include <" + b + ">\n" + body));
-            wrong(b + " and " + a, says("#include <" + b + ">\n#include <" + a + ">\n" + body));
+            wrong(a + " and " + b, says("#define CAMERA_MODEL_AI_THINKER\n#include <" + a + ">\n#include <" + b + ">\n" + body));
+            wrong(b + " and " + a, says("#define CAMERA_MODEL_AI_THINKER\n#include <" + b + ">\n#include <" + a + ">\n" + body));
         }
     }
     result(bad.empty(), "Libraries side by side", bad.empty() ? say("%d for sketches, %d of MicroPython, %d of Python, in %d programs: with their neighbours, with serial ports, all together", static_cast<int>(most[0]), static_cast<int>(most[1]), static_cast<int>(most[2]), programs) : bad);

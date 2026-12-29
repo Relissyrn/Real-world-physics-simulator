@@ -23,7 +23,7 @@ const std::wstring& workshop() {
     static const Workshop w(L"Double Pendulum programs");
     return w.path();
 }
-// The folders in there are called "circuit-part". Those of earlier times stay: somebody may want what a program has written.
+// The folders in there are called "circuit-part". What programs have written there earlier stays: somebody may want it.
 int before() {
     static const int most = [] {
         int              n = 0;
@@ -312,25 +312,43 @@ static bool harmless(const std::string& name) {
     }
     return std::none_of(name.begin(), name.end(), [](char c) { return static_cast<unsigned char>(c) < 32; });
 }
+static std::wstring pathIn(const std::wstring& at, const std::string& name) {
+    std::wstring s = at + L"\\" + fromUtf8(name);
+    std::replace(s.begin() + static_cast<std::ptrdiff_t>(at.size()), s.end(), L'/', L'\\');
+    return s;
+}
+// When it was written and how long it is, in one number: two changes within some ms can have the same time. 0: there is no such file.
+static std::uint64_t writtenAt(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return 0;
+    const std::uint64_t when = static_cast<std::uint64_t>(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime, size = static_cast<std::uint64_t>(a.nFileSizeHigh) << 32 | a.nFileSizeLow;
+    return std::max<std::uint64_t>(1, when * 1099511628211ull ^ size);
+}
+PythonDoor::~PythonDoor() {
+    for (const auto& [at, copies] : put_) {
+        for (const auto& [name, since] : copies) {
+            const std::wstring path = pathIn(at, name);
+            if (since != 0 && writtenAt(path) == since) DeleteFileW(path.c_str());
+            for (size_t k = name.rfind('/'); k != std::string::npos && k > 0; k = name.rfind('/', k - 1)) RemoveDirectoryW(pathIn(at, name.substr(0, k)).c_str());  // (if nothing is left in it)
+        }
+        // (A program that was stopped just now has its folder open for some moments yet.)
+        for (int k = 0; k < 20 && !RemoveDirectoryW(at.c_str()) && GetLastError() == ERROR_SHARING_VIOLATION; ++k) Sleep(5);
+    }
+}
 std::unique_ptr<ckt::Link> PythonDoor::open(int part, const std::string& text, const ckt::Files& files, const ckt::Abode& like) {
     if (python().empty() || workshop().empty() || !allowed(text, files)) return nullptr;
     const std::wstring at = place(part), side = workshop() + L"\\the lab.py";
     CreateDirectoryW(at.c_str(), nullptr);
-    bool ok = writeAll(side, pythonSide()) && writeAll(at + L"\\main.py", text);
-    const auto pathOf = [&at](const std::string& name) {
-        std::wstring s = at + L"\\" + fromUtf8(name);
-        std::replace(s.begin() + static_cast<std::ptrdiff_t>(at.size()), s.end(), L'/', L'\\');
-        return s;
-    };
-    std::set<std::string>& put = put_[at];
-    for (const std::string& name : put)
-        if (!files.find(name)) DeleteFileW(pathOf(name).c_str());  // (somebody has taken it off the computer)
-    put.clear();
+    bool  ok  = writeAll(side, pythonSide()) && writeAll(at + L"\\main.py", text);
+    auto& put = put_[at];
+    for (const auto& p : put)
+        if (p.first != "main.py" && !files.find(p.first)) DeleteFileW(pathIn(at, p.first).c_str());  // (somebody has taken it off the computer)
+    put.clear(), put["main.py"] = writtenAt(at + L"\\main.py");
     for (const auto& [name, bytes] : files.all()) {
         if (!harmless(name)) continue;
-        for (size_t k = name.find('/'); k != std::string::npos; k = name.find('/', k + 1)) CreateDirectoryW(pathOf(name.substr(0, k)).c_str(), nullptr);
-        ok = writeAll(pathOf(name), *bytes) && ok;
-        put.insert(name);
+        for (size_t k = name.find('/'); k != std::string::npos; k = name.find('/', k + 1)) CreateDirectoryW(pathIn(at, name.substr(0, k)).c_str(), nullptr);
+        ok = writeAll(pathIn(at, name), *bytes) && ok;
+        put[name] = writtenAt(pathIn(at, name));
     }
     if (!ok) return nullptr;
     Child::Order o;
@@ -338,7 +356,9 @@ std::unique_ptr<ckt::Link> PythonDoor::open(int part, const std::string& text, c
     // As many threads as this Raspberry Pi has cores, for the packages that would take all there are here.
     for (const wchar_t* n : {L"OMP_NUM_THREADS", L"OPENBLAS_NUM_THREADS", L"MKL_NUM_THREADS", L"NUMEXPR_NUM_THREADS", L"OPENCV_FOR_THREADS_NUM"}) o.environment.emplace_back(n, std::to_wstring(like.cores));
     // And vectors of 128 bits, which is what its processor computes with: else a product of matrices would seem to take it no time.
-    for (const auto& [name, to] : {std::pair{L"OPENBLAS_CORETYPE", L"Nehalem"}, {L"MKL_ENABLE_INSTRUCTIONS", L"SSE4_2"}, {L"ONEDNN_MAX_CPU_ISA", L"SSE41"}, {L"ATEN_CPU_CAPABILITY", L"default"}}) o.environment.emplace_back(name, to);
+    for (const auto& [name, to] : {std::pair{L"OPENBLAS_CORETYPE", L"Nehalem"}, {L"MKL_ENABLE_INSTRUCTIONS", L"SSE4_2"}, {L"ONEDNN_MAX_CPU_ISA", L"SSE41"}, {L"ATEN_CPU_CAPABILITY", L"default"},
+                                {L"NPY_DISABLE_CPU_FEATURES", L"X86_V3 X86_V4 AVX2 FMA3 AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL AVX512_ICL AVX512_SPR"}})
+        o.environment.emplace_back(name, to);
     auto p = std::make_unique<Process>(o);
     if (!p->started()) return nullptr;
     return p;

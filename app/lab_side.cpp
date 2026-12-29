@@ -175,9 +175,10 @@ void Lab::drawSide() {
     if (board) {
         drawHead(*p, y);
         drawBoardTabs(*p, y);
-        if (boardTab_ == 0) {
+        if (boardTab_ == 0 || boardTab_ == 4) {
             sideMost_ = 0.0f;
-            drawProgram(*p, livePart(p->id), y);
+            if (boardTab_ == 0) drawProgram(*p, livePart(p->id), y);
+            else drawScrolled(y, [&](const Box& r) { drawNetworks(*p, livePart(p->id), r, y); });
             stroke(side_.left + 0.5f, side_.top, side_.left + 0.5f, side_.bottom, hex(theme::kLine));
             const Id split{wSplit, 1, 0};
             Hot&     h = hot({side_.left - 4.0f, side_.top, side_.left + 5.0f, side_.bottom}, split, nullptr);
@@ -188,15 +189,23 @@ void Lab::drawSide() {
         }
     }
     stroke(side_.left + 0.5f, side_.top, side_.left + 0.5f, side_.bottom, hex(theme::kLine));
+    drawScrolled(y, [&](const Box&) {
+        if (board && boardTab_ == 1) drawPins(*p, livePart(p->id), y);
+        else if (board && boardTab_ == 3) drawBuses(*p, livePart(p->id), y);
+        else if (p) drawPart(*p, y);
+        else if (picked_.size() == 1 && sheet_.wire(*picked_.begin()) >= 0) drawWireInfo(sheet_.wires[static_cast<size_t>(sheet_.wire(*picked_.begin()))], y);
+        else if (!picked_.empty()) drawMany(y);
+        else drawCircuit(y);
+    });
+}
+
+// What may be longer than the panel is high: from y to its end. (paint moves y on.)
+void Lab::drawScrolled(float& y, const std::function<void(const Box&)>& paint) {
     const float top = y;
-    clip({side_.left + 1.0f, top - 4.0f, side_.right, side_.bottom});
+    const Box   r   = {side_.left + 1.0f, top - 4.0f, side_.right, side_.bottom};
+    clip(r);
     y -= sideScroll_;
-    if (board && boardTab_ == 1) drawPins(*p, livePart(p->id), y);
-    else if (board && boardTab_ == 3) drawBuses(*p, livePart(p->id), y);
-    else if (p) drawPart(*p, y);
-    else if (picked_.size() == 1 && sheet_.wire(*picked_.begin()) >= 0) drawWireInfo(sheet_.wires[static_cast<size_t>(sheet_.wire(*picked_.begin()))], y);
-    else if (!picked_.empty()) drawMany(y);
-    else drawCircuit(y);
+    paint(r);
     unclip();
     sideMost_   = std::max(0.0f, y + sideScroll_ + 14.0f - side_.bottom);
     sideScroll_ = std::clamp(sideScroll_, 0.0f, sideMost_);
@@ -265,12 +274,13 @@ void Lab::drawPart(const ckt::Part& p, float& y) {
     for (size_t i = 0; i < findings_.size(); ++i)
         if (findings_[i].part == id && !(findings_[i].renew && findings_[i].fix == ckt::Finding::Replace)) drawFinding(static_cast<int>(i), y);
     drawFields(p, y);
+    if (p.is == ckt::Is::Camera) drawCameraButtons(p, y);
     if (p.is == ckt::Is::Resistor) drawBands(p, y);
     if (live >= 0 && live_.deviceOf(live) >= 0) {
         if (!board) drawReadings(p, live, y);
         drawLimits(live, y);
     }
-    if (!board) drawTraces(p, y);
+    if (!board && p.is != ckt::Is::Camera) drawTraces(p, y);
     if (*p.kind().about && folding(2, L"ABOUT", y)) {
         y = paragraph(fromUtf8(p.kind().about), sideX_, y, sideW_, kFontSmall, hex(theme::kMuted)) + 4.0f;
         for (const ckt::Model& m : p.kind().models)
@@ -310,6 +320,7 @@ void Lab::drawFields(const ckt::Part& p, float& y) {
     auto show = [&](size_t i) {
         const ckt::Field& f = k.fields[i];
         const int         field = static_cast<int>(i);
+        if (!matters(p, f)) return;
         if (f.scale == ckt::sChoice) return drawChoice(p, field, y);
         Dial d;
         d.id    = {wDial, id, field};
@@ -451,6 +462,24 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
         case Is::FlipFlop: say(p.is == Is::FlipFlop ? L"Q" : L"Output", seen(ckt::kLevel) > 0.5 ? L"high" : L"low"); break;
         case Is::Regulator: say(L"State", seen(ckt::kLevel) > 0.5 ? L"regulates" : L"too hot, and off"); break;
         case Is::Adc: say(L"Last measured", wfmt(L"%.0f of 1023", seen(ckt::kLevel))); break;
+        case Is::Pendulum: {
+            auto turn = [](double a) { return a * 180.0 / kPi - 360.0 * std::round(a / (2.0 * kPi)); };
+            say(L"Upper arm", wfmt(L"%+.1f" U_DEG, turn(seen(ckt::kAngle)))), say(L"Its motor", wfmt(L"%+.1f N m", seen(ckt::kTorque1)));
+            say(L"Lower arm", wfmt(L"%+.1f" U_DEG, turn(seen(ckt::kAngle2)))), say(L"Its motor", wfmt(L"%+.1f N m", seen(ckt::kTorque2)));
+            say(L"Upright", seen(ckt::kUpright) > 0.0 ? wfmt(L"for %.1f s", seen(ckt::kUpright)) : L"no");
+            break;
+        }
+        case Is::Camera: {
+            const ckt::Camera* const   cam = dynamic_cast<const ckt::Camera*>(d);
+            const ckt::Camera::Use&    use = cam->use;
+            const bool                 now = use.at >= 0.0 && live_.time() - use.at < 1.5;
+            say(L"Its ribbon", cam->joined ? L"leads to a computer" : L"leads nowhere");
+            say(L"The program gets", now ? wfmt(L"%d \u00D7 %d", use.w, use.h) : L"nothing at the moment");
+            if (!now) break;
+            say(L"Exposure", labValue(use.exposure, "s", 3)), say(L"Gain", wfmt(L"%.2f \u00D7", use.gain));
+            say(L"Of all that it sees", share(static_cast<double>(use.wide) * use.high / (static_cast<double>(cam->sensor().w) * cam->sensor().h)));
+            break;
+        }
         case Is::Oled: say(L"Display", seen(ckt::kGlow) > 0.0 ? L"on" : L"off"); break;
         case Is::TextLcd: say(L"Light behind it", seen(ckt::kGlow) > 0.5 ? L"on" : L"off"); break;
         case Is::Motion: say(L"State", d->words().empty() ? L"measures" : L"asleep: a program must wake it"); break;
@@ -496,6 +525,16 @@ std::wstring Lab::seenText(const ckt::Part& p, int live) const {
 
 void Lab::drawReadings(const ckt::Part& p, int live, float& y) {
     if (!folding(1, L"READINGS", y)) return;
+    if (p.is == ckt::Is::Camera) {  // (no voltages that would say something)
+        int k = 0;
+        for (const auto& s : seenOf(p, live)) {
+            write(s.first, boxOf(sideX_, y, sideW_, 19.0f), kFontBody, hex(theme::kMuted));
+            write(steady({wReading, p.id, 100 + k}, [&] { return s.second; }), boxOf(sideX_, y, sideW_, 19.0f), kFontValue, hex(theme::kText));
+            y += 19.0f, ++k;
+        }
+        y += 8.0f;
+        return;
+    }
     const float c1 = sideX_ + 0.55f * sideW_, c2 = sideX_ + 0.78f * sideW_, c3 = sideX_ + sideW_;
     int         a = 0, b = 0;
     ckt::mainPins(p, a, b);
@@ -526,8 +565,8 @@ void Lab::drawReadings(const ckt::Part& p, int live, float& y) {
     int k = 3;
     for (const auto& s : seenOf(p, live)) {
         write(s.first, boxOf(sideX_, y, sideW_, 19.0f), kFontBody, hex(theme::kMuted));
-        write(steady({wReading, p.id * 8 + k, 9}, [&] { return s.second; }), boxOf(sideX_, y, sideW_, 19.0f), kFontValue, hex(theme::kText));
-        y += 19.0f, k = std::min(k + 1, 7);
+        write(steady({wReading, p.id, 100 + k}, [&] { return s.second; }), boxOf(sideX_, y, sideW_, 19.0f), kFontValue, hex(theme::kText));
+        y += 19.0f, ++k;
     }
     y += 8.0f;
 }
@@ -766,15 +805,21 @@ void Lab::drawCircuit(float& y) {
 }
 
 // ---- The mini-computers: their program --------------------------------------------------------------------------------------------------
-void Lab::drawBoardTabs(const ckt::Part&, float& y) {
-    static const wchar_t* const kNames[4] = {L"Program", L"Pins", L"Buses", L"Board"};
-    static const int            kWhich[4] = {0, 1, 3, 2};
-    static const wchar_t* const kTips[4]  = {L"What it does: write it, run it, read what it prints.", L"What each pin is doing now, with its voltage and its current.",
-                                           L"Which displays, sensors and other modules it can talk to, and what is being said.", L"Its supply, its limits, and what there is to know about it."};
-    float x = sideX_;
-    for (int i = 0; i < 4; ++i) {
-        const int   n = kWhich[i];
-        const float w = widthOf(kNames[i], kFontButton) + 22.0f;
+void Lab::drawBoardTabs(const ckt::Part& p, float& y) {
+    static const wchar_t* const kNames[5] = {L"Program", L"Network", L"Pins", L"Buses", L"Board"};
+    static const int            kWhich[5] = {0, 4, 1, 3, 2};
+    static const wchar_t* const kTips[5]  = {L"What it does: write it, run it, read what it prints.", L"Its neural network: the layers, and what comes out of each of them while the program runs.",
+                                           L"What each pin is doing now, with its voltage and its current.", L"Which displays, sensors and other modules it can talk to, and what is being said.",
+                                           L"Its supply, its limits, and what there is to know about it."};
+    const bool thinks = !networksOf(p, livePart(p.id)).empty();
+    if (!thinks && boardTab_ == 4) boardTab_ = 0;
+    float x = sideX_, all = 0.0f;
+    for (int i = 0; i < 5; ++i) all += kWhich[i] != 4 || thinks ? widthOf(kNames[i], kFontButton) + 22.0f : 0.0f;
+    const float spare = std::min(0.0f, (sideW_ - all) / (thinks ? 5.0f : 4.0f));
+    for (int i = 0; i < 5; ++i) {
+        const int n = kWhich[i];
+        if (n == 4 && !thinks) continue;
+        const float w = widthOf(kNames[i], kFontButton) + 22.0f + spare;
         const Id    id{wTabs, 10 + n, 0};
         const bool  on = n == boardTab_;
         hot(boxOf(x, y, w, 27.0f), id, [this, n] { boardTab_ = n, sideScroll_ = 0.0f, codeFocus_ = false; }).tip = kTips[i];
@@ -984,7 +1029,10 @@ void Lab::drawProgram(const ckt::Part& p, int live, float& y) {
     if (c && !writtenFile_.empty())
         if (const auto it = c->disk().written.find(writtenFile_); it != c->disk().written.end()) written = it->second.get();
     if (written) drawWritten({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, p, writtenFile_, *written, c->disk().changes);
-    else if (file && !isText(*file)) drawData({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, codeFile_, *file);
+    else if (file && !isText(*file)) {
+        const Box in = {sideX_, y, sideX_ + sideW_, middle - 9.0f - mh};
+        if (!drawNetworkFile(in, p, live)) drawData(in, codeFile_, *file);
+    }
     else drawCode({sideX_, y, sideX_ + sideW_, middle - 9.0f - mh}, p, live);
     if (!lines.empty()) {
         const Box r = {sideX_, middle - 9.0f - mh, sideX_ + sideW_, middle - 9.0f};
@@ -1142,7 +1190,7 @@ void Lab::drawPins(const ckt::Part& p, int live, float& y) {
         ++shown;
         std::wstring what;
         if (s.dead) what = L"destroyed";
-        else if (q.gpio < 0) what = q.foot == ckt::Foot::Ground ? L"ground" : L"supply";
+        else if (q.gpio < 0) what = q.foot == ckt::Foot::Ground ? L"ground" : q.foot == ckt::Foot::Camera ? L"a camera" : L"supply";
         else
             switch (s.mode) {
                 case ckt::PinLook::Output: what = s.high ? L"output, high" : L"output, low"; break;

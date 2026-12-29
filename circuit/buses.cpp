@@ -339,7 +339,7 @@ private:
         block_        = b;
         PinHost& pins = m.pins;
         const double now = std::max(f.clock, bus_.low);
-        pins.hurries(w_.sda, 9.0 * P, now, b->ends), pins.hurries(w_.scl, 9.0 * P, now, b->ends);
+        pins.hurries(w_.sda, 9.0 * P, P, now, b->ends), pins.hurries(w_.scl, 9.0 * P, P, now, b->ends);
         pins.later(b->ends, now, [b, &pins] {
             Hub* h    = pins.hub();
             b->done   = true;
@@ -444,7 +444,7 @@ public:
                 if (m.pins.seen() < block_->ends) return false;
                 f.clock = std::max(f.clock, block_->ends);
                 if (block_->done && !block_->failed) at_ += block_->bytes.size(), comes(block_->back);
-                else slow_ = true;  // (the circuit has become another one meanwhile: once more, over the wires)
+                else slow_ = true, returns(block_->bytes.size());  // (the circuit has become another one meanwhile: once more, over the wires)
                 block_.reset(), mark_ = at_, since_ = f.clock;
             }
             const bool over = at_ >= out.size();
@@ -481,6 +481,7 @@ protected:
     virtual int  heard(size_t k) const { return static_cast<unsigned char>(out[k]); }  // what they should take byte k for
     virtual int  way() const { return 0; }           // another way to send: what has been proven does not hold for it
     virtual void skips(Machine& m, Fiber& f, size_t bytes) { (void)m, (void)f, (void)bytes; }  // so many are handed over
+    virtual void returns(size_t bytes) { (void)bytes; }                    // nobody has taken them
     virtual void comes(const std::string& back) { (void)back; }             // what a chip that replies has said to them
     virtual bool same(size_t k, int back, int driven) const { return (void)k, (void)back, (void)driven, true; }  // for byte k this has come over the wires
     static void put(Machine& m, int gpio, bool high, double at) {
@@ -537,7 +538,7 @@ private:
         skips(m, f, n);
         const Give give = gives();
         PinHost&   pins = m.pins;
-        for (int gpio : {bus_.first, bus_.second, third()}) pins.hurries(gpio, each_, f.clock, b->ends);
+        for (int gpio : {bus_.first, bus_.second, third()}) pins.hurries(gpio, each_, each_, f.clock, b->ends);
         pins.later(b->ends, f.clock, [b, give, &pins] {
             const Hub* h = pins.hub();
             b->done      = true;
@@ -642,6 +643,7 @@ private:
         const bool high = w_.in >= 0 && m.pins.level(w_.in, f.clock);  // (if nobody answers)
         got.append(bytes, high ? '\xff' : '\0'), shown_ = false;
     }
+    void returns(size_t bytes) override { got.resize(got.size() - std::min(bytes, got.size())); }
     bool of(size_t k, int bit) const { return ((static_cast<unsigned char>(out[k]) >> (w_.lowest ? bit : 7 - bit)) & 1) != 0; }
 
     Four   w_;

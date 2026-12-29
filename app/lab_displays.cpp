@@ -35,6 +35,44 @@ uint32_t rainbow(double t) {  // t: once around from 0 to 1
 
 }  // namespace
 
+// ---- The double pendulum --------------------------------------------------------------------------------------------------------
+// Where its two balls are, in steps from its middle. It hangs down on the sheet however the part is turned.
+void Lab::ballsOf(const ckt::Part& p, const ckt::Device* d, Point (&ball)[2]) {
+    const double k  = ckt::kReach / (p.get("length1") + p.get("length2")), a = d ? d->seen(ckt::kAngle) : p.get("from1") * kPi / 180.0, b = d ? d->seen(ckt::kAngle2) : p.get("from2") * kPi / 180.0;
+    const double l1 = k * p.get("length1"), l2 = k * p.get("length2");
+    ball[0] = {static_cast<float>(l1 * std::sin(a)), static_cast<float>(l1 * std::cos(a))};
+    ball[1] = {ball[0].x + static_cast<float>(l2 * std::sin(b)), ball[0].y + static_cast<float>(l2 * std::cos(b))};
+}
+void Lab::drawPendulum(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha) {
+    auto         paint = [&](uint32_t rgb, float strength = 1.0f) { return hex(rgb, strength * alpha); };
+    const Colour one = paint(theme::kArm1), two = paint(theme::kArm2), metal = paint(theme::light ? 0x7B8794 : 0x9AA5B1), dark = paint(theme::light ? 0x39434E : 0x2A323B);
+    Point        ball[2];
+    ballsOf(p, d, ball);
+    if (!d && (pen.tiny || pen.ghost) && p.get("from1") == 0.0 && p.get("from2") == 0.0) ball[0] = {3.3f, -3.4f}, ball[1] = {1.1f, -7.6f};  // (a picture: one sees both arms)
+    const Point c  = pen.at(0.0f, 0.0f);
+    auto        at = [&](const Point& q) { return Point{c.x + q.x * kStep, c.y + q.y * kStep}; };
+    auto        size = [&](const char* key) { return kStep * std::clamp(0.62f * static_cast<float>(std::cbrt(p.get(key))), 0.34f, 1.05f); };
+    const float r1 = size("ball1"), r2 = size("ball2"), rod = std::max(1.0f, 0.34f * kStep);
+    // The circle that the lower ball can reach, and the stand.
+    a_.circle(c, static_cast<float>(ckt::kReach) * kStep, paint(theme::kInk, 0.07f), 1.0f);
+    if (!d) {
+        a_.line(c, at(ball[0]), one, rod, a_.roundStroke_), a_.line(at(ball[0]), at(ball[1]), two, rod, a_.roundStroke_);
+        a_.disc(c, 0.62f * kStep, dark), a_.disc(c, 0.3f * kStep, metal), a_.disc(at(ball[0]), r1, one), a_.disc(at(ball[1]), r2, two);
+        return;
+    }
+    // What moves is drawn last, over everything else.
+    const std::vector<Point>& way = trails_[p.id];
+    for (size_t i = 1; i < way.size(); ++i) {
+        const float old = static_cast<float>(i) / static_cast<float>(way.size());
+        marks_.push_back({at(way[i]), at(way[i - 1]), 0.0f, 0.7f * rod * old + 0.5f, paint(theme::kArm2, 0.5f * old * old)});
+    }
+    if (held_.part == p.id && hold_ == Hold::Grab) marks_.push_back({at(held_.to), at(ball[held_.ball - 1]), 0.0f, 1.4f, paint(theme::kInk, 0.6f)});
+    marks_.push_back({at(ball[0]), c, 0.0f, rod, one}), marks_.push_back({at(ball[1]), at(ball[0]), 0.0f, rod, two});
+    marks_.push_back({c, {}, 0.62f * kStep, 0.0f, dark}), marks_.push_back({c, {}, 0.3f * kStep, 0.0f, d->burnt ? paint(theme::kBad) : metal});
+    marks_.push_back({at(ball[0]), {}, r1, 0.0f, one}), marks_.push_back({at(ball[1]), {}, r2, 0.0f, two});
+    if (!on) pen.label(L"its sensors have no power", 0.0f, 10.1f, 0, kFontPin, paint(theme::kWarn));
+}
+
 void Lab::drawKit(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha) {
     using ckt::Is;
     const ckt::Kind&   k     = p.kind();

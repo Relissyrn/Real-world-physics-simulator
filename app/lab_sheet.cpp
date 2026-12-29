@@ -346,6 +346,7 @@ bool Lab::drop() {
         if (hold_ == Hold::Wire) hold_ = Hold::None;
         return true;
     }
+    if (hold_ == Hold::Draw) return hold_ = Hold::None, drawn_ = Drawn{}, true;
     if (hold_ == Hold::Move || hold_ == Hold::Stretch) {
         sheet_ = was_;
         look();
@@ -411,11 +412,20 @@ void Lab::sheetDown(float x, float y, bool twice) {
                 edit_->text.all();
                 return;
             }
-            if (more || !picked_.count(u.id)) pick(u.id, more);
+            // Who writes on a camera's sheet, or pulls at a pendulum, wants to see what the computer makes of it whose panel is open.
+            const int              ball = p.is == ckt::Is::Pendulum && !more && !paused_ && !twice ? ballAt(x, y, p) : 0;
+            const ckt::Part* const open = onlyPart();
+            const bool             uses = open && ckt::isBoard(open->is) && !more && (ball || paperUnder(x, y));
+            if (more || (!uses && !picked_.count(u.id))) pick(u.id, more);
             if (p.is == ckt::Is::Button && !more) {
                 p.pressed = true;
                 values();
                 hold_ = Hold::Press;
+            } else if (p.is == ckt::Is::Camera && !more && beginStroke(x, y, p)) {
+                break;
+            } else if (ball) {
+                hold_ = Hold::Grab, held_.part = u.id, held_.ball = ball;
+                pullBall(x, y);
             } else {
                 hold_ = Hold::Move;
             }
@@ -435,7 +445,31 @@ void Lab::sheetDown(float x, float y, bool twice) {
     }
 }
 
+// A pendulum's ball that is near the mouse; one that swings quickly need not be hit exactly.
+int Lab::ballAt(float x, float y, const ckt::Part& p) const {
+    const int live = livePart(p.id);
+    if (live < 0) return 0;
+    Point ball[2];
+    ballsOf(p, live_.device(live), ball);
+    const Point q   = toSheet(x, y);
+    int         hit = 0;
+    float       near2 = 1.7f;
+    for (int k = 0; k < 2; ++k)
+        if (const float far2 = std::hypot(q.x - static_cast<float>(p.at.x) - ball[k].x, q.y - static_cast<float>(p.at.y) - ball[k].y); far2 < near2) near2 = far2, hit = k + 1;
+    return hit;
+}
+void Lab::pullBall(float x, float y) {
+    const int i = sheet_.part(held_.part);
+    if (i < 0) return;
+    const ckt::Part& p = sheet_.parts[static_cast<size_t>(i)];
+    const Point      q = toSheet(x, y);
+    held_.to           = {q.x - static_cast<float>(p.at.x), q.y - static_cast<float>(p.at.y)};
+    live_.hold(p.id, held_.ball, held_.to.x, held_.to.y);
+}
+
 void Lab::sheetMove(float x, float y) {
+    if (hold_ == Hold::Grab) return pullBall(x, y);
+    if (hold_ == Hold::Draw) return goOnStroke(x, y);
     const float s = kStep * zoom_;
     if (!moved_ && std::hypot(x - pressX_, y - pressY_) < 4.0f) return;
     if (!moved_ && hold_ == Hold::Press) {  // a push button that is dragged: let go of, and moved
@@ -492,6 +526,8 @@ void Lab::sheetUp(float x, float y) {
     const Hold hold = hold_;
     hold_           = Hold::None;
     switch (hold) {
+        case Hold::Grab: live_.hold(held_.part, 0, 0.0, 0.0), held_ = Held{}; break;
+        case Hold::Draw: drawn_ = Drawn{}; break;
         case Hold::Wire:
             leadWire(x, y);
             if (pulled_.way.empty()) pulled_.clicking = true;  // a click: the wire follows the mouse from now on
@@ -538,8 +574,11 @@ void Lab::partMenu(float x, float y) {
         m.push_back({fromUtf8(p.name.empty() ? p.kind().name : p.name + "  " + p.kind().name), L"", nullptr, false, true});
         if (live_.deviceOf(live) >= 0 || p.is == ckt::Is::Probe) {
             const int id = p.id;
-            m.push_back({L"Voltage on the scope", L"", [this, id] { setTrace(id, ckt::kTraceVolts); }, (p.trace & ckt::kTraceVolts) != 0});
-            if (p.is != ckt::Is::Probe) {
+            if (p.is == ckt::Is::Camera) {
+                m.push_back({L"Load a picture \u2026", L"", [this, id] { loadPicture(id); }});
+                m.push_back({L"Clear the sheet", L"", [this, id] { clearPaper(id); }});
+            } else m.push_back({L"Voltage on the scope", L"", [this, id] { setTrace(id, ckt::kTraceVolts); }, (p.trace & ckt::kTraceVolts) != 0});
+            if (p.is != ckt::Is::Probe && p.is != ckt::Is::Camera) {
                 m.push_back({L"Current on the scope", L"", [this, id] { setTrace(id, ckt::kTraceAmps); }, (p.trace & ckt::kTraceAmps) != 0});
                 m.push_back({L"Power on the scope", L"", [this, id] { setTrace(id, ckt::kTraceWatts); }, (p.trace & ckt::kTraceWatts) != 0});
             }
@@ -616,10 +655,19 @@ void Lab::drawGrid() {
 void Lab::drawWires() {
     std::vector<Point> pts;
     const float        thin = std::max(1.0f, 0.55f / zoom_);
+    std::set<int>      ribbons;  // the nets that are a camera's cable
+    for (size_t i = 0; i < sheet_.parts.size() && i < nets_.pins.size(); ++i)
+        if (sheet_.parts[i].is == ckt::Is::Camera) ribbons.insert(nets_.pins[i][0]);
     for (const ckt::Wire& w : sheet_.wires) {
         pts.clear();
         for (const ckt::Spot& s : w.pts) pts.push_back({static_cast<float>(s.x) * kStep, static_cast<float>(s.y) * kStep});
         const bool picked = picked_.count(w.id) != 0, hot = !held() && under_.what == Under::Wire && under_.id == w.id;
+        const auto at     = static_cast<size_t>(&w - sheet_.wires.data());
+        if (at < nets_.wires.size() && ribbons.count(nets_.wires[at])) {
+            if (picked || hot) a_.polyline(pts, hex(theme::kAccent, picked ? 0.6f : 0.3f), 14.0f, a_.roundStroke_);
+            ribbon(pts, 1.0f);
+            continue;
+        }
         if (picked || hot) a_.polyline(pts, hex(theme::kAccent, picked ? 0.45f : 0.22f), 8.0f, a_.roundStroke_);
         const int live = liveWire(w.id);
         a_.polyline(pts, !showVolts_ || live < 0 ? hex(theme::kText, 0.75f) : netColour(live_.nets().wires[static_cast<size_t>(live)]), 2.0f * thin, a_.roundStroke_);
@@ -978,7 +1026,8 @@ void Lab::drawPicked() {
         if (!picked && !hot) continue;
         const ckt::Rect b = sheet_.box(p);
         const Box       r{static_cast<float>(b.x0) * kStep - 3.0f, static_cast<float>(b.y0) * kStep - 3.0f, static_cast<float>(b.x1) * kStep + 3.0f, static_cast<float>(b.y1) * kStep + 3.0f};
-        round(r, 5.0f, hex(theme::kAccent, picked ? 0.10f : 0.05f));
+        if (p.is != ckt::Is::Camera) round(r, 5.0f, hex(theme::kAccent, picked ? 0.10f : 0.05f));  // (its picture keeps its colours)
+        else if (!picked) edge(r, 5.0f, hex(theme::kAccent, 0.45f), 1.0f / std::min(1.0f, zoom_));
         if (picked) edge(r, 5.0f, hex(theme::kAccent, 0.85f), 1.2f / std::min(1.0f, zoom_));
     }
     // The pin where a wire would begin or end.
@@ -1118,14 +1167,20 @@ std::wstring Lab::underText(const Under& u) {
     if (u.what == Under::Wire || u.what == Under::Joint) {
         const int i = liveWire(u.id);
         if (i < 0) return L"";
-        const int net = live_.nets().wires[static_cast<size_t>(i)];
-        return fromUtf8(live_.nets().names[static_cast<size_t>(net)]) + L"\n" + labValue(paused_ ? live_.net(net) : seenVolts(net), "V") + L"   " + labValue(std::fabs(live_.wireAmps(i)), "A");
+        const int          net  = live_.nets().wires[static_cast<size_t>(i)];
+        const std::wstring name = fromUtf8(live_.nets().names[static_cast<size_t>(net)]) + L"\n";
+        for (size_t k = 0; k < live_.sheet().parts.size(); ++k)
+            if (live_.sheet().parts[k].is == ckt::Is::Camera && live_.nets().pins[k][0] == net) return name + L"The ribbon of a camera";
+        return name + labValue(paused_ ? live_.net(net) : seenVolts(net), "V") + L"   " + labValue(std::fabs(live_.wireAmps(i)), "A");
     }
     const int i = livePart(u.id);
     if (i < 0) return L"";
     const ckt::Part& p = live_.sheet().parts[static_cast<size_t>(i)];
     if (u.what == Under::Pin) {
-        std::wstring t = fromUtf8(p.name + (p.name.empty() ? "" : "  ") + p.kind().pins[static_cast<size_t>(u.pin)].name) + L"\n" + labValue(live_.volts(i, u.pin), "V");
+        std::wstring t = fromUtf8(p.name + (p.name.empty() ? "" : "  ") + p.kind().pins[static_cast<size_t>(u.pin)].name) + L"\n";
+        if (p.is == ckt::Is::Camera) return t + L"Its ribbon";
+        if (ckt::isBoard(p.is) && ckt::boardOf(p.is).pins[static_cast<size_t>(u.pin)].foot == ckt::Foot::Camera) return t + L"For the ribbon of a camera";
+        t += labValue(live_.volts(i, u.pin), "V");
         const double a = live_.amps(i, u.pin);
         if (live_.deviceOf(i) >= 0) t += L"   " + labValue(std::fabs(a), "A") + (std::fabs(a) < 1e-12 ? L"" : a > 0.0 ? L" in" : L" out");
         return t;
@@ -1133,7 +1188,7 @@ std::wstring Lab::underText(const Under& u) {
     std::wstring t = fromUtf8(p.name + (p.name.empty() ? "" : "  ") + p.kind().name);
     const std::wstring v = fromUtf8(ckt::valueOf(p));
     if (!v.empty()) t += L"  " + v;
-    if (live_.deviceOf(i) < 0 || ckt::isBoard(p.is)) return t;
+    if (live_.deviceOf(i) < 0 || ckt::isBoard(p.is) || p.is == ckt::Is::Pendulum || p.is == ckt::Is::Camera) return t;
     const ckt::Live::Means m = live_.meter(i);
     const bool             ac = m.rmsVolts > 1.02 * std::fabs(m.volts) + 1e-9 || m.rmsAmps > 1.02 * std::fabs(m.amps) + 1e-12;
     t += L"\n" + labValue(live_.across(i), "V") + L"   " + labValue(live_.through(i), "A") + L"   " + labValue(live_.watts(i), "W");
@@ -1150,6 +1205,8 @@ std::wstring Lab::hintText(const Under& u) const {
     const ckt::Part& p = sheet_.parts[static_cast<size_t>(i)];
     if (p.is == ckt::Is::Switch || p.is == ckt::Is::Changeover) return L"Click to switch it";
     if (p.is == ckt::Is::Button) return L"Hold it down with the mouse";
+    if (p.is == ckt::Is::Pendulum) return L"Take a ball with the mouse and pull";
+    if (p.is == ckt::Is::Camera) return std::lround(p.get("scene")) == 0 ? L"Draw on the sheet; the frame moves the camera" : std::lround(p.get("scene")) == 1 ? L"Drop a picture on it" : L"";
     const ckt::Group g = p.kind().group;
     const int        f = g == ckt::gBasic || g == ckt::gSource || g == ckt::gLoad || g == ckt::gField || g == ckt::gModule || g == ckt::gDisplay ? mainField(p) : -1;
     return f < 0 ? L"" : L"Shift + wheel: " + fromUtf8(p.kind().fields[static_cast<size_t>(f)].label);
@@ -1158,6 +1215,9 @@ std::wstring Lab::hintText(const Under& u) const {
 // What the mouse is over, in numbers that are renewed a few times a second.
 void Lab::drawSheetTip() {
     if (under_.what == Under::Nothing || held() || carried_.on || menu_.open || gallery_ || now_ - hoverT_ < 0.35 || !a_.mouseInside_ || a_.pictureWanted_) return;
+    const int part = under_.what == Under::Part ? sheet_.part(under_.id) : -1;
+    const ckt::Is kind = part < 0 ? ckt::Is::Ground : sheet_.parts[static_cast<size_t>(part)].is;
+    if (kind == ckt::Is::Camera && !sheet_.parts[static_cast<size_t>(part)].text.empty() && paperUnder(a_.mouseX_, a_.mouseY_)) return;  // (whoever has begun to draw knows)
     const std::wstring& all = steady({wUnder, under_.id * 100 + under_.pin + 1, static_cast<int>(under_.what)}, [&] { return underText(under_); });
     if (all.empty()) return;
     std::vector<std::wstring> lines;
@@ -1171,7 +1231,15 @@ void Lab::drawSheetTip() {
     for (size_t i = 0; i < lines.size(); ++i) w = std::max(w, widthOf(lines[i], i ? kFontKey : kFontSmall));
     w += 20.0f;
     const float h = 12.0f + 18.0f * static_cast<float>(lines.size() + !hint.empty());
-    const float x = std::min(a_.mouseX_ + 16.0f, area_.right - w - 6.0f), y = a_.mouseY_ + 22.0f + h > area_.bottom ? a_.mouseY_ - 14.0f - h : a_.mouseY_ + 20.0f;
+    float       x = std::min(a_.mouseX_ + 16.0f, area_.right - w - 6.0f), y = a_.mouseY_ + 22.0f + h > area_.bottom ? a_.mouseY_ - 14.0f - h : a_.mouseY_ + 20.0f;
+    if (kind == ckt::Is::Pendulum || kind == ckt::Is::Camera) {
+        // (Not over the arms, nor over the picture: one wants to see them.)
+        const ckt::Rect b  = sheet_.box(sheet_.parts[static_cast<size_t>(part)]);
+        const float     k  = kStep * zoom_, top = area_.top + panY_;
+        x = std::clamp(area_.left + panX_ + static_cast<float>(b.x0) * k, area_.left + 6.0f, std::max(area_.left + 6.0f, area_.right - w - 6.0f));
+        y = top + static_cast<float>(b.y1) * k + 8.0f;
+        if (y + h > area_.bottom - 6.0f) y = std::max(area_.top + 6.0f, top + static_cast<float>(b.y0) * k - 8.0f - h);
+    }
     round({x + 1.0f, y + 3.0f, x + w + 1.0f, y + h + 3.0f}, 7.0f, hex(0x000000, theme::kShadowAlpha));
     round(boxOf(x, y, w, h), 7.0f, hex(theme::kSurface, 0.97f));
     edge(boxOf(x, y, w, h), 7.0f, hex(theme::kLine));
@@ -1267,6 +1335,7 @@ void Lab::drawSheet() {
         write(L"Drag a part onto it from the left, or press A and type its name. From a pin, drag a wire.", {area_.left, cy - 14.0f, area_.right, cy + 6.0f}, kFontSmallCenter, hex(theme::kFaint));
         button(boxOf(cx - 84.0f, cy + 18.0f, 168.0f, 30.0f), {wGallery, 30, 0}, L"Ready circuits", false, [this] { gallery_ = true; });
     }
+    drawCameraTools();
     drawLegend();
     drawTools();
     drawMistake();
@@ -1278,8 +1347,9 @@ void Lab::drawSheet() {
         if (m.width > 0.0f) a_.line(m.from, m.at, m.c, m.width, a_.roundStroke_);
         if (m.r > 0.0f) dot(m.at, m.r, m.c);
     }
-    a_.live_ = false;
     a_.dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    drawOpened();
+    a_.live_ = false;
     unclip();
 }
 

@@ -16,6 +16,8 @@
 //    circuit lab          every ready circuit, a circuit built with the mouse, typed values, moving groups and
 //                         wires, undo, programs, files; kept pictures are what drawing would give, and no
 //                         words are cut or lie over each other
+//    cameras              a digit written on the sheet before a camera, the view of the network that reads it, windows that
+//                         programs open, pictures from files
 //    map of chaos         the GPU's single-precision map against a CPU reference
 //                         (Direct3D 11, the WARP software device if there is no GPU)
 //
@@ -25,9 +27,10 @@
 //          (32-bit g++: add -msse2 -mfpmath=sse)
 //     or:  cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp app\*.cpp circuit\*.cpp
 //  Exit code 0 when every check passes. Names of parts (set-ups, csv, rewind, undo, poincare, settings, themes, drop,
-//  bench, lab, map) on the command line run only those.
+//  bench, lab, programs, cameras, map) on the command line run only those.
 // ===========================================================================
 #include "app/lab.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
+#include "circuit/models.hpp"
 
 #include <cstdio>
 #include <random>
@@ -1117,7 +1120,7 @@ struct AppChecks {
         return out;
     }
     static void openExample(App& a, const char* key) {
-        a.lab_->load(ckt::exampleNamed(key)->make(), L"another circuit");
+        a.lab_->openExample(*ckt::exampleNamed(key));
         frame(a);
     }
     static std::string text(const App& a) { return a.lab_->sheet_.save(); }
@@ -1249,6 +1252,24 @@ struct AppChecks {
             check(still == 3 && rest > 5e-3 && after <= 0.0 && frames < 30 && hertz > 3.5e5 && hertz < 4.1e5, "a scope that begins to look closely in the middle of a long message does not wait for its end, and shows the bits of the next one",
                   fmt("%.1f ms of it were left, over after %d frames at a thousandth of the speed; then %.0f kHz", 1e3 * rest, frames, 1e-3 * hertz).c_str());
         }
+        // However much the scope shows, time does not go faster than it should while messages go by without their bits.
+        {
+            std::string bad;
+            double      asked = 0.0;
+            for (const char* key : {"weather", "clock"}) {  // (both have probes on their bus: a Pico, whose messages go in one go, and an Uno, whose chip hands over byte by byte)
+                openExample(a, key), run(1.0);
+                for (const double window : {0.01, 0.02, 0.05, 0.1, 0.2, 0.5}) {
+                    l.setWindow(window), frame(a, 1.0 / 60.0), frame(a, 1.0 / 60.0);
+                    if (l.live_.blind() > 0.0) for (int i = 0; i < 100 && l.live_.blind() > 0.0; ++i) frame(a, 1.0 / 60.0);  // (the rest of the message that is under way)
+                    const double from = l.live_.time();
+                    for (int i = 0; i < 12; ++i) frame(a, 1.0 / 60.0);
+                    const double went = l.live_.time() - from;
+                    if (went > 12.0 / 60.0 + 1e-9) bad += fmt(" %s, %.0f ms: %.3f s instead of 0.2;", key, 1e3 * window, went);
+                    asked += 0.2;
+                }
+            }
+            check(bad.empty(), fmt("with 10 to 500 ms on the scope, a probe on a bus never makes time go faster than it should (%.1f s)", asked).c_str(), bad.c_str());
+        }
         // The needle of the instrument follows the knob.
         openExample(a, "dial"), l.fit(), run(1.0);
         {
@@ -1316,6 +1337,203 @@ struct AppChecks {
     static void labSoftware() {
         std::printf("Real software in the circuit lab\n");
         elsewhere([](const std::wstring& home) { labPrograms(home); });
+    }
+    static void labSights() {
+        std::printf("Cameras and neural networks in the circuit lab\n");
+        elsewhere([](const std::wstring& home) { labPictures(home); });
+    }
+    // A camera's sheet of paper, the windows that programs open, and what the side panel shows of neural networks.
+    static void labPictures(const std::wstring& home) {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for the cameras");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {
+            for (int i = 0; i < 4000 && seconds > 0.0; ++i) {
+                const double from = l.live_.time();
+                frame(a, 1.0 / 60.0, i % 10 == 0), seconds -= l.live_.time() - from;
+            }
+            frame(a);
+        };
+        auto computer = [&]() -> const ckt::Computer* { return static_cast<const ckt::Live&>(l.live_).computer(l.livePart(part(a, "PI1")->id)); };
+        auto last     = [&] {  // what its program has said last
+            std::string s = computer() ? computer()->program().printed() : "";
+            if (const size_t end = s.find("(the program has ended)"); end != std::string::npos) s.resize(end);
+            while (!s.empty() && s.back() == '\n') s.pop_back();
+            return s.substr(s.rfind('\n') + 1);
+        };
+        auto side = [&] { return frame(a), wordsOn(a.overlayLayer_, l.side_); };
+        auto edit = [&](const wchar_t* code) {  // instead of what is in the editor
+            l.picked_ = {part(a, "PI1")->id}, l.boardTab_ = 0, frame(a);
+            clickOn(a, {l.codeAt_.left + 60.0f, l.codeAt_.top + 10.0f});
+            l.code_.all(), l.code_.put(code), l.codeChanged(), frame(a);
+            clickWidget(a, Lab::wCode, 1, 0);
+        };
+
+        // Something else is written on the sheet of paper, with the mouse; undo takes it back.
+        openExample(a, "digits"), l.fit(), l.picked_.clear(), run(0.8);
+        {
+            std::string bad;
+            const int   cam = part(a, "CAM1")->id;
+            auto        paper = [&](float u, float v) {  // where a place of the sheet is in the window
+                const ckt::Part& p = *part(a, "CAM1");
+                const Point      c = l.toWindow(static_cast<float>(p.at.x), static_cast<float>(p.at.y));
+                float            u0, v0, u1, v1;
+                l.paperAt(c.x, c.y, p, u0, v0), l.paperAt(c.x + 10.0f, c.y + 10.0f, p, u1, v1);
+                return Point{c.x + 10.0f * (u - u0) / (u1 - u0), c.y + 10.0f * (v - v0) / (v1 - v0)};
+            };
+            const std::string was = text(a), three = last();
+            const bool        cleared = clickWidget(a, Lab::wPaper, cam, 11);
+            run(0.6);
+            const std::string nothing = last();
+            press(a, paper(-180.0f, -300.0f));  // a seven
+            for (int i = 1; i <= 8; ++i) aimAt(a, paper(-180.0f + 45.0f * static_cast<float>(i), -300.0f));
+            for (int i = 1; i <= 8; ++i) aimAt(a, paper(180.0f - 25.0f * static_cast<float>(i), -300.0f + 78.0f * static_cast<float>(i)));
+            letGo(a), run(0.6);
+            const std::string seven = last(), drawn = part(a, "CAM1")->text;
+            l.undoRedo(false), l.undoRedo(false), frame(a);
+            const bool back = text(a) == was;
+            l.undoRedo(true), l.undoRedo(true), frame(a);
+            const bool again = part(a, "CAM1")->text == drawn;
+            // Whoever watches the Raspberry Pi's panel keeps it while they write; the camera's frame picks the camera.
+            const ckt::Part& c    = *part(a, "CAM1");
+            const Point      edge = l.toWindow(static_cast<float>(c.at.x) - 10.5f, static_cast<float>(c.at.y));
+            l.picked_ = {part(a, "PI1")->id}, frame(a);
+            press(a, paper(300.0f, 300.0f)), letGo(a), frame(a);
+            if (l.picked_ != std::set<int>{part(a, "PI1")->id} || part(a, "CAM1")->text == drawn) bad += " writing has closed the computer's panel;";
+            l.undoRedo(false), frame(a);
+            press(a, edge), letGo(a), frame(a);
+            if (l.picked_ != std::set<int>{cam}) bad += " the camera's frame does not pick it;";
+            if (three.compare(0, 2, "3:") != 0 || !cleared || nothing != "Nothing that I know" || seven.compare(0, 2, "7:") != 0) bad = " it says \"" + three + "\", of the empty sheet \"" + nothing + "\", of the seven \"" + seven + "\" (" + drawn + ");";
+            if (!back || !again) bad += " undo or redo;";
+            check(bad.empty(), "a digit is written before the camera with the mouse, and the network reads it; undo and redo", bad.c_str());
+
+            // What the network does with it: how large it is, and each number that is pointed at.
+            bad.clear();
+            l.picked_ = {part(a, "PI1")->id}, l.boardTab_ = 4, frame(a), run(0.4);
+            std::string w = side();
+            l.sideScroll_ = 1e6f, w += side() + side();
+            for (const char* want : {"digits.tflite", "14,410 weights in 4 layers", "Conv 3\u00D73", "16 maps of 5\u00D75", "32 neurons", "Dense \u00B7 softmax"})
+                if (w.find(want) == std::string::npos) bad += std::string(" no '") + want + "' in " + w.substr(w.size() > 500 ? w.size() - 500 : 0) + ";";
+            // The strongest of its ten outputs is the seven: pointed at, it says how sure it is.
+            int stages = 0;
+            for (const Lab::Hot& h : l.hots_)
+                if (h.id.what == Lab::wNet) stages = std::max(stages, h.id.a + 1);
+            Point     p{};
+            if (!widget(a, Lab::wNet, stages - 1, -2, p) && !widget(a, Lab::wNet, stages - 1, 0, p)) bad += fmt(" its %d stages have no outputs;", stages);
+            else {
+                std::string told;
+                D2D1_RECT_F box{};
+                for (const Lab::Hot& h : l.hots_)
+                    if (h.id == Lab::Id{Lab::wNet, stages - 1, -2}) box = h.at;
+                for (float x = box.left + 2.0f; x < box.right; x += 6.0f) {
+                    aimAt(a, {x, p.y}), frame(a);
+                    for (const Lab::Hot& h : l.hots_)
+                        if (h.id == l.hover_ && h.id.what == Lab::wNet && told.find(toUtf8(h.title)) == std::string::npos) told += toUtf8(h.title) + "|";
+                }
+                for (const char* want : {"Number 0", "Number 7", "Number 9"})
+                    if (told.find(want) == std::string::npos) bad += std::string(" pointing shows no '") + want + "' but " + told.substr(0, 200) + ";";
+            }
+            check(bad.empty(), "the Network tab shows the layers, and says of each number what it is", bad.c_str());
+
+            // The file by itself, beside a program that does not run it.
+            bad.clear();
+            edit(L"print('hello')\n"), run(0.2);
+            l.showFile("digits.tflite"), frame(a), frame(a);
+            const std::string f = side();
+            for (const char* want : {"14,410 weights in 4 layers", "Conv 3\u00D73"})
+                if (f.find(want) == std::string::npos) bad += std::string(" no '") + want + "';";
+            clickOn(a, {l.codeAt_.left + 60.0f, l.codeAt_.top + 60.0f}), type(a, L"x");
+            if (*part(a, "PI1")->files.find("digits.tflite") != ckt::modelNamed("digits.tflite")) bad += " typing has changed the file;";
+            check(bad.empty(), "a network's file shows what is in it, and nobody can write into it", bad.c_str());
+            l.showFile("");
+        }
+
+        // A program opens windows, one of them over the sheet; it is moved, made larger and closed, and keys go to it.
+        {
+            std::string bad;
+            edit(L"import cv2\nimport numpy as np\na = np.zeros((120, 160, 3), np.uint8)\na[:] = (40, 200, 30)\nwhile True:\n    cv2.imshow('Green', a)\n    k = cv2.waitKey(20)\n    if k == ord('x'):\n        break\n    if k != -1:\n        print('key', k)\nprint('the end')\n");
+            run(0.4);
+            if (l.opened_.size() != 1 || l.opened_[0].title != "Green") bad += fmt(" %d windows;", static_cast<int>(l.opened_.size()));
+            else {
+                const int   key = l.opened_[0].key;
+                const Point at0 = {l.opened_[0].x, l.opened_[0].y};
+                const float wide0 = l.opened_[0].wide;
+                const auto  p = pixels(a);
+                const size_t dot = (static_cast<size_t>(at0.y + 0.5f * l.opened_[0].high) * a.target_->GetPixelSize().width + static_cast<size_t>(at0.x + 0.5f * wide0)) * 4;
+                if (dot + 2 >= p.size() || p[dot] != 40 || p[dot + 1] != 200 || p[dot + 2] != 30) bad += " its colour;";
+                Point title{}, corner{}, body{};
+                widget(a, Lab::wOpened, key, 1, title);
+                pull(a, title, {title.x - 80.0f, title.y + 60.0f});
+                if (std::fabs(l.opened_[0].x - at0.x + 80.0f) > 1.5f || std::fabs(l.opened_[0].y - at0.y - 60.0f) > 1.5f) bad += fmt(" it was moved by %.0f, %.0f;", l.opened_[0].x - at0.x, l.opened_[0].y - at0.y);
+                widget(a, Lab::wOpened, key, 3, corner);
+                pull(a, corner, {corner.x + 50.0f, corner.y + 40.0f});
+                if (std::fabs(l.opened_[0].wide - wide0 - 50.0f) > 1.5f) bad += fmt(" it became %.0f wider;", l.opened_[0].wide - wide0);
+                const size_t parts = l.sheet_.parts.size();
+                widget(a, Lab::wOpened, key, 0, body), clickOn(a, body), type(a, L"r"), run(0.1), strike(a, VK_DELETE), run(0.1), strike(a, VK_LEFT), run(0.1);
+                const std::string said = computer()->program().printed();
+                if (said.find("key 114\nkey 255\nkey 81\n") == std::string::npos || l.sheet_.parts.size() != parts) bad += " the keys: " + said + ";";
+                clickWidget(a, Lab::wOpened, key, 2), run(0.2);  // (its program opens it again)
+                if (l.opened_.size() != 1) bad += " it stays closed;";
+                else {
+                    widget(a, Lab::wOpened, l.opened_[0].key, 0, body), clickOn(a, body), type(a, L"x"), run(0.2);
+                    if (!l.opened_.empty() || last().find("the end") == std::string::npos) bad += " it does not end: " + last() + ";";
+                }
+            }
+            check(bad.empty(), "a program's window shows its picture; it is moved, made larger and closed, and the keys go to the program", bad.c_str());
+        }
+
+        // Sliders in a window, and the mouse in its picture: the program hears of both.
+        {
+            std::string bad;
+            edit(L"import cv2\nimport numpy as np\ndef heard(what, x, y, flags, param):\n    print('mouse', what, x, y, flags)\ncv2.namedWindow('Set')\n"
+                 L"for name in ('Low', 'High'):\n    cv2.createTrackbar(name, 'Set', 20, 200, lambda x, name=name: print(name, x))\n"
+                 L"cv2.waitKey(300)\ncv2.imshow('Set', np.zeros((60, 80), np.uint8))\ncv2.setMouseCallback('Set', heard)\nwhile True:\n    cv2.waitKey(20)\n");
+            run(0.2);
+            const auto all = [&] { return l.opened_.size() == 1 ? l.opened_[0].high : 0.0f; };
+            const float low = all();
+            run(0.4);
+            if (low < 60.0f || all() < low + 60.0f) bad += fmt(" it is %.0f high, and with a picture %.0f;", low, all());
+            else {
+                const int   key = l.opened_[0].key;
+                const Lab::Hot* slider = nullptr;
+                for (const Lab::Hot& h : l.hots_)
+                    if (h.id == Lab::Id{Lab::wOpened, key, 101}) slider = &h;
+                Point body{};
+                if (!slider || !widget(a, Lab::wOpened, key, 0, body)) bad += " there is no slider;";
+                else {
+                    const D2D1_RECT_F at = slider->at;  // (its line begins and ends 9 dots before)
+                    pull(a, {at.left + 30.0f, 0.5f * (at.top + at.bottom)}, {0.5f * (at.left + at.right), 0.5f * (at.top + at.bottom)});
+                    run(0.1);
+                    if (last() != "High 100") bad += " the slider: " + last() + ";";
+                    clickOn(a, body), run(0.1);
+                    if (computer()->program().printed().find("mouse 1 40 30 1\nmouse 4 40 30 0\n") == std::string::npos) bad += " the mouse: " + computer()->program().printed() + ";";
+                }
+            }
+            check(bad.empty(), "a program's window has its sliders over its picture, and the program hears what the mouse does there", bad.c_str());
+        }
+
+        // A picture from a file stands before the camera.
+        {
+            std::string  bad;
+            const int    cam = part(a, "CAM1")->id;
+            ckt::Picture red(320, 240, 3);
+            for (int y = 0; y < red.h; ++y)
+                for (int x = 0; x < red.w; ++x) red.row(y)[3 * x] = 220, red.row(y)[3 * x + 1] = 30, red.row(y)[3 * x + 2] = 20;
+            const std::wstring at = home + L"\\red.png";
+            const std::string  bytes = ckt::pngOf(red);
+            writeBytes(at, bytes);
+            l.picked_ = {cam}, frame(a);
+            const bool taken = l.takes(at);
+            l.openFiles({at}), frame(a);
+            const ckt::Part* p = part(a, "CAM1");
+            if (!taken || std::lround(p->get("scene")) != 1 || !p->files.find(ckt::kPictureFile)) bad += " it was not taken;";
+            edit(L"from picamera2 import Picamera2\nfrom time import sleep\ncam = Picamera2()\ncam.start()\nsleep(0.5)\na = cam.capture_array()[240, 320]\nprint('red' if a[0] > 2 * a[1] and a[0] > 2 * a[2] else a)\n");
+            run(1.2);
+            if (last().find("red") == std::string::npos && computer()->program().printed().find("red") == std::string::npos) bad += " the camera sees " + last() + ";";
+            DeleteFileW(at.c_str());
+            check(bad.empty(), "a picture from a file is put before the camera, and it sees that", bad.c_str());
+        }
     }
     // Programs of several files, what they write, machine code, and programs that run in this computer's own Python.
     static void labPrograms(const std::wstring& home) {
@@ -1573,6 +1791,27 @@ struct AppChecks {
                 }
             }
             if (!clickWidget(a, Lab::wCode, 3, 0) || ckt::runsOutside(*part(a, "PI1"))) bad += " the lab's own cannot be chosen again;";
+            DeleteFileW((place + L"\\seen.txt").c_str());
+            // When the lab closes, its copies of the circuit's files go; what a program has written, or has changed, stays.
+            std::wstring left;
+            {
+                PythonDoor door;
+                ckt::Files with;
+                with.put("kit/one.txt", "1"), with.put("kit/deep/two.txt", "2"), with.put("three.txt", "3");
+                const std::string says = "print('What a program writes is written here')\n";
+                door.circuit(100000), door.allow(says, with);  // (a number that no circuit here has)
+                const auto link = door.open(7, says, with, ckt::Abode());
+                left = door.folderOf(7);
+                std::string one, main;
+                if (!link || !readFile(left + L"\\kit\\one.txt", one) || one != "1" || !readFile(left + L"\\main.py", main) || main != says) bad += " its files are not beside it;";
+                writeBytes(left + L"\\new.txt", "4"), writeBytes(left + L"\\three.txt", "3+");  // (one that did it itself might be at it twice)
+            }
+            std::string two, three;
+            const auto  is = [&left](const wchar_t* name) { return GetFileAttributesW((left + name).c_str()) != INVALID_FILE_ATTRIBUTES; };
+            if (left.empty() || is(L"\\main.py") || is(L"\\kit") || !readFile(left + L"\\new.txt", two) || two != "4" || !readFile(left + L"\\three.txt", three) || three != "3+")
+                bad += " afterwards not just what it has written is left (" + two + ", " + three + ");";
+            for (const wchar_t* name : {L"\\new.txt", L"\\three.txt"}) DeleteFileW((left + name).c_str());
+            RemoveDirectoryW(left.c_str());
             check(bad.empty(), "this computer's Python waits until it is allowed to run a program; then its pins are the circuit's", bad.c_str());
         }
 
@@ -1685,8 +1924,9 @@ struct AppChecks {
             for (int i = 0; i < 20; ++i) fine = frame(a, 1.0 / 60.0) && fine;
             l.reviewAt_ = 0.0, frame(a);
             if (!fine || !l.live_.error().empty() || !(l.live_.time() > 0.0)) bad += std::string(" ") + e.key + " " + l.live_.error();
+            const bool lacks = e.brings && GetFileAttributesW((exeDirectory() + fromUtf8(e.brings)).c_str()) == INVALID_FILE_ATTRIBUTES;  // (its network belongs to whoever has trained it)
             for (const ckt::Finding& f : l.findings_)  // (one of them wants real Python, and waits until it is allowed to)
-                if (f.level != ckt::Finding::Note && f.text.find("waits for you") == std::string::npos) bad += std::string(" ") + e.key + ": " + f.text;
+                if (f.level != ckt::Finding::Note && f.text.find("waits for you") == std::string::npos && !lacks) bad += std::string(" ") + e.key + ": " + f.text;
             for (size_t i = 0; i < l.sheet_.parts.size(); ++i) {
                 l.picked_ = {l.sheet_.parts[i].id};
                 if (!frame(a)) bad += std::string(" ") + e.key + ": " + l.sheet_.parts[i].name;
@@ -2096,7 +2336,8 @@ int main(int argc, char** argv) {
         {"set-ups", &AppChecks::setupText}, {"csv", &AppChecks::csv},           {"rewind", &AppChecks::rewind},
         {"undo", &AppChecks::undo},         {"poincare", &AppChecks::poincare}, {"settings", &AppChecks::settings},
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
-        {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"map", &AppChecks::map},
+        {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"cameras", &AppChecks::labSights},
+        {"map", &AppChecks::map},
     };
     for (const auto& part : parts)
         if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* name) { return std::strcmp(name, part.name) == 0; })) part.run();

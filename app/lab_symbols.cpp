@@ -22,6 +22,7 @@ BoardLook lookOf(ckt::Is is) {
         case ckt::Is::Pico: return {0x1A6B3E, L"RP2040", 0.6f, -6.9f};
         case ckt::Is::Uno: return {0x0B6672, L"ATmega328P", 1.6f, 6.2f};
         case ckt::Is::Nano: return {0x173F73, L"ATmega328P", -1.6f, 3.9f};
+        case ckt::Is::EspCam: return {0x1E2227, L"ESP32", -1.7f, 1.35f};
         default: return {0x23272E, L"ESP32", -3.4f, 3.4f};
     }
 }
@@ -31,6 +32,13 @@ BoardLook lookOf(ckt::Is is) {
 void Lab::words(const std::wstring& s, float x, float y, FontId f, const Colour& c, int side) {
     const float w = widthOf(s, f), x0 = side < 0 ? x - w : side > 0 ? x : x - 0.5f * w;
     write(s, {x0, y - 12.0f, x0 + w, y + 12.0f}, f, c);
+}
+
+// The flat cable of a camera.
+void Lab::ribbon(const std::vector<Point>& way, float alpha) {
+    a_.polyline(way, hex(0x8C959F, alpha), 9.0f, nullptr);
+    a_.polyline(way, hex(0xEEF1F4, alpha), 7.6f, nullptr);
+    a_.polyline(way, hex(0xA9B4C0, alpha), 3.6f, nullptr), a_.polyline(way, hex(0xEEF1F4, alpha), 2.2f, nullptr);  // (some of its wires)
 }
 
 // ---- The mini-computers -----------------------------------------------------------------------------------------------------------
@@ -51,7 +59,9 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
         for (size_t i = 0; i < b.pins.size(); ++i) {
             const float x = static_cast<float>(b.pins[i].x), y = static_cast<float>(b.pins[i].y);
             const bool  loose = live < 0 || live_.nets().loose[static_cast<size_t>(live)][i];
-            pen.line(x, y, x > 0.0f ? 7.0f : -7.0f, y, loose ? hex(theme::kFaint, 0.55f * alpha) : pen.pin(static_cast<int>(i)), loose ? 1.3f : kLead);
+            if (b.pins[i].foot != ckt::Foot::Camera) pen.line(x, y, x > 0.0f ? 7.0f : -7.0f, y, loose ? hex(theme::kFaint, 0.55f * alpha) : pen.pin(static_cast<int>(i)), loose ? 1.3f : kLead);
+            else if (loose) pen.line(x, y, x, k.y1, hex(theme::kFaint, 0.55f * alpha), 1.3f);
+            else ribbon({pen.at(x, y), pen.at(x, k.y1)}, alpha);
         }
     pen.box(k.x0, k.y0, k.x1, k.y1, 7.0f, paint(look.mask), paint(theme::light ? 0x2A3138 : 0x5C6773, 0.9f), 1.2f);
     // The socket, the chip with its legs, and holes for screws.
@@ -60,15 +70,16 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
     if (!tiny)
         for (int i = -3; i <= 3; ++i)
             for (float side : {-1.0f, 1.0f}) pen.line(side * half, look.chipY + 0.42f * static_cast<float>(i), side * (half + 0.22f), look.chipY + 0.42f * static_cast<float>(i), paint(0xAEB6BF, 0.8f), 1.2f);
-    pen.box(-half, look.chipY - half, half, look.chipY + half, 2.0f, paint(p.is == ckt::Is::Esp32 ? 0xA9B1BA : 0x14171B), paint(0x000000, 0.5f), 1.0f);
+    pen.box(-half, look.chipY - half, half, look.chipY + half, 2.0f, paint(ckt::isEsp(p.is) ? 0xA9B1BA : 0x14171B), paint(0x000000, 0.5f), 1.0f);
     for (float x : {k.x0 + 0.62f, k.x1 - 0.62f})
         for (float y : {k.y0 + 0.62f, k.y1 - 0.62f}) pen.disc(x, y, 0.2f, paint(0x05070A, 0.55f));
     if (tiny) {
-        for (const ckt::HeaderPin& q : b.pins) pen.disc(q.x > 0 ? 6.3f : -6.3f, static_cast<float>(q.y), 0.3f, gold);
+        for (const ckt::HeaderPin& q : b.pins)
+            if (q.foot != ckt::Foot::Camera) pen.disc(q.x > 0 ? 6.3f : -6.3f, static_cast<float>(q.y), 0.3f, gold);
         return;
     }
     pen.disc(-half + 0.35f, look.chipY - half + 0.35f, 0.12f, paint(0xFFFFFF, 0.35f));
-    pen.label(look.chip, 0.0f, look.chipY, 0, kFontPin, paint(p.is == ckt::Is::Esp32 ? 0x22272E : 0xC4CBD3));
+    pen.label(look.chip, 0.0f, look.chipY, 0, kFontPin, paint(ckt::isEsp(p.is) ? 0x22272E : 0xC4CBD3));
     pen.label(fromUtf8(b.name), 0.0f, k.y0 + 1.05f, 0, kFontPin, white);
 
     // What the pins do.
@@ -76,6 +87,12 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
         const ckt::HeaderPin& q     = b.pins[i];
         const float           y     = static_cast<float>(q.y), side = q.x > 0 ? 1.0f : -1.0f, x = side * 6.45f;
         const bool            loose = live < 0 || live_.nets().loose[static_cast<size_t>(live)][i];
+        if (q.foot == ckt::Foot::Camera) {  // a socket for a ribbon
+            const float u = static_cast<float>(q.x);
+            pen.box(u - 0.95f, k.y1 - 0.75f, u + 0.95f, k.y1 - 0.1f, 1.0f, paint(0xE9ECEF), paint(0x8C959F), 0.8f), pen.box(u - 0.95f, k.y1 - 0.75f, u + 0.95f, k.y1 - 0.48f, 0.5f, paint(0x22272E), paint(0x22272E), 0.5f);
+            pen.label(fromUtf8(q.name), u, k.y1 - 1.2f, 0, kFontPin, loose ? dim : white);
+            continue;
+        }
         ckt::PinLook          s;
         if (c && q.gpio >= 0) s = c->look(static_cast<int>(i));
         const uint32_t lit = 0xFFC14D;
@@ -134,6 +151,13 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
         const double glow = c && on ? c->light() : 0.0;
         pen.light(0.9f, look.saysY - 0.55f, 0.6f, 0xFFD24D, glow);
         pen.disc(0.9f, look.saysY - 0.55f, 0.2f, glow > 0.02 ? paint(0xFFD24D, static_cast<float>(0.35 + 0.65 * glow)) : paint(0x0A0C0F, 0.7f));
+    }
+    if (b.flash >= 0) {  // the bright light beside the camera
+        const double glow = c && on ? c->flash() : 0.0;
+        const float  x = -2.6f, y = k.y1 - 0.9f;
+        pen.light(x, y, 1.4f, 0xFFFDF0, glow);
+        pen.box(x - 0.42f, y - 0.42f, x + 0.42f, y + 0.42f, 1.0f, paint(0xE9ECEF), paint(0x8C959F), 0.8f);
+        pen.disc(x, y, 0.27f, glow > 0.02 ? paint(0xFFFFFF) : paint(0xE6D36A));
     }
 }
 
@@ -553,6 +577,7 @@ void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* on
         default:
             if (ckt::isBoard(p.is)) drawBoard(pen, p, live, alpha, tiny);
             else if (ckt::isModule(p.is)) drawModule(pen, p, live, alpha, tiny);
+            else if (p.is == Is::Camera) drawCamera(pen, p, live, alpha, tiny);
             break;
     }
     if (burnt && !ckt::isBoard(p.is)) {  // smoke has no symbol: a cross through it

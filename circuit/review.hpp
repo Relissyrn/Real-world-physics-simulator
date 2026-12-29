@@ -23,6 +23,8 @@ struct Finding {
         Turn,     // the part the other way round
         Ground,   // a ground symbol at the pin
         Pull,     // a resistor of 'value' from the pin to 'pin2' of the same part
+        Camera,   // a camera of the kind 'value' at the pin
+        Ribbon,   // a wire from the pin to 'pin2' of the part 'other'
         Replace   // only a new one for a burnt part: the sheet stays as it is
     };
     int         part = 0;   // its id; 0: this is about the whole circuit

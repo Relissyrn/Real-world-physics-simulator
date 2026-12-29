@@ -3,6 +3,7 @@
 // =============================================================================
 #include "review.hpp"
 
+#include "camera.hpp"
 #include "modules.hpp"
 
 #include <algorithm>
@@ -79,7 +80,7 @@ struct Map {
                 if (isBoard(p.is)) {
                     const Board& b = boardOf(p.is);
                     const Foot   f = b.pins[static_cast<size_t>(t.pin)].foot;
-                    most           = std::max(most, f == Foot::Five || f == Foot::Input ? 5.0 : f == Foot::Ground ? 0.0 : b.logic);
+                    most           = std::max(most, f == Foot::Five || f == Foot::Input ? 5.0 : f == Foot::Ground || f == Foot::Camera ? 0.0 : b.logic);
                 } else if (p.is == Is::Battery || p.is == Is::Supply || p.is == Is::Sine || p.is == Is::Solar) {
                     most = std::max(most, p.get("volts"));
                 } else if (p.is == Is::Generator) {
@@ -142,6 +143,7 @@ struct Map {
         for (const Tap& t : on(from)) {
             const Is is = part(t.part).is;
             if (is == Is::Motor || is == Is::Relay || is == Is::Lamp || is == Is::Speaker || is == Is::Buzzer) return t.part;
+            if (is == Is::Pendulum && t.pin >= part(t.part).kind().pin("M1+")) return t.part;
         }
         return -1;
     }
@@ -159,6 +161,8 @@ struct Writer {
 std::string ohms(double v) { return showValue(v, kOhmSign, 3, true); }
 
 // ---- What the drawing alone tells ------------------------------------------------------------------------------------
+const char* const kMotor1[2] = {"M1+", "M1-"};  // of the double pendulum
+const char* const kMotor2[2] = {"M2+", "M2-"};
 void openPins(const Map& m, int i, Writer& w) {
     const Part&        p = m.part(i);
     const std::string& n = p.name;
@@ -203,6 +207,13 @@ void openPins(const Map& m, int i, Writer& w) {
         case Is::Matrix: case Is::Banner: case Is::Digits8: supply({"VCC", "GND"}), input({"DIN", "CS", "CLK"}, "It needs all three: the data, their clock, and CS, which says when they are complete."); break;
         case Is::Digits4: supply({"VCC", "GND"}), wire({"CLK", "DIO"}, "It needs both: the clock, and the data."); break;
         case Is::Strip: case Is::Ring: case Is::Square: supply({"VCC", "GND"}), input({"DIN"}, "That is where the colours come in. DOUT leads on to the next ones."); break;
+        case Is::Pendulum: {
+            const bool asks = !open("SCK") || !open("MISO") || !open("CS1") || !open("CS2");  // (it may also just swing, or be driven by nobody who looks)
+            if (asks) supply({"VCC", "GND"}), input({"SCK", "MOSI", "CS1", "CS2"}, "The computer cannot ask its sensors for the angles."), wire({"MISO"}, "Over it the sensors tell the angles.");
+            for (const char* const* q : {kMotor1, kMotor2})
+                if (open(q[0]) != open(q[1])) w.add(Finding::Note, p.id, std::string("A motor of ") + n + " is connected at one end only: " + (open(q[0]) ? q[0] : q[1]) + " is free.", "No current can flow through it.");
+            break;
+        }
         default:
             if (isGate(p.is) || p.is == Is::FlipFlop) {
                 for (size_t k = 0; k < p.kind().pins.size(); ++k) {
@@ -218,7 +229,10 @@ void openPins(const Map& m, int i, Writer& w) {
 
 void drawing(const Map& m, Writer& w) {
     const Sheet& s = m.s;
-    bool         power = false, any = false, seen = false;
+    // Is there more than cameras and their ribbons?
+    const bool   wired = std::any_of(m.at.begin(), m.at.end(), [&](const std::vector<Tap>& q) { return q.size() > 1 && std::none_of(q.begin(), q.end(), [&](const Tap& t) { return m.part(t.part).is == Is::Camera; }); });
+    const bool   films = !wired && std::any_of(s.parts.begin(), s.parts.end(), [](const Part& p) { return p.is == Is::Camera; });
+    bool         power = false, any = false, seen = films;
     for (size_t k = 0; k < s.parts.size(); ++k) {
         const int   i = static_cast<int>(k);
         const Part& p = m.part(i);
@@ -238,7 +252,7 @@ void drawing(const Map& m, Writer& w) {
             for (size_t q = 0; q < b.pins.size(); ++q) {
                 if (m.loose(i, static_cast<int>(q))) continue;
                 if (b.pins[q].foot == Foot::Ground) ground = true;
-                else used = true;
+                else if (b.pins[q].foot != Foot::Camera) used = true;
             }
             if (used && !ground) {
                 int pin = -1;
@@ -249,12 +263,15 @@ void drawing(const Map& m, Writer& w) {
             }
         }
         // A coil that a transistor switches, and no way out for its current.
-        if ((p.is == Is::Relay || p.is == Is::Motor) && !m.loose(i, 0) && !m.loose(i, 1) && m.net(i, 0) != m.net(i, 1)) {
+        const int coils = p.is == Is::Relay || p.is == Is::Motor ? 1 : p.is == Is::Pendulum ? 2 : 0;
+        for (int coil = 0; coil < coils; ++coil) {
+            const int ends[2] = {p.is == Is::Pendulum ? p.kind().pin("M1+") + 2 * coil : 0, p.is == Is::Pendulum ? p.kind().pin("M1-") + 2 * coil : 1};
+            if (m.loose(i, ends[0]) || m.loose(i, ends[1]) || m.net(i, ends[0]) == m.net(i, ends[1])) continue;
             for (int side = 0; side < 2; ++side) {
                 int  by   = -1;
                 bool low  = true;  // the transistor joins it to ground, not to the supply
                 bool path = false;
-                for (const Tap& t : m.on(m.net(i, side))) {
+                for (const Tap& t : m.on(m.net(i, ends[side]))) {
                     const Part& q = m.part(t.part);
                     if ((q.is == Is::Npn || q.is == Is::Nmos || q.is == Is::Pnp || q.is == Is::Pmos) && t.pin == 0) by = t.part, low = q.is == Is::Npn || q.is == Is::Nmos;
                     if ((q.is == Is::Diode || q.is == Is::Zener || q.is == Is::Capacitor) && t.part != i) path = true;
@@ -262,7 +279,7 @@ void drawing(const Map& m, Writer& w) {
                 if (by < 0 || path) continue;
                 Finding& f = w.add(Finding::Warning, p.id, m.part(by).name + " switches the coil of " + p.name + " without a diode beside it.",
                                    "When " + m.part(by).name + " opens, the current in the coil goes on and drives the voltage up until something breaks down. A diode lets it run out harmlessly.");
-                f.fix = Finding::Beside, f.pin = low ? side : 1 - side, f.pin2 = low ? 1 - side : side, f.offer = "Put a diode beside " + p.name;
+                f.fix = Finding::Beside, f.pin = ends[low ? side : 1 - side], f.pin2 = ends[low ? 1 - side : side], f.offer = "Put a diode beside " + p.name;
                 break;
             }
         }
@@ -284,7 +301,7 @@ void drawing(const Map& m, Writer& w) {
     }
     if (any && !power) w.add(Finding::Note, 0, "Nothing gives power here.", "Add a battery, a supply or a computer with its USB cable.");
     if (any && power && !seen) w.add(Finding::Note, 0, "Nothing is on the scope.", "Put a probe on a wire, or switch on the trace of a part.");
-    if (any && power && !m.n.ground && m.n.zeroPart >= 0) {
+    if (any && power && !m.n.ground && m.n.zeroPart >= 0 && !films) {
         const Part& p = m.part(m.n.zeroPart);
         Finding&    f = w.add(Finding::Note, p.id, std::string("There is no ground symbol: ") + p.name + "." + p.kind().pins[static_cast<size_t>(m.n.zeroPin)].name + " counts as 0 V.", "All voltages are measured from there.");
         f.fix = Finding::Ground, f.pin = m.n.zeroPin, f.offer = "Put a ground symbol there";
@@ -339,6 +356,9 @@ void running(const Map& m, Writer& w) {
             continue;
         }
         if (!m.wired(i) && !isBoard(p.is)) continue;
+        if (p.is == Is::Pendulum && d->celsius() > 0.7 * kMotorEnd)
+            w.add(Finding::Warning, p.id, "A motor of " + p.name + " is at " + showValue(d->celsius(), kCelsius, 3) + ". At " + showValue(kMotorEnd, kCelsius, 3) + " it burns out.",
+                  "Holding an arm that is not upright takes a current all the time, and all of it becomes heat in the winding.");
         for (const Limit& q : l.limits(i)) {
             const std::string what = q.what, now = showValue(what == "Voltage" ? q.most : q.lasting, q.unit, 3), allowed = showValue(q.allowed, q.unit, 3, true);
             if (p.is == Is::Led && q.lasting > 1.05 * q.allowed) {
@@ -594,6 +614,70 @@ void buses(const Map& m, Writer& w) {
     }
 }
 
+// ---- Cameras ------------------------------------------------------------------------------------------------------------------------
+void cameras(const Map& m, Writer& w) {
+    const auto plug = [&](int board) {  // the first of its connectors that is free; -1: none
+        const std::vector<HeaderPin>& pins = boardOf(m.part(board).is).pins;
+        for (size_t k = 0; k < pins.size(); ++k)
+            if (pins[k].foot == Foot::Camera && m.loose(board, static_cast<int>(k))) return static_cast<int>(k);
+        return -1;
+    };
+    const auto takes = [&](int part) {  // a computer that a camera can be connected to
+        const Part& p = m.part(part);
+        return isBoard(p.is) && std::any_of(boardOf(p.is).pins.begin(), boardOf(p.is).pins.end(), [](const HeaderPin& h) { return h.foot == Foot::Camera; });
+    };
+    const auto ofPi = [&](int board) { return boardOf(m.part(board).is).fixed > 0.0; };
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int   i = static_cast<int>(k);
+        const Part& p = m.part(i);
+        if (p.is != Is::Camera) {
+            // A program that wants one.
+            if (!takes(i) || (p.text.find("picamera2") == std::string::npos && p.text.find("esp_camera.h") == std::string::npos && p.text.find("import camera") == std::string::npos)) continue;
+            const std::vector<HeaderPin>& pins = boardOf(p.is).pins;
+            bool                          has  = false;
+            for (size_t q = 0; q < pins.size(); ++q) has = has || (pins[q].foot == Foot::Camera && !m.loose(i, static_cast<int>(q)));
+            if (has || plug(i) < 0) continue;
+            Finding& f = w.add(Finding::Problem, p.id, "The program of " + p.name + " takes pictures, and no camera is connected.", ofPi(i) ? "Its ribbon belongs to the connector at the lower edge." : "It belongs to the connector at the edge.");
+            int      free = -1;
+            for (size_t q = 0; q < m.s.parts.size() && free < 0; ++q)
+                if (m.part(static_cast<int>(q)).is == Is::Camera && m.loose(static_cast<int>(q), 0)) free = static_cast<int>(q);
+            if (free >= 0) continue;  // (that one says where it belongs)
+            f.fix = Finding::Camera, f.pin = plug(i), f.value = ofPi(i) ? 0.0 : 3.0, f.offer = "Connect one";
+            continue;
+        }
+        const Retina& s = sensors()[static_cast<size_t>(std::clamp(static_cast<int>(p.get("camera")), 0, static_cast<int>(sensors().size()) - 1))];
+        int           board = -1, twin = -1;
+        bool          other = false;
+        for (const Tap& t : m.on(m.net(i, 0))) {
+            if (t.part == i) continue;
+            const Part& q = m.part(t.part);
+            if (isBoard(q.is) && boardOf(q.is).pins[static_cast<size_t>(t.pin)].foot == Foot::Camera) board = t.part;
+            else if (q.is == Is::Camera) twin = t.part;
+            else other = true;
+        }
+        if (m.loose(i, 0)) {
+            int to = -1;  // where it could be
+            for (size_t q = 0; q < m.s.parts.size() && to < 0; ++q)
+                if (takes(static_cast<int>(q)) && plug(static_cast<int>(q)) >= 0) to = static_cast<int>(q);
+            Finding& f = w.add(to < 0 ? Finding::Note : Finding::Warning, p.id, "The ribbon of " + p.name + " leads nowhere.",
+                               to < 0 ? "It belongs to a computer with a connector for a camera: a Raspberry Pi 4 or 5, a Zero 2 W, or an ESP32-CAM." : "Drag a wire from CSI to " + m.part(to).name + "." + boardOf(m.part(to).is).pins[static_cast<size_t>(plug(to))].name + ".");
+            if (to >= 0) f.fix = Finding::Ribbon, f.pin = 0, f.other = m.part(to).id, f.pin2 = plug(to), f.value = s.ribbon == ofPi(to) ? -1.0 : s.ribbon ? 3.0 : 0.0, f.offer = "Connect it to " + m.part(to).name;
+        } else if (other) {
+            w.add(Finding::Problem, p.id, "CSI of " + p.name + " is no pin like the others.", "It stands for a ribbon with many wires, and belongs to the connector CAM of a computer. A camera is supplied over it, too.");
+        } else if (twin >= 0 && twin > i) {
+            w.add(Finding::Problem, p.id, p.name + " and " + m.part(twin).name + " are at the same connector.", "Only one ribbon fits into it. A Raspberry Pi 5 has two.");
+        }
+        if (board >= 0 && s.ribbon != ofPi(board)) {
+            Finding& f = w.add(Finding::Problem, p.id, std::string("The ") + s.name + " does not fit " + m.part(board).name + ".", s.ribbon ? "An ESP32-CAM has a camera of its own kind, the OV2640." : "The OV2640 belongs to an ESP32-CAM. For a Raspberry Pi there are the Camera Modules.");
+            f.fix = Finding::Set, f.key = "camera", f.value = s.ribbon ? 3.0 : 0.0, f.offer = s.ribbon ? "Take an OV2640" : "Take a Camera Module 1";
+        }
+        const auto scene = std::lround(p.get("scene"));
+        if (scene == 2 && std::none_of(m.s.parts.begin(), m.s.parts.end(), [](const Part& q) { return q.is == Is::Pendulum; }))
+            w.add(Finding::Warning, p.id, p.name + " looks for a double pendulum, and there is none.", "Put one on the sheet, or something else before the camera.");
+        if (scene == 1 && !p.files.find(kPictureFile)) w.add(Finding::Note, p.id, "There is no picture before " + p.name + " yet.", "Load one, or drop it on the camera.");
+    }
+}
+
 // ---- And over the other wires: SPI, one wire, a string of lights, a serial port ------------------------------------------------------
 // The modules that hang there.
 void modules(const Map& m, Writer& w) {
@@ -645,7 +729,7 @@ void modules(const Map& m, Writer& w) {
         }
         const Part&  c     = m.part(computer);
         if (const std::string why = chip->puzzled(); !why.empty()) {
-            const int clk = p.kind().pin(p.is == Is::Tft ? "SCK" : "CLK");
+            const int clk = p.kind().pin(p.is == Is::Tft || p.is == Is::Pendulum ? "SCK" : "CLK");
             for (const Spoken& s : l.computer(computer)->spoken()) {
                 const int pin = s.bus == 'S' ? m.pinOf(computer, s.pin) : -1;
                 if (pin < 0 || clk < 0 || m.net(i, clk) != m.net(computer, pin)) continue;
@@ -762,7 +846,7 @@ void talks(const Map& m, Writer& w) {
                 w.add(Finding::Problem, p.id, p.name + " asks at " + name + ", and nobody answers.", pin < 0 ? "Nothing is connected there: DATA or DQ of the sensor has to lead to it." : "Has the sensor its supply? Does DATA or DQ lead to this pin, and has the program the right kind of sensor?");
             } else if (s.bus == 'U' && !s.read && pin < 0) {
                 if (s.pin == b.usbOut) continue;
-                const bool own = p.is == Is::Esp32 && (s.pin == 25 || s.pin == 27);  // (as the makers of its software chose them)
+                const bool own = isEsp(p.is) && (s.pin == 25 || s.pin == 27);  // (as the makers of its software chose them)
                 w.add(Finding::Problem, p.id, p.name + " speaks at " + name + " with " + speed(s.address) + " bits a second, and nothing is connected there.",
                       own ? "Without pins of its own, Serial2.begin() takes 25 (TX) and 4 (RX), and Serial1.begin() 27 and 26. Name yours: Serial2.begin(9600, SERIAL_8N1, 16, 17) with RX first." : "RX of the other side has to lead there.");
             } else if (s.bus == 'U' && pin >= 0) {
@@ -988,6 +1072,27 @@ bool ground(Sheet& s, Spot at) {
     return false;
 }
 
+// A camera whose ribbon leads to this connector: below it if there is room, else somewhere near.
+bool camera(Sheet& s, Spot at, double kind) {
+    std::vector<int> ids;
+    for (const Part& o : s.parts) ids.push_back(o.id);
+    const std::vector<int> want  = groups(s, ids);
+    int                    tried = 0;
+    Part                   p     = makePart(Is::Camera);
+    p.put("camera", kind);
+    for (const Spot& c : around({at.x - p.kind().pins[0].x, at.y + 4 - p.kind().pins[0].y}, 45)) {
+        p.at = c;
+        if (!room(s, p, 0)) continue;
+        if (++tried > 40) return false;
+        Sheet t = s;
+        t.add(p), t.tidy();
+        if (!lead(t, p.pin(0), at) || groups(t, ids) != want) continue;
+        s = std::move(t);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::vector<Finding> review(const Live& l) {
@@ -996,6 +1101,7 @@ std::vector<Finding> review(const Live& l) {
     const Map m(l);
     running(m, w);
     drawing(m, w);
+    cameras(m, w);
     buses(m, w);
     if (l.error().empty() || l.time() > 0.0) modules(m, w), talks(m, w);
     std::stable_sort(w.all.begin(), w.all.end(), [](const Finding& a, const Finding& b) { return a.level > b.level; });
@@ -1008,7 +1114,7 @@ bool mend(Sheet& s, const Finding& f, std::string& error) {
     if (i < 0) return error = "The part is no longer there.", false;
     Part&      p     = s.parts[static_cast<size_t>(i)];
     const auto count = static_cast<int>(p.kind().pins.size());
-    if (f.pin >= count || f.pin2 >= count) return error = "The part has changed.", false;
+    if (f.pin >= count || (f.fix != Finding::Ribbon && f.pin2 >= count)) return error = "The part has changed.", false;  // a ribbon's second end is another part's
     bool done = false;
     switch (f.fix) {
         case Finding::Series: done = f.pin >= 0 && series(s, f.part, f.pin, f.value); break;
@@ -1027,6 +1133,13 @@ bool mend(Sheet& s, const Finding& f, std::string& error) {
         case Finding::Pull: done = f.pin >= 0 && f.pin2 >= 0 && beside(s, resistor(f.value), p.pin(f.pin), p.pin(f.pin2)); break;
         case Finding::Turn: p.turn = (p.turn + 2) & 3, s.tidy(), done = true; break;
         case Finding::Ground: done = f.pin >= 0 && ground(s, p.pin(f.pin)); break;
+        case Finding::Camera: done = f.pin >= 0 && camera(s, p.pin(f.pin), f.value); break;
+        case Finding::Ribbon: {
+            const int o = s.part(f.other);
+            done        = f.pin >= 0 && o >= 0 && f.pin2 >= 0 && f.pin2 < static_cast<int>(s.parts[static_cast<size_t>(o)].kind().pins.size()) && lead(s, p.pin(f.pin), s.parts[static_cast<size_t>(o)].pin(f.pin2));
+            if (done && f.value >= 0.0) s.parts[static_cast<size_t>(i)].put("camera", f.value);  // (the kind that fits there)
+            break;
+        }
         default: error = "There is nothing to be done on the sheet."; return false;
     }
     if (!done) error = "There is no room for it beside " + s.parts[static_cast<size_t>(i)].name + ". Make some, then try again.";

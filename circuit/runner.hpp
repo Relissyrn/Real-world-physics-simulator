@@ -8,6 +8,7 @@
 #pragma once
 
 #include "script.hpp"
+#include "windows.hpp"
 
 #include <memory>
 #include <string>
@@ -23,8 +24,9 @@ public:
     virtual double run(double until) = 0;   // when it did something that the circuit has to know, or 1e300
     virtual double clock() const = 0;       // 1e300 when it is over
     virtual bool   ahead() const { return false; }  // it goes on although what it has done has not happened yet
-    virtual void   begins() {}              // the lab computes one more picture
+    virtual void   begins(double) {}        // the lab goes on, and may take so many seconds for it
     virtual bool   behind() const { return false; }  // it runs outside the lab, and has not come further than clock() yet
+    virtual bool   halts() const { return false; }  // something is worked out for it, or it is behind: the circuit has to wait for it right at clock()
     virtual void   interrupt() = 0;
     virtual void   type(const std::string& text) = 0;
     virtual bool   ended() const = 0;
@@ -34,6 +36,8 @@ public:
     virtual long long          saidInAll() const = 0;
     virtual void               goesOn(const std::string& was, long long inAll) = 0;
     virtual std::vector<std::pair<std::string, std::string>> knows() const = 0;  // its variables, or whatever else there is to look at
+    virtual Windows*           windows() { return nullptr; }                    // the pictures that it shows
+    virtual std::vector<std::shared_ptr<Mind>> minds() const { return {}; }     // the neural networks that it has loaded
 };
 
 // ---- Machine code -------------------------------------------------------------------------------------------------------------

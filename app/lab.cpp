@@ -14,6 +14,10 @@ constexpr wchar_t kOpenKinds[] = L"Circuits and programs\0*.circuit;*.ino;*.py;*
 
 }  // namespace
 
+bool endsWith(const std::wstring& path, const wchar_t* end) {
+    const size_t n = std::wcslen(end);
+    return path.size() > n && _wcsicmp(path.c_str() + path.size() - n, end) == 0;
+}
 bool readFile(const std::wstring& path, std::string& bytes) {
     FILE* f = openFile(path, L"rb");
     if (!f) return false;
@@ -117,6 +121,8 @@ void Lab::discard() {
     for (ID2D1Bitmap1*& b : thumbs_) safeRelease(b);
     for (auto& s : screens_) safeRelease(s.second.bitmap);
     screens_.clear();
+    for (Opened& p : opened_) safeRelease(p.is.bitmap);
+    dropNetworks();
 }
 
 // ---- Changes, and back ---------------------------------------------------------------------------------------------------
@@ -188,7 +194,7 @@ void Lab::load(ckt::Sheet s, const std::wstring& what) {
     for (Range& r : ranges_) r = Range{};
     for (Range& r : xyRanges_) r = Range{};
     for (bool& t : tight_) t = false;
-    flows_.clear(), stress_.clear(), shafts_.clear(), netShown_.clear();
+    flows_.clear(), stress_.clear(), shafts_.clear(), trails_.clear(), netShown_.clear();
     top_ = 1e-3, strongest_ = 0.0;
     codeFor_ = consoleFor_ = 0;
     refused_.clear();
@@ -316,6 +322,13 @@ void Lab::frame(double dt) {
             float& a = shafts_[p.id];
             a = std::fmod(a + static_cast<float>(std::clamp(d->seen(ckt::kSpeedRpm) * 2.0 * kPi / 60.0 * speed_, -15.0, 15.0) * dt), 2.0f * static_cast<float>(kPi));
         }
+        if (p.is == ckt::Is::Pendulum && runs) {
+            std::vector<Point>& way = trails_[p.id];
+            Point               ball[2];
+            ballsOf(p, d, ball);
+            way.push_back(ball[1]);
+            if (way.size() > 48) way.erase(way.begin(), way.end() - 48);
+        }
         if (!tick_) continue;
         double worst = 0.0;
         for (const ckt::Limit& l : live_.limits(static_cast<int>(i)))
@@ -349,6 +362,7 @@ void Lab::event(const ckt::Event& e) {
 bool Lab::openFile(const std::wstring& path) {
     if (isFolder(path)) return openFolder(path);
     if (isProgram(path)) return openProgram(path);
+    if (const int camera = isPicture(path) ? cameraFor() : 0) return loadPicture(camera, path);
     if (const ckt::Part* p = onlyPart(); p && ckt::isBoard(p->is) && !App::isCircuit(path)) return addFile(p->id, path);
     std::string bytes, error;
     if (!readFile(path, bytes)) {
@@ -558,6 +572,7 @@ void Lab::mouseDown(float x, float y, int button, bool twice) {
         endEdit(false);
     }
     if (codeFocus_ && !(h && (h->id.what == wCode || h->id.what == wConsole))) codeFocus_ = false;
+    if (openedFocus_ && !(h && h->id.what == wOpened)) openedFocus_ = 0;
     moved_ = false, holdButton_ = button, pressX_ = x, pressY_ = y;
     auto hold = [this](Hold what) {
         hold_ = what;
@@ -571,6 +586,12 @@ void Lab::mouseDown(float x, float y, int button, bool twice) {
             heldFrom_ = t1;
             return hold(Hold::Back);
         }
+        if (h && h->id.what == wOpened && h->drop) {
+            gripHot_ = *h, grip_ = h->id;
+            hold(Hold::Widget);
+            const auto act = gripHot_.drag;
+            return pressTwice_ = false, act(x, y, true);
+        }
         if (h || !inside(area_, x, y)) return;
         if (button == 3 && drop()) return;
         panX0_ = panX_, panY0_ = panY_;
@@ -581,7 +602,7 @@ void Lab::mouseDown(float x, float y, int button, bool twice) {
             const std::function<void()> act = h->twice;  // (a copy: what it does may draw the window anew, or open a dialog)
             return act();
         }
-        gripHot_ = *h, grip_ = h->id;
+        gripHot_ = *h, grip_ = h->id, pressTwice_ = twice;
         hold(Hold::Widget);
         if (gripHot_.drag) {
             const auto act = gripHot_.drag;
@@ -615,6 +636,7 @@ void Lab::mouseMove(float x, float y) {
     case Hold::Wire: leadWire(x, y); break;
     case Hold::None:
         aim(x, y);
+        if (hover_.what == wOpened && hover_.b == 0) touch(hover_.a, 0, x, y);
         if (pulled_.on) leadWire(x, y);
         if (carried_.on) moveCarried(x, y);
         return;
@@ -636,6 +658,8 @@ void Lab::mouseUp(float x, float y, int button) {
             if (inside(area_, x, y) && !now) place(x, y);
             else if (same) carried_.dragged = false;
             else carried_.on = false;
+        } else if (h.drop) {
+            h.drop(x, y);
         } else if (same && h.click) {
             h.click();
         }
@@ -652,11 +676,13 @@ void Lab::mouseUp(float x, float y, int button) {
 
 void Lab::mouseLost() {
     if (!held()) return;
-    if (hold_ == Hold::Press) {
+    if (hold_ == Hold::Press || hold_ == Hold::Grab || hold_ == Hold::Draw) {
         sheetUp(a_.mouseX_, a_.mouseY_);
     } else if (hold_ == Hold::Widget) {
         if (carried_.dragged) carried_.on = false;
-        gripHot_ = Hot{}, grip_ = Id{};
+        const Hot h = std::move(gripHot_);
+        gripHot_ = Hot{}, grip_ = Id{}, hold_ = Hold::None;
+        if (h.drop) h.drop(a_.mouseX_, a_.mouseY_);
     } else {
         drop();
     }
@@ -717,15 +743,17 @@ LPCWSTR Lab::cursor() const {
     case Hold::Move: return moved_ ? IDC_SIZEALL : IDC_HAND;
     case Hold::Stretch: return IDC_SIZEALL;
     case Hold::Wire: return IDC_CROSS;
-    case Hold::Choose: return IDC_CROSS;
-    case Hold::Press: return IDC_HAND;
+    case Hold::Choose:
+    case Hold::Draw: return IDC_CROSS;
+    case Hold::Press:
+    case Hold::Grab: return IDC_HAND;
     case Hold::Widget: return carried_.on ? IDC_SIZEALL : gripHot_.cursor;
     default: break;
     }
     if (const Hot* h = hotAt(a_.mouseX_, a_.mouseY_)) return h->cursor;
     if (!inside(area_, a_.mouseX_, a_.mouseY_)) return IDC_ARROW;
     if (carried_.on) return IDC_SIZEALL;
-    if (pulled_.on || under_.what == Under::Pin || under_.what == Under::Joint) return IDC_CROSS;
+    if (pulled_.on || under_.what == Under::Pin || under_.what == Under::Joint || paperUnder(a_.mouseX_, a_.mouseY_)) return IDC_CROSS;
     return under_.what == Under::Nothing ? IDC_ARROW : IDC_HAND;
 }
 
@@ -756,6 +784,7 @@ bool Lab::key(WPARAM k, LPARAM lp) {
         return true;
     }
     if (codeFocus_ && codeKey(k, shift, ctrl)) return true;
+    if (openedFocus_ && !ctrl && !menu_.open && !gallery_ && openedKey(k)) return true;
     if (k == VK_ESCAPE) {
         if (menu_.open) menu_.open = false;
         else if (gallery_) gallery_ = false;
@@ -873,6 +902,7 @@ void Lab::typed(wchar_t c) {
         if (c >= 32 && c != 127) edit_->text.type(c), edit_->bad = false, edit_->since = now_;
         return;
     }
+    if (ckt::Windows* w = openedWindows(); w && c != 27) return w->press(c);  // (Esc has gone there as a key)
     if (!codeFocus_ || c == 127 || (c < 32 && ((c != L'\r' && c != L'\t') || GetKeyState(VK_CONTROL) < 0))) return;
     code_.type(c);
     codeChanged();

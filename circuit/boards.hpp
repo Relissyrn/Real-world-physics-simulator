@@ -21,7 +21,7 @@
 
 namespace ckt {
 
-enum class Foot { Gpio, Ground, Five, Three, Input, Reset, Enable, Reference, Rail };  // what a pin of the header is
+enum class Foot { Gpio, Ground, Five, Three, Input, Reset, Enable, Reference, Rail, Camera };  // what a pin of the header is (Camera: the connector for its ribbon)
 
 struct HeaderPin {
     std::string name, also;     // GPIO2, SDA
@@ -53,6 +53,9 @@ struct Board {
     std::vector<int>       pwm, adc, dac;       // empty pwm: all of them can
     std::vector<int>       inputs;              // these can only be inputs
     int                    led = -1;            // the GPIO of the LED on the board
+    bool                   sinks = false;       // which lights when the pin is low
+    int                    flash = -1;          // the GPIO of a bright white LED that lights what a camera sees
+    double                 flashAmps = 0.0;     // which that needs
     double                 logic = 3.3;         // V: a high output
     double                 rises = 1.6, falls = 1.2;  // V: where an input changes
     double                 ohms = 40.0;         // of an output
@@ -90,6 +93,10 @@ struct PinLook {
     bool          dead = false;
 };
 
+struct Unseen {
+    double each = 0.0;  // s: how long each of these bytes took. 0: there were none
+    double most = 0.0;  // s: when the scope shows no more than that, every edge is a real one
+};
 class Computer : public Device, public Engine::Agent {
 public:
     // Which of its pins something is connected to: the others are left out of the equations. Before Engine::build().
@@ -97,7 +104,7 @@ public:
     virtual const Program&     program() const = 0;
     virtual void               type(const std::string& line) = 0;  // into its console
     virtual void               interrupt() = 0;                    // Ctrl+C
-    virtual void               begins() = 0;                       // the lab computes one more picture
+    virtual void               begins(double budget) = 0;          // the lab goes on, and may take so many seconds for it
     virtual void               leads(Outdoors* doors) = 0;         // where programs run outside the lab. Before Device::set(); null: they do not
     virtual void               again() = 0;                        // starts the program anew
     virtual const ScriptError& mistake() const = 0;                // in the program, or what ended it
@@ -110,11 +117,14 @@ public:
     virtual PinLook            look(int pin) const = 0;
     virtual bool               listens(int gpio) const = 0;  // a serial port of the program does, at this pin
     virtual double             light() const = 0;                  // of the LED on the board, 0 to 1
+    virtual double             flash() const = 0;                  // and of the bright one beside its camera
     // By pin: how much time a scope shows that looks at its wire (0: none does), and whether nothing hangs there but parts
     // that belong to a bus; and which of these parts.
     virtual void               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<std::vector<Listener*>>& there) = 0;
-    // A scope looks at this pin's wire, but bytes have just gone by without their edges: how long each of them took (s). 0: no.
-    virtual double             hidden(int pin, double now) const = 0;
+    // The cameras at its connectors. A computer looks for them when it starts: a program that has done so starts again if there is another one now (true).
+    virtual bool               sees(const std::vector<Camera*>& cameras) = 0;
+    // A scope looks at this pin's wire, but bytes have just gone by without their edges.
+    virtual Unseen             hidden(int pin, double now) const = 0;
     // It looks so closely that it is to see every edge, but a message is still on its way without them: for how long (s). 0: no.
     virtual double             blind(int pin, double now) const = 0;
     virtual const std::deque<Spoken>& spoken() const = 0;          // the newest conversations over its buses

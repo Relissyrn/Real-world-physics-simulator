@@ -154,10 +154,24 @@ else:
         return namedtuple("uname_result", "sysname nodename release version machine")(*(("esp32", "esp32") if esp else ("rp2", "rp2")), "1.26.0", "v1.26.0 on 2025-08-09 (GNU 14.2.0 MinSizeRel)", "Generic ESP32 module with ESP32" if esp else "Raspberry Pi Pico with RP2040")
     def statvfs(path):
         return (4096, 4096, 352, 340, 340, 0, 0, 0, 0, 255)
-    def mount(fs, path, readonly=False):
-        raise OSError(19, "ENODEV: the lab's boards have no SD card")
+    mounted = {}
+    class VfsFat:
+        def __init__(self, card):
+            self.card = card
+    def mount(card=None, path=None, readonly=False):
+        import os
+        if card is None:
+            return [(v, k) for k, v in mounted.items()]
+        if not hasattr(getattr(card, "card", card), "readblocks"):
+            raise OSError(19, "ENODEV: there is no memory card (an ESP32-CAM has one: machine.SDCard())")
+        if path in mounted:
+            raise OSError(1, "EPERM")
+        if path.strip("/") not in os.listdir("/"):
+            os.mkdir(path)
+        mounted[path] = card
     def umount(path):
-        raise OSError(22, "EINVAL")
+        if mounted.pop(path, None) is None:
+            raise OSError(22, "EINVAL")
     def dupterm(stream, index=0):
         return None
 )py", nullptr},
@@ -216,6 +230,27 @@ def commonpath(all):
     while all and n < min([len(r) for r in rows]) and len({r[n] for r in rows}) == 1:
         n += 1
     return ("/" if all[0][:1] == "/" else "") + "/".join(rows[0][:n])
+)py", nullptr},
+    {"_io", kPi, R"py(
+class IOBase:
+    closed = False
+    def close(self): self.closed = True
+    def flush(self): pass
+    def readable(self): return False
+    def writable(self): return False
+    def seekable(self): return False
+    def isatty(self): return False
+    def __enter__(self): return self
+    def __exit__(self, *e): self.close()
+    def __iter__(self): return self
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+class RawIOBase(IOBase): pass
+class BufferedIOBase(IOBase): pass
+class TextIOBase(IOBase): pass
 )py", nullptr},
     {"_time", kPi, R"py(
 timezone, altzone, daylight, tzname = 0, 0, 0, ("UTC", "UTC")
@@ -607,6 +642,74 @@ def purge():
     _known.clear()
 )py", nullptr},
     {"ure", Book::Micro, "from re import *\n", nullptr},
+    {"cmath", kBoth, R"py(
+import math
+from math import pi, e, inf, nan, tau
+def phase(z):
+    z = complex(z)
+    return math.atan2(z.imag, z.real)
+def polar(z):
+    return abs(complex(z)), phase(z)
+def rect(r, phi):
+    return complex(r * math.cos(phi), r * math.sin(phi))
+def exp(z):
+    z = complex(z)
+    return rect(math.exp(z.real), z.imag)
+def log(z, base=None):
+    z = complex(z)
+    if z == 0:
+        raise ValueError("math domain error")
+    r = complex(math.log(abs(z)), phase(z))
+    return r if base is None else r / log(base)
+def log10(z):
+    return log(z) / math.log(10)
+def sqrt(z):
+    z = complex(z)
+    r = abs(z)
+    if r == 0:
+        return complex(0, z.imag)
+    a = math.sqrt((r + abs(z.real)) / 2)
+    b = abs(z.imag) / (2 * a)
+    return complex(a, math.copysign(b, z.imag)) if z.real >= 0 else complex(b, math.copysign(a, z.imag))
+def sinh(z):
+    z = complex(z)
+    return complex(math.sinh(z.real) * math.cos(z.imag), math.cosh(z.real) * math.sin(z.imag))
+def cosh(z):
+    z = complex(z)
+    return complex(math.cosh(z.real) * math.cos(z.imag), math.sinh(z.real) * math.sin(z.imag))
+def tanh(z):
+    return sinh(z) / cosh(z)
+def sin(z):
+    z = complex(z)
+    return complex(math.sin(z.real) * math.cosh(z.imag), math.cos(z.real) * math.sinh(z.imag))
+def cos(z):
+    z = complex(z)
+    return complex(math.cos(z.real) * math.cosh(z.imag), -math.sin(z.real) * math.sinh(z.imag))
+def tan(z):
+    return sin(z) / cos(z)
+def asinh(z):
+    return log(z + sqrt(z * z + 1))
+def acosh(z):
+    return log(z + sqrt(z + 1) * sqrt(z - 1))
+def atanh(z):
+    return (log(1 + z) - log(1 - z)) / 2
+def asin(z):
+    return -1j * asinh(1j * z)
+def acos(z):
+    return pi / 2 - asin(z)
+def atan(z):
+    return -1j * atanh(1j * z)
+def isnan(z):
+    z = complex(z)
+    return math.isnan(z.real) or math.isnan(z.imag)
+def isinf(z):
+    z = complex(z)
+    return math.isinf(z.real) or math.isinf(z.imag)
+def isfinite(z):
+    return not isnan(z) and not isinf(z)
+def isclose(a, b, rel_tol=1e-09, abs_tol=0.0):
+    return a == b or abs(a - b) <= max(rel_tol * max(abs(complex(a)), abs(complex(b))), abs_tol)
+)py", nullptr},
     {"hashlib", kBoth, R"py(
 import _re
 from binascii import hexlify
@@ -642,6 +745,203 @@ def sha512(data=b"", **more):
     return _Sum("sha512", data)
 )py", nullptr},
     {"uhashlib", Book::Micro, "from hashlib import *\n", nullptr},
+    {"zlib", Book::Pi, R"py(
+import _arrays
+from binascii import crc32
+DEFLATED, MAX_WBITS, DEF_MEM_LEVEL, DEF_BUF_SIZE = 8, 15, 8, 16384
+Z_NO_COMPRESSION, Z_BEST_SPEED, Z_BEST_COMPRESSION, Z_DEFAULT_COMPRESSION = 0, 1, 9, -1
+Z_DEFAULT_STRATEGY, Z_FILTERED, Z_HUFFMAN_ONLY, Z_RLE, Z_FIXED = 0, 1, 2, 3, 4
+Z_NO_FLUSH, Z_PARTIAL_FLUSH, Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_FINISH = 0, 1, 2, 3, 4
+ZLIB_VERSION = ZLIB_RUNTIME_VERSION = "1.3.1"
+class error(Exception):
+    pass
+def adler32(data, value=1):
+    return _arrays.adler(bytes(data), value)
+def _little(n):
+    return bytes([n & 255, n >> 8 & 255, n >> 16 & 255, n >> 24 & 255])
+def compress(data, level=-1, wbits=MAX_WBITS):
+    data = bytes(data)
+    if level < -1 or level > 9:
+        raise error("Bad compression level")
+    packed = _arrays.packed(data)
+    if wbits < 0:
+        return packed
+    if wbits > 15:
+        return b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff" + packed + _little(crc32(data)) + _little(len(data))
+    sum = adler32(data)
+    return (b"\x78\x01" if level in (0, 1) else b"\x78\xda" if level > 6 else b"\x78\x9c") + packed + bytes([sum >> 24, sum >> 16 & 255, sum >> 8 & 255, sum & 255])
+_SHORT = "Error -5 while decompressing data: incomplete or truncated stream"
+_WRONG = "Error -3 while decompressing data: "
+def _all(data, wbits):
+    """What is in it, and what comes after it."""
+    if wbits > 40:
+        wbits = 31 if data[:2] == b"\x1f\x8b" else 15
+    at = 0
+    if wbits > 15:
+        if len(data) > 1 and data[:2] != b"\x1f\x8b":
+            raise error(_WRONG + "incorrect header check")
+        if len(data) > 2 and data[2] != 8:
+            raise error(_WRONG + "unknown compression method")
+        if len(data) < 10:
+            raise error(_SHORT)
+        flags, at = data[3], 10
+        if flags & 4:
+            at += 2 + data[at] + 256 * data[at + 1]
+        for bit in (8, 16):  # a name, a remark
+            if flags & bit:
+                at = data.index(b"\x00", at) + 1
+        at += flags & 2
+    elif wbits > 0:
+        if len(data) < 2:
+            raise error(_SHORT)
+        if data[0] & 15 != 8 or data[0] >> 4 > 7 or (data[0] * 256 + data[1]) % 31:
+            raise error(_WRONG + "incorrect header check")
+        at = 2
+    try:
+        r, end = _arrays.unpacked(data, at, 80000000, True)
+    except ValueError as e:
+        raise error(_SHORT if "early" in str(e) else _WRONG + "invalid code lengths set") from None
+    tail = 8 if wbits > 15 else 4 if wbits > 0 else 0
+    if len(data) < end + tail:
+        raise error(_SHORT)
+    if tail and data[end:end + 4] != (_little(crc32(r)) if tail == 8 else bytes(reversed(_little(adler32(r))))):
+        raise error(_WRONG + "incorrect data check")
+    if tail == 8 and data[end + 4:end + 8] != _little(len(r)):
+        raise error(_WRONG + "incorrect length check")
+    return r, data[end + tail:]
+def decompress(data, wbits=MAX_WBITS, bufsize=DEF_BUF_SIZE):
+    return _all(bytes(data), wbits)[0]
+class _Packs:
+    def __init__(self, level, wbits):
+        self._level, self._wbits, self._data = level, wbits, bytearray()
+    def compress(self, data):
+        self._data.extend(data)
+        return b""
+    def flush(self, mode=Z_FINISH):
+        return compress(self._data, self._level, self._wbits) if mode == Z_FINISH else b""
+    def copy(self):
+        r = _Packs(self._level, self._wbits)
+        r._data.extend(self._data)
+        return r
+def compressobj(level=-1, method=DEFLATED, wbits=MAX_WBITS, memLevel=DEF_MEM_LEVEL, strategy=Z_DEFAULT_STRATEGY, zdict=None):
+    return _Packs(level, wbits)
+class _Unpacks:
+    def __init__(self, wbits):
+        self._wbits, self._data, self._rest, self.eof, self.unused_data, self.unconsumed_tail = wbits, bytearray(), b"", False, b"", b""
+    def decompress(self, data, max_length=0):
+        """(All of it at once, as soon as the last byte has come.)"""
+        if self.eof:
+            self.unused_data += bytes(data)
+        elif len(data):
+            self._data.extend(data)
+            try:
+                self._rest, self.unused_data = _all(bytes(self._data), self._wbits)
+                self.eof = True
+            except error as e:
+                if "-5" not in str(e):
+                    raise
+        r, self._rest = (self._rest[:max_length], self._rest[max_length:]) if max_length else (self._rest, b"")
+        return r
+    def flush(self, length=DEF_BUF_SIZE):
+        r, self._rest = self._rest, b""
+        return r
+def decompressobj(wbits=MAX_WBITS, zdict=b""):
+    return _Unpacks(wbits)
+)py", nullptr},
+    {"gzip", Book::Pi, R"py(
+import builtins
+import io
+import zlib
+READ, WRITE = "rb", "wb"
+class BadGzipFile(OSError):
+    pass
+def compress(data, compresslevel=9, mtime=None):
+    return zlib.compress(data, compresslevel, 31)
+def decompress(data):
+    data, r = bytes(data), b""
+    while data:
+        if data[:2] != b"\x1f\x8b":
+            raise BadGzipFile("Not a gzipped file (%r)" % data[:2])
+        try:
+            part, data = zlib._all(data, 31)
+        except zlib.error as e:
+            if "-5" in str(e):
+                raise EOFError("Compressed file ended before the end-of-stream marker was reached") from None
+            if "check" in str(e):
+                raise BadGzipFile("CRC check failed") from None
+            raise
+        r += part
+        data = data.lstrip(b"\x00")
+    return r
+class GzipFile:
+    def __init__(self, filename=None, mode="rb", compresslevel=9, fileobj=None, mtime=None):
+        self.name, self.mode, self._level = filename or "", mode, compresslevel
+        self._file, self._mine = fileobj or builtins.open(filename, mode.replace("t", "").replace("b", "") + "b"), fileobj is None
+        self._data, self.closed = io.BytesIO(b"" if self.writable() else decompress(self._file.read())), False
+    def readable(self):
+        return "r" in self.mode
+    def writable(self):
+        return "r" not in self.mode
+    def seekable(self):
+        return True
+    def read(self, size=-1):
+        return self._data.read(size)
+    read1 = read
+    def readline(self, size=-1):
+        return self._data.readline(size)
+    def readlines(self, hint=-1):
+        return self._data.readlines()
+    def readinto(self, to):
+        return self._data.readinto(to)
+    def write(self, data):
+        return self._data.write(data)
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+    def seek(self, at, whence=0):
+        return self._data.seek(at, whence)
+    def tell(self):
+        return self._data.tell()
+    def flush(self, zlib_mode=2):
+        pass
+    def peek(self, n):
+        at = self._data.tell()
+        r = self._data.read(n)
+        self._data.seek(at)
+        return r
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            if self.writable():
+                self._file.write(compress(self._data.getvalue(), self._level))
+            if self._mine:
+                self._file.close()
+    def __iter__(self):
+        return iter(self._data.readlines())
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        self.close()
+class _Text(GzipFile):
+    def __init__(self, file, mode, level, encoding, errors, newline):
+        GzipFile.__init__(self, None if hasattr(file, "read") or hasattr(file, "write") else file, mode, level, file if hasattr(file, "read") or hasattr(file, "write") else None)
+        self.encoding, self._bytes = encoding or "utf-8", self._data
+        self._data = io.StringIO("" if self.writable() else self._bytes.getvalue().decode(self.encoding).replace("\r\n", "\n"))
+    def close(self):
+        if not self.closed and self.writable():
+            self._bytes.write(self._data.getvalue().encode(self.encoding))
+            self._data = self._bytes
+        GzipFile.close(self)
+def open(filename, mode="rb", compresslevel=9, encoding=None, errors=None, newline=None):
+    if "t" in mode:
+        if "b" in mode:
+            raise ValueError("Invalid mode: %r" % (mode,))
+        return _Text(filename, mode, compresslevel, encoding, errors, newline)
+    if encoding is not None:
+        raise ValueError("Argument 'encoding' not supported in binary mode")
+    named = not (hasattr(filename, "read") or hasattr(filename, "write"))
+    return GzipFile(filename if named else None, mode, compresslevel, None if named else filename)
+)py", nullptr},
     {"hmac", kBoth, R"py(
 import hashlib
 class HMAC:

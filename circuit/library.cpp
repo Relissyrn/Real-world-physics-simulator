@@ -4,7 +4,7 @@
 //  What has to do with pins (gpiozero, RPi.GPIO, machine, Arduino) is in
 //  gadgets.cpp.
 // =============================================================================
-#include "machine.hpp"
+#include "arrays.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -44,7 +44,15 @@ Did toInt(Call& c) {
     const Value* v = c.get(0, "x");
     if (!v) return c.give(Value::of(0));
     if (Did did; own(c, *v, "__int__", did)) return did;
-    if (v->t == Value::tFloat) {
+    if (v->is(Sort::Array)) {  // (with only one number in it)
+        if (arrayOf(*v).count() != 1) return c.raise("TypeError", "only 0-dimensional arrays can be converted to Python scalars");
+        Pair x;
+        take(arrayOf(*v).kind, arrayOf(*v).at(), 0, 1, &x);
+        if (isWhole(arrayOf(*v).kind)) return c.give(Value::of(wholeIn(c.m, *v)));
+        long long n;
+        return c.m.whole(x.real(), n) ? c.give(Value::of(n)) : Did::Raise;
+    }
+    if (v->broken()) {
         long long n;
         return c.m.whole(v->f, n) ? c.give(Value::of(n)) : Did::Raise;
     }
@@ -74,6 +82,12 @@ Did toFloat(Call& c) {
     const Value* v = c.get(0, "x");
     if (!v) return c.give(Value::of(0.0));
     if (v->number()) return c.give(Value::of(v->real()));
+    if (v->is(Sort::Array)) {
+        if (arrayOf(*v).count() != 1) return c.raise("TypeError", "only 0-dimensional arrays can be converted to Python scalars");
+        if (isPair(arrayOf(*v).kind)) return c.raise("TypeError", "a complex number cannot become a float: take its .real");
+        double x;
+        return take(arrayOf(*v).kind, arrayOf(*v).at(), 0, 1, &x), c.give(Value::of(x));
+    }
     if (Did did; own(c, *v, "__float__", did)) return did;
     if (!isText(v) && !v->is(Sort::Bytes)) return needs(c, "float() needs a number or a text");
     const std::string s   = trimmed(isText(v) ? text(*v) : static_cast<Bytes*>(v->o)->text());
@@ -173,13 +187,15 @@ Did fRange(Call& c) {
 }
 Did fAbs(Call& c) {
     if (Did did; c.n == 1 && own(c, c.pos[0], "__abs__", did)) return did;
+    if (c.n == 1 && ofArrays(c.pos[0])) return c.give(turned(c.m, kMax, c.pos[0]));
     if (c.n != 1 || !c.pos[0].number()) return needs(c, "abs() needs one number");
     return c.give(c.pos[0].t == Value::tFloat ? Value::of(std::fabs(c.pos[0].f)) : Value::of(c.pos[0].i < 0 ? -c.pos[0].i : c.pos[0].i));
 }
 Did fRound(Call& c) {
     const Value *v = c.get(0, "number"), *digits = c.get(1, "ndigits");
     if (Value said; v && v->is(Sort::Instance) && c.m.asks(*v, "__round__", digits ? std::vector<Value>{*digits} : std::vector<Value>{}, said)) return c.give(said);
-    if (!v || !v->number()) return needs(c, "round() needs a number");
+    if (v && v->t > Value::tObject && digits && !digits->isNone()) return c.give(settled(c.m, roundArray(c.m, asArray(c.m, *v), static_cast<int>(std::clamp(digits->i, -300ll, 300ll)))));
+    if (!v || !v->number()) return c.raise("TypeError", v ? std::string("type ") + c.m.typeName(*v) + " doesn't define __round__ method" : "round() needs a number");
     if (digits && !digits->isNone()) {
         if (!digits->whole()) return needs(c, "round() needs a whole number of digits");
         const int n = static_cast<int>(std::clamp(digits->i, -20ll, 20ll));
@@ -398,6 +414,7 @@ Did fCallable(Call& c) { return c.give(Value::of(c.n > 0 && isCall(&c.pos[0])));
 Did fSetattr(Call& c) {
     Did did;
     if (c.n != 3 || !isText(&c.pos[1])) return needs(c, "setattr() needs a thing, a name and a value");
+    if (Value said; c.pos[0].is(Sort::Instance) && c.m.asks(c.pos[0], "__setattr__", {c.pos[1], c.pos[2]}, said)) return c.nothing();
     if (!c.m.setAttribute(c.f, c.pos[0], c.m.name(text(c.pos[1])), c.pos[2], did)) return Did::Raise;
     return did == Did::Again ? did : c.nothing();
 }
@@ -461,17 +478,18 @@ Did fSpecial(Call& c) {
     return c.give(held);
 }
 
+Did fNothing(Call& c) { return c.raise("TypeError", "'ellipsis' object is not callable"); }
 struct Named {
     const char* name;
     NativeFn    fn;
 };
 const Named kFunctions[] = {
-    {"print", fPrint}, {"input", fInput}, {"open", fileOpen}, {"len", fLen}, {"range", fRange}, {"int", toInt}, {"float", toFloat}, {"str", toText}, {"bool", toBool}, {"list", toList<Sort::List>},
+    {"print", fPrint}, {"input", fInput}, {"open", fileOpen}, {"len", fLen}, {"range", fRange}, {"int", toInt}, {"float", toFloat}, {"complex", toComplex}, {"str", toText}, {"bool", toBool}, {"list", toList<Sort::List>},
     {"tuple", toList<Sort::Tuple>}, {"dict", toDict}, {"abs", fAbs}, {"round", fRound}, {"min", fBest<kLess>}, {"max", fBest<kGreater>}, {"sum", fSum}, {"sorted", fSorted},
     {"reversed", fReversed}, {"enumerate", fEnumerate}, {"zip", fZip}, {"map", fMap<false>}, {"filter", fMap<true>}, {"any", fEvery<false>}, {"all", fEvery<true>}, {"divmod", fDivmod},
     {"pow", fPow}, {"chr", fChr}, {"ord", fOrd}, {"hex", fBased<'x'>}, {"bin", fBased<'b'>}, {"oct", fBased<'o'>}, {"repr", fRepr}, {"format", fFormat}, {"callable", fCallable},
     {"exit", fExit}, {"quit", fExit}, {"hasattr", fHasattr}, {"getattr", fGetattr}, {"super", fSuper}, {"type", fType}, {"isinstance", fIsinstance}, {"set", fSet}, {"slice", fSlice},
-    {"property", fSpecial<Special::Property>}, {"staticmethod", fSpecial<Special::Static>}, {"classmethod", fSpecial<Special::Whole>},
+    {"Ellipsis", fNothing}, {"property", fSpecial<Special::Property>}, {"staticmethod", fSpecial<Special::Static>}, {"classmethod", fSpecial<Special::Whole>},
     {"iter", fIter}, {"next", fNext}, {"setattr", fSetattr}, {"hash", fHash}, {"id", fId}, {"bytes", toBytes<Bytes::Fixed>}, {"bytearray", toBytes<Bytes::Array>}, {"memoryview", toBytes<Bytes::View>}};
 
 const char* const kErrors[][2] = {  // each with what it is a special case of
@@ -487,14 +505,38 @@ const char* const kErrors[][2] = {  // each with what it is a special case of
     {"Warning", "Exception"}, {"UserWarning", "Warning"}, {"DeprecationWarning", "Warning"}, {"PendingDeprecationWarning", "Warning"}, {"RuntimeWarning", "Warning"}, {"FutureWarning", "Warning"},
     {"ResourceWarning", "Warning"}, {"ImportWarning", "Warning"}, {"SyntaxWarning", "Warning"}, {"UnicodeWarning", "Warning"}, {"BytesWarning", "Warning"}, {"object", nullptr},
     {"ModuleNotFoundError", "ImportError"}, {"MemoryError", "Exception"}, {"AssertionError", "Exception"}, {"StopIteration", "Exception"}, {"StopAsyncIteration", "Exception"}, {"GeneratorExit", "BaseException"}, {"StatisticsError", "ValueError"}, {"BadPinFactory", "Exception"},
+    {"numpy._core._exceptions.UFuncTypeError", "TypeError"}, {"numpy.exceptions.AxisError", "ValueError"}, {"numpy.linalg.LinAlgError", "ValueError"}, {"cv2.error", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.Fail", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidArgument", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.NoSuchFile", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.NoModel", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.EngineError", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.RuntimeException", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidProtobuf", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.ModelLoaded", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.NotImplemented", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidGraph", "Exception"},
+    {"onnxruntime.capi.onnxruntime_pybind11_state.EPFail", "Exception"},
     {"GPIOPinInUse", "Exception"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
 
 Value native(Machine& m, NativeFn fn, const char* name) { return Value::of(static_cast<Object*>(m.make<Native>(fn, name))); }
 
 Did fType(Call& c) {
-    if (c.n != 1) return needs(c, "type() needs one value");
+    if (c.n == 3 && isText(&c.pos[0])) {  // type(name, bases, what it has): a new class
+        const Value &bases = c.pos[1], &has = c.pos[2];
+        if (!bases.is(Sort::Tuple)) return c.raise("TypeError", std::string("type.__new__() argument 2 must be tuple, not ") + c.m.typeName(bases));
+        if (!has.is(Sort::Dict)) return c.raise("TypeError", std::string("type.__new__() argument 3 must be dict, not ") + c.m.typeName(has));
+        if (items(bases).size() > 1) return c.raise("TypeError", "in the lab a class can be made from one other class only");
+        if (!items(bases).empty() && !items(bases)[0].is(Sort::Class)) return c.raise("TypeError", "a class can only be made from another class");
+        Class* const x    = c.m.make<Class>();
+        const Value  made = Value::of(static_cast<Object*>(x));
+        x->name           = static_cast<Str*>(c.pos[0].o)->s;
+        if (!items(bases).empty()) x->base = items(bases)[0];
+        for (const auto& [key, v] : static_cast<Dict*>(has.o)->v)
+            if (key.is(Sort::Str)) x->attrs.emplace_back(c.m.name(static_cast<Str*>(key.o)->s), v);
+        if (Value fn = c.m.toldOf(made), said; fn.is(Sort::Func) && !c.m.callNow(c.f, fn, {made}, said)) return Did::Raise;
+        return c.give(made);
+    }
+    if (c.n != 1) return needs(c, "type() takes 1 or 3 arguments");
     const Value& v = c.pos[0];
     if (v.is(Sort::Instance)) return c.give(static_cast<Instance*>(v.o)->cls);
+    if (Value k; ofArrays(v) && !c.m.single() && arrayModule(c.m, c.m.typeName(v) + 6, k)) return c.give(k);  // numpy.float32
     const char* name = c.m.typeName(v);
     for (const Named& k : kFunctions)
         if (std::strcmp(k.name, name) == 0) return c.give(native(c.m, k.fn, k.name));
@@ -507,6 +549,9 @@ bool isOne(const Machine& m, const Value& v, const Value& cls, int depth = 0) {
     if (cls.is(Sort::Class)) return static_cast<Class*>(cls.o)->name == "object" || (v.is(Sort::Instance) && m.subclass(static_cast<Instance*>(v.o)->cls, cls));
     if (!cls.is(Sort::Native)) return false;
     const char* name = static_cast<Native*>(cls.o)->name;
+    if (std::strncmp(name, "numpy.", 6) == 0) return isArrayType(name, v);
+    if (v.is(Sort::Array) && std::strcmp(name, "complex") == 0) return arrayOf(v).single && arrayOf(v).kind != Number::C64;
+    if (v.t == Value::tReal && v.kind == Number::F64 && std::strcmp(name, "float") == 0) return true;  // (np.float64 is a float, too)
     return std::strcmp(name, m.typeName(v)) == 0 || (std::strcmp(name, "int") == 0 && v.t == Value::tBool);
 }
 Did fSet(Call& c) {
@@ -1554,14 +1599,15 @@ const std::vector<Entry> kCollections = {{"deque", qDeque, 0, 0}, {"defaultdict"
 const std::vector<Entry> kStatistics  = {{"mean", qStatistics<0>, 0, 0}, {"median", qStatistics<1>, 0, 0}, {"stdev", qStatistics<2>, 0, 0}};
 const std::vector<Entry> kNone;
 
-enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns };
+enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns, mNumpy, mUlab, mUlabNumpy, mArrays, mNetworks, mCamera, mPillow, mVision, mBuiltins };
 const struct {
     const char* name;
     int         id;
     int         where;  // 1: only on a Raspberry Pi, 2: only with MicroPython
 } kModules[] = {{"_wires", mWires, 0}, {"_draw", mDraw, 0}, {"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"os.path", mOsPath, 1}, {"io", mIo, 0}, {"json", mJson, 0}, {"gc", mGc, 0}, {"_collections", mCollections, 0}, {"_core", mCore, 0}, {"_threading", mThreading, 0}, {"_re", mPatterns, 0}, {"errno", mErrno, 0}, {"uerrno", mErrno, 2}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"_signal", mSignal, 1},
                 {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
-                {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}, {"uio", mIo, 2}, {"ujson", mJson, 2}};
+                {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}, {"uio", mIo, 2}, {"ujson", mJson, 2},
+                {"numpy", mNumpy, 1}, {"ulab", mUlab, 2}, {"ulab.numpy", mUlabNumpy, 2}, {"_arrays", mArrays, 0}, {"_networks", mNetworks, 0}, {"_camera", mCamera, 0}, {"_pillow", mPillow, 0}, {"_vision", mVision, 1}, {"builtins", mBuiltins, 0}};
 const std::vector<Entry>& entriesOf(int module) {
     switch (module) {
         case mTime: return kTime;
@@ -1590,6 +1636,12 @@ const std::vector<Entry>& entriesOf(int module) {
         case mHex: return hexEntries();
         case mWires: return wiresEntries();
         case mDraw: return drawEntries();
+        case mNumpy: case mUlabNumpy: return arrayEntries(module == mUlabNumpy);
+        case mArrays: return algebraEntries();
+        case mNetworks: return networkEntries();
+        case mCamera: return cameraEntries();
+        case mPillow: return pillowEntries();
+        case mVision: return visionEntries();
         default: return kNone;
     }
 }
@@ -1702,7 +1754,17 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
         return !out.nothing() || moduleNamed(m, "gpiozero." + name, out);
     }
     if (mod.id == mStruct && name == "error") return builtin(m, m.name("struct.error"), out);
+    if (mod.id == mArrays && (name == "AxisError" || name == "LinAlgError")) return builtin(m, m.name((name[0] == 'A' ? "numpy.exceptions." : "numpy.linalg.") + name), out);
+    if (mod.id == mVision && name == "error") return builtin(m, m.name("cv2.error"), out);
+    if (mod.id == mNetworks && builtin(m, m.name("onnxruntime.capi.onnxruntime_pybind11_state." + name), out)) return true;
+    if (mod.id == mUlab && name == "__version__") return out = m.str("6.7.3-4D-c"), true;
+    if (mod.id == mUlab && name == "numpy") return moduleNamed(m, "ulab.numpy", out);
+    if (mod.id == mNumpy || mod.id == mUlabNumpy) {
+        if (arrayModule(m, name, out)) return true;
+        if (name == "linalg" || name == "fft" || name == "random") return moduleNamed(m, (mod.id == mNumpy ? "numpy." : "ulab.numpy.") + name, out);
+    }
     if (mod.id == mMath && name == "nan") return out = Value::of(std::nan("")), true;
+    if (mod.id == mBuiltins) return name[0] != '_' && builtin(m, m.name(name), out);
     for (const std::vector<Entry>* all : {&entriesOf(mod.id), mod.id == mMachine ? &machinePorts() : &kNone})
         for (const Entry& e : *all) {
             if (name != e.name) continue;
@@ -1727,6 +1789,7 @@ void moduleNames(const Machine& m, const Module& mod, std::vector<std::string>& 
             if ((mod.id == mGpiozero ? n[0] >= 'A' && n[0] <= 'Z' && n != "Thread" : n[0] != '_') && std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
     if (mod.id == mMachine)
         for (const Entry& e : machinePorts()) names.push_back(e.name);
+    if (mod.id == mNumpy) arrayModuleNames(names);
 }
 bool constantOf(const char* type, const std::string& name, int& number) {
     static const struct {
@@ -1740,7 +1803,8 @@ bool constantOf(const char* type, const std::string& name, int& number) {
     return false;
 }
 bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value& out) {
-    if (name == "__name__") return out = m.str(n.name), true;  // (of a type: type(3).__name__)
+    if (name == "__name__") return out = m.str(std::strncmp(n.name, "numpy.", 6) == 0 ? n.name + 6 : n.name), true;  // (of a type: type(3).__name__)
+    if (const NativeFn fn = partOfFunction(n.fn, name)) return out = native(m, fn, n.name), true;                 // np.maximum.reduce
     if (int k; constantOf(n.name, name, k)) return out = Value::of(k), true;
     if (const NativeFn fn = bytesFunction(n, name)) return out = native(m, fn, "method"), true;
     if (const NativeFn fn = moreOfType(n, name)) return out = native(m, fn, "method"), true;
@@ -1753,6 +1817,8 @@ bool nativeAttribute(Machine& m, const Native& n, const std::string& name, Value
     return out = Value::of(static_cast<Object*>(f)), true;
 }
 NativeFn methodOf(const Value& v, const std::string& name) {
+    if (v.is(Sort::Array) || v.t > Value::tObject)
+        if (const NativeFn fn = arrayMethod(name)) return fn;
     if (const NativeFn fn = moreMethod(v, name)) return fn;
     if (v.is(Sort::Str)) return among(kTextMethods, name);
     if (v.is(Sort::List)) return static_cast<List*>(v.o)->queue ? among(kQueueMethods, name) : among(kListMethods, name);

@@ -4,13 +4,17 @@
 
 #include "../circuit/outside.hpp"
 
+#include <cstdint>
 #include <map>
-#include <set>
 
 namespace dpapp {
 
 class PythonDoor : public ckt::Outdoors {
 public:
+    PythonDoor() = default;
+    ~PythonDoor() override;                // the copies of the circuit's files go with it; what its programs have written stays
+    PythonDoor(const PythonDoor&)            = delete;
+    PythonDoor& operator=(const PythonDoor&) = delete;
     static const std::wstring& python();   // where it is; empty: there is none here
     // A program runs with the rights of whoever sits at this computer: only what they have agreed to is started.
     bool allowed(const std::string& text, const ckt::Files& files) const;
@@ -24,7 +28,7 @@ public:
 private:
     std::wstring place(int part) const;
     std::vector<std::pair<std::string, ckt::Files>> allowed_;
-    std::map<std::wstring, std::set<std::string>>   put_;  // what lies in these places because the circuit has it
+    std::map<std::wstring, std::map<std::string, std::uint64_t>> put_;  // what lies in these places because the circuit has it, and since when
     int circuit_ = 1;
 };
 

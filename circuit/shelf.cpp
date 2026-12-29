@@ -138,6 +138,43 @@ std::vector<Kind> moduleKinds() {
     k.push_back({Is::Ring, "ring", "Light ring", "WS2812B in a circle", "U", gDisplay, {{"VCC", -8, -6}, {"GND", -8, -4}, {"DIN", -8, 6}, {"DOUT", 8, 6}}, -7.0f, -7.0f, 7.0f, 7.0f,
                  {{"size", "LEDs", "", 0.0, 3.0, 1.0, sChoice, true, "The first one is at the top; they are counted clockwise.", "8|12|16|24"}, kinds}, {}, kPixels});
     k.push_back({Is::Square, "square", "Light square", "WS2812B, 8 x 8", "U", gDisplay, {{"VCC", -9, -2}, {"GND", -9, 2}, {"DIN", -9, 0}, {"DOUT", 9, 0}}, -8.0f, -7.0f, 8.0f, 7.0f, {kinds}, {}, kPixels});
+    // ---- Something to be moved (pendulum.cpp)
+    k.push_back({Is::Pendulum, "pendulum", "Double pendulum", "two motors, two angle sensors", "DP", gLoad,
+                 {{"VCC", -12, -9}, {"GND", -12, -7}, {"SCK", -12, -4}, {"MISO", -12, -2}, {"MOSI", -12, 0}, {"CS1", -12, 3}, {"CS2", -12, 5}, {"M1+", -8, 12}, {"M1-", -6, 12}, {"M2+", 6, 12}, {"M2-", 8, 12}},
+                 -11.0f, -11.0f, 11.0f, 11.0f,
+                 {{"length1", "Upper arm", "m", 0.05, 2.0, 1.0, sLog, true, "From the stand to the first ball."},
+                  {"length2", "Lower arm", "m", 0.05, 2.0, 1.0, sLog, true, "From the first ball to the second one."},
+                  {"ball1", "Upper ball", "kg", 1e-3, 10.0, 1.0, sLog, true, "Of steel."},
+                  {"ball2", "Lower ball", "kg", 1e-3, 10.0, 1.0, sLog, true, "Of steel."},
+                  {"rod1", "Upper rod", "kg", 0.0, 5.0, 0.0, sLogZero, false, "Of aluminium, as thick as its weight makes it."},
+                  {"rod2", "Lower rod", "kg", 0.0, 5.0, 0.0, sLogZero, false, "Of aluminium, as thick as its weight makes it."},
+                  {"friction", "Bearings", "N m s", 0.0, 1.0, 0.01, sLogZero, false, "Their friction: so much torque for each rad/s."},
+                  {"dry", "Gears", "N m", 0.0, 5.0, 0.05, sLogZero, false, "The torque that it takes to turn a motor at all."},
+                  {"torque", "Torque per ampere", "N m/A", 1e-3, 10.0, 1.0, sLog, true, "Of each motor with its gears, at the arm. It also makes so many volts for each rad/s that it turns."},
+                  {"ohms", "Motor's resistance", kOhm, 0.05, 100.0, 0.4, sLog, true, "Of its winding."},
+                  {"henries", "Motor's inductance", "H", 1e-5, 0.1, 1e-3, sLog, false, "Of its winding: it smooths the current of a PWM signal."},
+                  {"from1", "Upper arm at first", kDegree, -180.0, 180.0, 0.0, sLinear, false, "When it is switched on: 0 is hanging down, 180 upright."},
+                  {"from2", "Lower arm at first", kDegree, -180.0, 180.0, 0.0, sLinear, false, "When it is switched on: 0 is hanging down, 180 upright."}},
+                 {{"1 m, 1 kg", "as in the simulator", {{"length1", 1.0}, {"length2", 1.0}, {"ball1", 1.0}, {"ball2", 1.0}, {"friction", 0.01}, {"dry", 0.05}, {"torque", 1.0}, {"ohms", 0.4}, {"henries", 1e-3}}},
+                  {"20 cm, 100 g", "for a desk", {{"length1", 0.2}, {"length2", 0.2}, {"ball1", 0.1}, {"ball2", 0.1}, {"friction", 1e-4}, {"dry", 1e-3}, {"torque", 0.1}, {"ohms", 2.0}, {"henries", 1e-3}}}},
+                 "The simulator's double pendulum, with a motor in each bearing. While the circuit runs you can take a ball with the mouse and pull. Two AS5048A sensors tell the angles over SPI (mode 1, 16 bits, up to 10 MHz): 0xFFFF asks, the next "
+                 "word brings 14 bits; CS1 measures the upper arm against the stand, CS2 the lower arm against the upper one, both counterclockwise from hanging down. A motor pushes its arm counterclockwise when + is above -. The motors need drivers "
+                 "for up to 15 A and a supply of 24 V."});
+    // ---- Something that sees (camera.cpp)
+    k.push_back({Is::Camera, "camera", "Camera", "sees a drawing, a picture, a pendulum", "CAM", gModule, {{"CSI", 0, -11}}, -11.0f, -10.0f, 11.0f, 9.0f,
+                 {{"scene", "Before it", "", 0.0, 3.0, 0.0, sChoice, true, "What it sees. On the sheet you draw with the mouse, also while a program runs.", "A sheet to draw on|A picture|The double pendulum|A colour chart"},
+                  {"camera", "Camera", "", 0.0, 3.0, 0.0, sChoice, true,
+                   "The first three are for a Raspberry Pi: 5, 8 and 12 million dots; the third one has to focus. The OV2640 belongs to an ESP32-CAM. For pictures of 640 x 480 the Modules 2 and 3 use only the middle of what they "
+                   "see, as the real ones do; the first one uses all of it.",
+                   "Camera Module 1|Camera Module 2|Camera Module 3|OV2640"},
+                  {"pen", "Pen", "", 0.0, 4.0, 0.0, sChoice, true, "To draw on the sheet.", "Black|Red|Green|Blue|Rubber"},
+                  {"width", "Its width", "%", 0.5, 20.0, 6.0, sLog, true, "Of the sheet's height."},
+                  {"lux", "Light", "lx", 0.1, 1e5, 300.0, sLog, true, "That falls on what is before it: 300 lx in a bright room, 50 in the evening, 10,000 in the open. With little light the exposure becomes long, and the picture noisy."},
+                  {"distance", "Distance", "m", 0.05, 20.0, 0.4, sLog, false, "To what is before it. The Camera Module 3 is only sharp at the distance that it is focused on."},
+                  {"shade", "Shade", "%", 0.0, 90.0, 0.0, sLinear, false, "So much less light than at the upper left falls on the lower right corner."}},
+                 {},
+                 "Its ribbon leads to CAM of a Raspberry Pi. Programs there use picamera2 and cv2 (OpenCV); on an ESP32-CAM, esp_camera.h. What the signals on the ribbon do is not simulated: the pictures come when they would "
+                 "come, exposed and noisy as they would be. A frame shows which part of all that the camera sees the program gets."});
     return k;
 }
 
@@ -158,13 +195,14 @@ const struct {
     {Is::Regulator, "ldo 7805"}, {Is::FlipFlop, "latch counter logic"}, {Is::Bridge, "h-bridge l298"}, {Is::Adc, "adc analog spi"}, {Is::Lamp, "bulb light"}, {Is::Motor, "fan"},
     {Is::Buzzer, "sound tone"}, {Is::Speaker, "sound tone"}, {Is::Ultrasonic, "sonar range sensor"}, {Is::Line, "cable coax"},
     {Is::Pi5, "linux python spi i2c"}, {Is::Pi4, "linux python spi i2c"}, {Is::PiZero, "linux python spi i2c"}, {Is::Pico, "rp2040 rp2350 micropython mcu"}, {Is::Uno, "atmega328 mcu microcontroller"},
-    {Is::Nano, "atmega328 mcu microcontroller"}, {Is::Esp32, "micropython mcu microcontroller"}, {Is::Oled, "screen i2c"}, {Is::TextLcd, "lcd screen i2c 1602 2004"},
+    {Is::Nano, "atmega328 mcu microcontroller"}, {Is::Esp32, "micropython mcu microcontroller"}, {Is::EspCam, "micropython mcu microcontroller ov2640 picture photo"}, {Is::Oled, "screen i2c"}, {Is::TextLcd, "lcd screen i2c 1602 2004"},
     {Is::Climate, "barometer hygrometer temperature i2c sensor"}, {Is::Motion, "gyroscope accelerometer imu mpu6050 i2c sensor"}, {Is::Lux, "brightness i2c sensor"},
     {Is::Clock, "rtc time date i2c"}, {Is::Volts16, "adc analog i2c"}, {Is::Power, "current voltage i2c sensor"}, {Is::Dac12, "dac analog i2c"}, {Is::Expander, "gpio port i2c"},
     {Is::Servos16, "pwm i2c"}, {Is::Memory, "eeprom i2c"}, {Is::Gps, "satellite position nmea serial uart sensor"}, {Is::Damp, "humidity temperature hygrometer sensor"},
     {Is::Dallas, "temperature 1-wire onewire sensor"}, {Is::Tft, "tft lcd screen spi"}, {Is::Matrix, "display screen spi"}, {Is::Banner, "display screen matrix spi"},
     {Is::Digits8, "7-segment 7 segment seven-segment display spi"}, {Is::Digits4, "7-segment 7 segment seven-segment display clock"}, {Is::Strip, "led neopixel rainbow"},
-    {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"},
+    {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"}, {Is::Pendulum, "robot arm balance swing encoder as5048a policy reinforcement learning"},
+    {Is::Camera, "picture photo image opencv cv2 picamera2 vision webcam eye ov5647 imx219 imx708 ov2640 csi"},
 };
 std::string lower(std::string s) {
     for (char& c : s)

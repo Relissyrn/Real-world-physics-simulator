@@ -758,7 +758,7 @@ bool Avr::spiGoes(Cycle at) {
                     }
                     const double end = begin + 8.0 * each;
                     spiBlock_->bytes += static_cast<char>(spiHeard(spiByte_)), spiBlock_->times.push_back(end);
-                    for (int g : {13, 11, 12}) pins.hurries(g, 8.0 * each, begin, end);
+                    for (int g : {13, 11, 12}) pins.hurries(g, 8.0 * each, 8.0 * spiBitCycles() * tick_, begin, end);
                     spi_ = Shift::Knows, due_[dSpi] = spiFrom_ + static_cast<Cycle>(8 * n);
                     return true;
                 }
@@ -902,7 +902,7 @@ bool Avr::shines(int g, bool high, Cycle at) {
         s->bits = 0;
         if (s->said.size() < 4000) s->said += static_cast<char>(s->byte);
         (s->hidden ? s->bytes : s->sent) += static_cast<char>(s->byte);
-        if (s->hidden) pins.hurries(g, 1e-5, t - 1e-5, t);
+        if (s->hidden) pins.hurries(g, 1e-5, 1e-5, t - 1e-5, t);
     }
     // (A pause of 0.3 ms would end the picture: so they must not come much later than they were sent.)
     if (s->hidden && s->bytes.size() >= 10) handsOver(*s, t);
@@ -1151,7 +1151,7 @@ void Avr::twiHand(double from, double to) {
     b->who = twiWho_, b->hub = pins.hub() ? pins.hub()->id : 0, b->byte = twiByte_;
     const int mode = twiJob_ == Job::Stop ? 4 : twiJob_ == Job::Start ? 3 : twiMode_;
     if (mode < 3)
-        for (int g : {18, 19}) pins.hurries(g, to - from, from, to);
+        for (int g : {18, 19}) pins.hurries(g, to - from, twiBit(), from, to);
     pins.when(to, [b, mode, from, to, host = &pins] {
         const Hub* h = host->hub();
         b->done      = true;

@@ -446,7 +446,8 @@ std::vector<Kind> makeCatalogue() {
                  {{"DRV8833", "3 to 10.8 V, 1.5 A", {{"drop", 0.0}, {"ohms", 0.36}, {"amps", 1.5}, {"rise", 40.0}, {"draw", 1.7e-3}}},
                   {"L298N", "to 46 V, 2 A, loses 2.5 V", {{"drop", 1.4}, {"ohms", 1.15}, {"amps", 2.0}, {"rise", 35.0}, {"draw", 0.036}}},
                   {"L293D", "to 36 V, 0.6 A, loses 2.6 V", {{"drop", 2.2}, {"ohms", 0.7}, {"amps", 0.6}, {"rise", 36.0}, {"draw", 0.02}}},
-                  {"TB6612FNG", "to 15 V, 1.2 A", {{"drop", 0.0}, {"ohms", 0.5}, {"amps", 1.2}, {"rise", 92.0}, {"draw", 1.5e-3}}}},
+                  {"TB6612FNG", "to 15 V, 1.2 A", {{"drop", 0.0}, {"ohms", 0.5}, {"amps", 1.2}, {"rise", 92.0}, {"draw", 1.5e-3}}},
+                  {"BTS7960", "to 27 V, 43 A, with a heat sink", {{"drop", 0.0}, {"ohms", 0.016}, {"amps", 43.0}, {"rise", 3.0}, {"draw", 4e-3}}}},
                  "An H-bridge: each input switches one end of the motor to plus or to ground. A PWM signal at EN sets the speed. A computer's pins cannot drive a motor themselves."});
     k.push_back({Is::Adc, "adc", "A/D converter", "MCP3008, 8 inputs", "U", gChip,
                  {{"CH0", -4, -4}, {"CH1", -4, -3}, {"CH2", -4, -2}, {"CH3", -4, -1}, {"CH4", -4, 0}, {"CH5", -4, 1}, {"CH6", -4, 2}, {"CH7", -4, 3},
@@ -589,8 +590,8 @@ const Kind* kindNamed(const std::string& key) {
         if (key == k.key) return &k;
     return nullptr;
 }
-bool isBoard(Is is) { return is >= Is::Pi5 && is <= Is::Esp32; }
-bool isModule(Is is) { return is >= Is::Oled && is <= Is::Square; }
+bool isBoard(Is is) { return is >= Is::Pi5 && is <= Is::EspCam; }
+bool isModule(Is is) { return is >= Is::Oled && is <= Is::Pendulum; }
 bool onTwoWires(Is is) { return is >= Is::Oled && is <= Is::Memory; }
 
 double Part::get(const char* key) const {

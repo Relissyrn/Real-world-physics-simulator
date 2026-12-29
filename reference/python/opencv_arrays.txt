@@ -1,0 +1,137 @@
+b uint8 (90, 128) 865111049
+merged uint8 (90, 128, 3) 2545900731
+merged2 uint8 (90, 128, 4) 359822826
+flip-1 uint8 (90, 128, 3) 3870940282
+flipg-1 int16 (90, 128) 650927335
+flip0 uint8 (90, 128, 3) 3836136023
+flipg0 int16 (90, 128) 3336145412
+flip1 uint8 (90, 128, 3) 248629023
+flipg1 int16 (90, 128) 4008514756
+rot0 uint8 (128, 90, 3) 3943259393
+rotg0 float32 (128, 90) 5929.14 0.0392157 0.937255 17776.4
+rot1 uint8 (90, 128, 3) 3870940282
+rotg1 float32 (90, 128) 5929.14 0.0392157 0.937255 17794.4
+rot2 uint8 (128, 90, 3) 235862199
+rotg2 float32 (128, 90) 5929.14 0.0392157 0.937255 17776
+tr uint8 (128, 90, 3) 2917559104
+trg uint8 (128, 90) 1522765397
+mb0 uint8 (98, 137, 3) 2056444536
+mbg0 int16 (98, 137) 803304519
+mb1 uint8 (98, 137, 3) 3247664595
+mbg1 int16 (98, 137) 1104623773
+mb2 uint8 (98, 137, 3) 4077964394
+mbg2 int16 (98, 137) 1434689514
+mb3 uint8 (98, 137, 3) 3540298455
+mbg3 int16 (98, 137) 3833208681
+mb4 uint8 (98, 137, 3) 3391437865
+mbg4 int16 (98, 137) 1460289662
+hc uint8 (90, 256, 3) 3240746419
+vc uint8 (200, 128) 3059928176
+(138.51432291666669, 138.02152777777778, 115.15946180555557, 0.0) (150.37616438356164, 121.50630136986301, 72.59671232876711, 0.0) (131.24401041666667, 0.0, 0.0, 0.0) (218.70807291666668, 0.0, 0.0, 0.0)
+(3, 1) [138.51432292 138.02152778 115.15946181] [73.64586082 61.41389824 70.43747231]
+[[110.17232877]] [[29.10555474]]
+(1595685.0, 1590008.0, 1326637.0, 0.0) (1511931.0, 0.0, 0.0, 0.0) 3650 11450
+(10.0, 239.0, (101, 89), (34, 86)) (-630.0, 973.0, (101, 89), (34, 86)) (46.0, 198.0, (63, 11), (17, 59)) (0.03921568766236305, 0.9372549057006836, (101, 89), (34, 86))
+eq uint8 (90, 128) 4184966582
+eqd uint8 (90, 128) 2113946663
+h0 float32 (256,) 11520 1 585 34398
+hm0 float32 (37,) 3010 0 169 8909
+h1 float32 (256,) 11520 4 199 34188
+hm1 float32 (37,) 3477 0 218 10161
+h2 float32 (256,) 11520 2 313 34339
+hm2 float32 (37,) 3477 24 236 9614
+h2d float32 (30, 32) 11520 0 93 35380
+h2dm float32 (30, 32) 3650 0 85 11113
+0.669442172
+6712.00917
+3650
+0.494121594
+12450.384
+114820.307
+red0 int32 (1, 128) 1001443628
+redr0 float32 (90, 1) 1.51193e+06 10941 24438 4.50437e+06
+red1 int32 (1, 128) 2246337929
+redr1 float32 (90, 1) 11812 85.4766 190.922 35190.4
+red2 uint8 (1, 128) 296901997
+redr2 uint8 (90, 1) 3018826411
+red3 uint8 (1, 128) 1406507958
+redr3 uint8 (90, 1) 4099353201
+cmp0 uint8 (90, 128) 3693935682
+cmpk0 uint8 (90, 128) 1569176885
+cmpf0 uint8 (90, 128) 807237585
+cmp1 uint8 (90, 128) 294831435
+cmpk1 uint8 (90, 128) 2433891798
+cmpf1 uint8 (90, 128) 492719580
+cmp2 uint8 (90, 128) 4255338200
+cmpk2 uint8 (90, 128) 4236834610
+cmpf2 uint8 (90, 128) 492719580
+cmp3 uint8 (90, 128) 3815601889
+cmpk3 uint8 (90, 128) 3796291339
+cmpf3 uint8 (90, 128) 59799013
+cmp4 uint8 (90, 128) 257752434
+cmpk4 uint8 (90, 128) 2413561327
+cmpf4 uint8 (90, 128) 59799013
+cmp5 uint8 (90, 128) 3269641339
+cmpk5 uint8 (90, 128) 1128891660
+cmpf5 uint8 (90, 128) 785600488
+mag float32 (90, 128) 3031.8 0 3.36761 9057.47
+cpm float32 (90, 128) 3038.32 0.00213108 3.36511 9077.54
+cpa float32 (90, 128) 29209.3 0.00114643 6.28156 87363.1
+cpad float32 (90, 128) 1.67357e+06 0.0656856 359.907 5.00554e+06
+True 594599
+add cv2.error error: (-209:Sizes of input arguments do not match) The operation is neither 'array op array' (where arrays have the same size and the same number of channels), nor 'arra
+add2 cv2.error error: (-209:Sizes of input arguments do not match) The operation is neither 'array op array' (where arrays have the same size and the same number of channels), nor 'arra
+cvt cv2.error error: (-215:Assertion failed) !_src.empty()
+eq cv2.error error: (-215:Assertion failed) _src.type() == CV_8UC1
+merge cv2.error error: (-215:Assertion failed) mv[i].size == mv[0].size && mv[i].depth() == depth
+nz cv2.error error: (-215:Assertion failed) cn == 1
+thr cv2.error error: (-2:Unspecified error)
+hc cv2.error error: (-215:Assertion failed) src[i].dims <= 2 && src[i].rows == src[0].rows && src[i].type() == src[0].type()
+show cv2.error error: (-215:Assertion failed) size.width>0 && size.height>0
+write cv2.error error: (-2:Unspecified error) could not find a writer for the specified extension
+None
+True uint8 1
+encjpg uint8 (90, 128, 3) 2971372407
+encgjpg uint8 (90, 128) 698994896
+frjpg uint8 (90, 128, 3) 2971372407
+fujpg uint8 (90, 128, 3) 2971372407
+True
+grjpg uint8 (90, 128, 3) 2653235469
+gujpg uint8 (90, 128) 2180312587
+ggjpg uint8 (90, 128) 2180312587
+True uint8 1
+encpng uint8 (90, 128, 3) 2387725060
+encgpng uint8 (90, 128) 1481463897
+frpng uint8 (90, 128, 3) 2387725060
+fupng uint8 (90, 128, 3) 2387725060
+True
+grpng uint8 (90, 128, 3) 2822339006
+gupng uint8 (90, 128) 3440446888
+ggpng uint8 (90, 128) 3440446888
+True uint8 1
+encbmp uint8 (90, 128, 3) 2387725060
+encgbmp uint8 (90, 128) 3253236151
+frbmp uint8 (90, 128, 3) 2387725060
+fubmp uint8 (90, 128, 3) 2387725060
+True
+grbmp uint8 (90, 128, 3) 2822339006
+gubmp uint8 (90, 128) 3440446888
+ggbmp uint8 (90, 128) 3440446888
+True uint8 1
+encppm uint8 (90, 128, 3) 2387725060
+encgppm uint8 (90, 128) 3253236151
+frppm uint8 (90, 128, 3) 2387725060
+fuppm uint8 (90, 128, 3) 2387725060
+False
+q30 uint8 (90, 128, 3) 2798392492
+map2 uint8 (90, 128, 3) 1205828671
+map4 uint8 (90, 128, 3) 3833946325
+map7 uint8 (90, 128, 3) 459495671
+map11 uint8 (90, 128, 3) 613914399
+map0 uint8 (90, 128, 3) 2611354589
+map1 uint8 (90, 128, 3) 119765259
+map3 uint8 (90, 128, 3) 1995139803
+map5 uint8 (90, 128, 3) 4209558520
+map6 uint8 (90, 128, 3) 3196636874
+map8 uint8 (90, 128, 3) 2739354641
+map10 uint8 (90, 128, 3) 3290744834

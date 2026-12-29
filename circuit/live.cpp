@@ -2,6 +2,7 @@
 //  circuit/live.cpp  -  a sheet that is switched on (see live.hpp)
 // =============================================================================
 #include "live.hpp"
+#include "camera.hpp"
 #include "curves.hpp"
 #include "devices.hpp"
 
@@ -74,7 +75,7 @@ void Record::clear() {
 }
 // A rise counts once the trace has come from well below its middle to well above it. The middle is that of the extremes
 // of the last window or so.
-void Record::count(Bin& b, int i, double t, double v, double span) {
+void Record::count(Bin& b, int i, double t, double v, double span, bool jump) {
     Counter& c = counters_[i];
     if (!std::isfinite(v) || !std::isfinite(v_[i])) {
         c = Counter{};
@@ -84,7 +85,7 @@ void Record::count(Bin& b, int i, double t, double v, double span) {
     const double low = std::min(c.low, c.lowWas), high = std::max(c.high, c.highWas), middle = 0.5 * (low + high), band = 0.15 * (high - low);
     if (swings(low, high)) {
         if (v < middle - band) c.below = true, c.at = -1.0;
-        if (c.below && v_[i] < middle && v >= middle) c.at = t_ + (middle - v_[i]) / (v - v_[i]) * (t - t_);
+        if (c.below && v_[i] < middle && v >= middle) c.at = jump ? t_ : t_ + (middle - v_[i]) / (v - v_[i]) * (t - t_);
         if (c.below && v > middle + band) {
             constexpr int kLatest = static_cast<int>(sizeof c.latest / sizeof c.latest[0]);
             const double  when    = c.at >= 0.0 ? c.at : t;
@@ -99,7 +100,7 @@ void Record::count(Bin& b, int i, double t, double v, double span) {
     }
     if (t - c.since > span) c.lowWas = c.low, c.highWas = c.high, c.low = kNever, c.high = -kNever, c.since = t;
 }
-void Record::add(double t, const double* v, double width) {
+void Record::add(double t, const double* v, double width, bool jump) {
     if (bins_.empty()) bins_.resize(kBins);
     if (fresh_ || !(t > t_)) {
         fresh_ = false;
@@ -128,7 +129,7 @@ void Record::add(double t, const double* v, double width) {
         if (f > b->high[i]) b->high[i] = f;
         b->area[i] += 0.5 * (v_[i] + v[i]) * dt;
         b->square[i] += (v_[i] * v_[i] + v_[i] * v[i] + v[i] * v[i]) / 3.0 * dt;
-        count(*b, i, t, v[i], 2000.0 * width);
+        count(*b, i, t, v[i], 2000.0 * width, jump);
         v_[i] = v[i];
     }
     t_ = t;
@@ -265,6 +266,7 @@ void mainPins(const Part& p, int& a, int& b) {
         case Is::FlipFlop: a = 0, b = 2; break;
         case Is::Bridge: a = 3, b = 4; break;
         case Is::Adc: a = 8, b = 15; break;
+        case Is::Pendulum: a = p.kind().pin("M1+"), b = a + 1; break;
         case Is::Servo: a = 1, b = 2; break;
         case Is::Ultrasonic: a = 0, b = 3; break;
         default:
@@ -441,7 +443,7 @@ void Live::sample() {
             shown_[k] = v[k];
         }
     }
-    record.add(engine_->time(), v, window_ / kPerWindow);
+    record.add(engine_->time(), v, window_ / kPerWindow, h <= 0.0);  // (0: the step after a jump)
     for (size_t i = 0; i < peaks_.size(); ++i) {
         if (device_[i] < 0) continue;
         const int part = static_cast<int>(i);
@@ -480,6 +482,7 @@ void Live::sample() {
 const Device*   Live::device(int part) const { return deviceOf(part) < 0 ? nullptr : &static_cast<const Engine&>(*engine_).device(deviceOf(part)); }
 Computer*       Live::computer(int part) { return deviceOf(part) < 0 ? nullptr : computerOf(&engine_->device(deviceOf(part))); }
 const Computer* Live::computer(int part) const { return deviceOf(part) < 0 ? nullptr : computerOf(device(part)); }
+Camera*         Live::camera(int part) { return deviceOf(part) < 0 ? nullptr : dynamic_cast<Camera*>(&engine_->device(deviceOf(part))); }
 double          Live::volts(int part, int pin) const {
     if (part < 0 || part >= static_cast<int>(nets_.pins.size())) return 0.0;
     // (an unwired pin of a computer has no net in the equations)
@@ -560,6 +563,7 @@ std::vector<Limit> Live::limits(int part) const {
             break;
         case Is::OpAmp: case Is::Timer: case Is::Regulator: case Is::Bridge: amps(v("amps")); break;
         case Is::Lamp: case Is::Motor: volts(v("volts")); break;
+        case Is::Pendulum: r.push_back({"The hotter motor", d->celsius(), d->celsius(), kMotorEnd, kCelsius, d->celsius(), d->celsius()}); break;
         case Is::Relay: {
             const double c = std::fabs(this->amps(part, 2));
             r.push_back({"Contact", c, c, v("amps"), "A", c, c});
@@ -608,6 +612,11 @@ std::vector<Event> Live::events() {
         }
     }
     return r;
+}
+
+void Live::hold(int id, int what, double x, double y) {
+    const int at = deviceOf(sheet_.part(id));
+    if (at >= 0) engine_->device(at).hold(what, x, y);
 }
 
 const std::string& Live::error() const { return engine_ ? engine_->error() : none_; }
@@ -744,6 +753,10 @@ void Live::update(const Sheet& s) {
             if (device_[i] < 0) continue;
             Device& d = engine_->device(device_[i]);
             if (air) d.ambient = sheet_.option("celsius", 25.0);
+            if (b.is == Is::Camera) {  // (it sees something else now; no current feels that)
+                if (a.v != b.v || a.text != b.text || !(a.files == b.files)) d.set(b);
+                continue;
+            }
             if (a.v == b.v && a.pressed == b.pressed && a.model == b.model && !dice && !air) continue;
             const Part r = real(b);
             if (!d.fits(r)) same = false;
@@ -836,6 +849,23 @@ void Live::lookAround() {
     }
     for (size_t n = 1; n < logic.size(); ++n) logic[n] = logic[n] && !exact[n] && !seen[n] && !firm[n];
     engine_->ease(logic);
+    // What stands before the cameras: the double pendulum that is closest.
+    for (size_t i = 0; i < sheet_.parts.size(); ++i) {
+        const Part& p = sheet_.parts[i];
+        if (p.is != Is::Camera) continue;
+        const Part*   swings = nullptr;
+        const Device* of     = nullptr;
+        int           best   = 0;
+        for (size_t k = 0; k < sheet_.parts.size(); ++k) {
+            const Part& q   = sheet_.parts[k];
+            const int   far = std::abs(q.at.x - p.at.x) + std::abs(q.at.y - p.at.y);
+            if (q.is == Is::Pendulum && (!swings || far < best)) swings = &q, of = device(static_cast<int>(k)), best = far;
+        }
+        Camera& c = dynamic_cast<Camera&>(engine_->device(deviceOf(static_cast<int>(i))));
+        c.joined  = false;
+        if (swings) c.faces(of, swings->get("length1"), swings->get("length2"), swings->get("ball1"), swings->get("ball2"));
+        else c.faces(nullptr, 1.0, 1.0, 1.0, 1.0);
+    }
     partners_.assign(sheet_.parts.size(), {});
     carries_.assign(sheet_.parts.size(), 0);
     glimpses_.clear();
@@ -882,14 +912,24 @@ void Live::lookAround() {
                 for (const auto& q : on[static_cast<size_t>(n)]) carries_[static_cast<size_t>(q.first)] = 1;
         }
         c->watched(looks, lonely, there);
+        std::vector<Camera*> cameras;
+        for (size_t k = 0; k < looks.size(); ++k) {
+            if (nets_.loose[i][k] || boardOf(sheet_.parts[i].is).pins[k].foot != Foot::Camera) continue;
+            for (const auto& [part, pin] : on[static_cast<size_t>(nets_.pins[i][k])])
+                if (sheet_.parts[static_cast<size_t>(part)].is == Is::Camera) cameras.push_back(dynamic_cast<Camera*>(&engine_->device(deviceOf(part)))), cameras.back()->joined = true;
+        }
+        if (c->sees(cameras)) mistakes_.erase(sheet_.parts[i].id), engine_->jump();
     }
 }
 
-double Live::hidden(int net) const {
-    double each = 0.0;
+Unseen Live::hidden(int net) const {
+    Unseen all;
     for (const Glimpse& g : glimpses_)
-        if (const Computer* c = g.net == net ? computer(g.part) : nullptr) each = std::max(each, c->hidden(g.pin, time()));
-    return each;
+        if (const Computer* c = g.net == net ? computer(g.part) : nullptr) {
+            const Unseen one = c->hidden(g.pin, time());
+            if (one.each > 0.0) all.each = std::max(all.each, one.each), all.most = all.most > 0.0 ? std::min(all.most, one.most) : one.most;
+        }
+    return all;
 }
 
 double Live::blind() const {
@@ -921,7 +961,7 @@ double Live::run(double seconds, double budget) {
     }
     eye_.begin(*engine_), books_.begin(*engine_);
     for (const int d : device_)
-        if (Computer* c = d >= 0 ? computerOf(&engine_->device(d)) : nullptr) c->begins();
+        if (Computer* c = d >= 0 ? computerOf(&engine_->device(d)) : nullptr) c->begins(budget);
     const int often = engine_->unknowns() > 200 ? 1 : 8;  // (a look at the clock is nothing beside a step of a large circuit)
     for (int n = 1; engine_->time() < until; ++n) {
         if (!engine_->step(until)) break;

@@ -40,7 +40,7 @@ Did asks(Call& c, const std::string& module, const char* function, std::vector<V
 std::string plainName(const Machine& m, std::string s) {
     for (const char* const front : {"./", "/home/pi/", "/flash/"})
         if (s.compare(0, std::strlen(front), front) == 0) s.erase(0, std::strlen(front));
-    if (m.language == Language::MicroPython && s.size() > 1 && s[0] == '/') s.erase(0, 1);
+    if (m.language != Language::Python && s.size() > 1 && s[0] == '/') s.erase(0, 1);
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return s;
 }
@@ -82,7 +82,7 @@ const std::string* lies(const Machine& m, const std::string& name) {
     return m.files.find(name);
 }
 std::vector<std::string> names(const Machine& m) {
-    std::set<std::string> all{"main.py"};
+    std::set<std::string> all;
     for (const auto& f : m.files.all())
         if (!m.disk->gone.count(f.first)) all.insert(f.first);
     for (const auto& f : m.disk->written) all.insert(f.first);
@@ -351,7 +351,7 @@ Did pIs(Call& c) {  // 0: anything, 1: a file, 2: a folder
     std::string name, text;
     if (!nameIn(c, 0, name)) return Did::Raise;
     if (onWire(c.m, name)) return asks(c, "_sysfs", "there", {c.m.str(name), Value::of(what)});
-    return c.give(Value::of((what != 2 && (name == "main.py" || lies(c.m, name) || special(c.m, name, text))) || (what != 1 && isFolder(c.m, name))));
+    return c.give(Value::of((what != 2 && (lies(c.m, name) || special(c.m, name, text))) || (what != 1 && isFolder(c.m, name))));
 }
 Did pJoin(Call& c) {
     std::string all;
@@ -529,6 +529,7 @@ Did jLoad(Call& c) {
     return parse(c, s);
 }
 
+bool isFloat(const Value& v) { return v.t == Value::tFloat || (v.t == Value::tReal && v.kind == Number::F64); }  // (np.float64 is one of Python's too, np.float32 is not)
 struct Writer {
     explicit Writer(Machine& on) : m(on) {}
     Machine&    m;
@@ -567,8 +568,8 @@ struct Writer {
         m.toil(16);
         if (v.isNone()) r += "null";
         else if (v.t == Value::tBool) r += v.i ? "true" : "false";
-        else if (v.t == Value::tFloat && !std::isfinite(v.f)) r += std::isnan(v.f) ? "NaN" : v.f > 0.0 ? "Infinity" : "-Infinity";
-        else if (v.number()) r += m.show(v);
+        else if (isFloat(v) && !std::isfinite(v.f)) r += std::isnan(v.f) ? "NaN" : v.f > 0.0 ? "Infinity" : "-Infinity";
+        else if (v.t == Value::tInt || isFloat(v)) r += m.show(v);
         else if (v.is(Sort::Str)) text(static_cast<Str*>(v.o)->s);
         else if (v.is(Sort::List) || v.is(Sort::Tuple)) {
             const std::vector<Value>& all = static_cast<List*>(v.o)->v;
@@ -582,7 +583,7 @@ struct Writer {
         } else if (v.is(Sort::Dict)) {
             std::vector<std::pair<std::string, Value>> all;
             for (const auto& [k, x] : static_cast<Dict*>(v.o)->v) {
-                if (!k.is(Sort::Str) && !k.number() && !k.isNone()) throw Trouble{"TypeError", std::string("keys must be str, int, float, bool or None, not ") + m.typeName(k)};
+                if (!k.is(Sort::Str) && !k.isNone() && !isFloat(k) && k.t != Value::tInt && k.t != Value::tBool) throw Trouble{"TypeError", std::string("keys must be str, int, float, bool or None, not ") + m.typeName(k)};
                 all.emplace_back(k.is(Sort::Str) ? static_cast<Str*>(k.o)->s : k.isNone() ? "null" : k.t == Value::tBool ? (k.i ? "true" : "false") : m.show(k), x);
             }
             if (sorted) std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -593,7 +594,10 @@ struct Writer {
             }
             if (!all.empty()) row(deep);
             r += '}';
-        } else throw Trouble{"TypeError", std::string("Object of type ") + m.typeName(v) + " is not JSON serializable"};
+        } else {
+            const std::string is = m.typeName(v);
+            throw Trouble{"TypeError", "Object of type " + (is.compare(0, 6, "numpy.") == 0 ? is.substr(6) : is) + " is not JSON serializable"};
+        }
     }
 };
 bool written(Call& c, std::string& s) {
@@ -636,6 +640,7 @@ const std::vector<Entry> kJson   = {{"loads", jLoads, 0, 0}, {"load", jLoad, 0, 
 
 }  // namespace
 
+const std::string* fileNamed(const Machine& m, const std::string& path) { return lies(m, plainName(m, path)); }
 const std::vector<Entry>& osEntries() { return kOs; }
 const std::vector<Entry>& osPathEntries() { return kOsPath; }
 const std::vector<Entry>& ioEntries() { return kIo; }
@@ -700,6 +705,7 @@ Did fileOpen(Call& c) {
     if (!there && special(c.m, name, told)) there = &told;
     if (way == 'r' && !there) return missing(c, f.path);
     if (way == 'x' && there) return fails(c, "FileExistsError", 17, "File exists: " + c.m.repr(*given));
+    if (const size_t up = name.rfind('/'); f.writes && !there && up != std::string::npos && up > 0 && !isFolder(c.m, name.substr(0, up))) return missing(c, f.path);
     if (f.writes) {
         std::shared_ptr<std::string>& own = c.m.disk->written[name];
         if (!own) own = std::make_shared<std::string>(way == 'r' || way == 'a' ? (there ? *there : std::string()) : std::string());

@@ -12,8 +12,10 @@
 //  A strand is a thread outside, or a call of one of the program's functions that the
 //  lab has made; each has a fiber of the machine.
 // =============================================================================
-#include "outside.hpp"
+#include "arrays.hpp"
 #include "machine.hpp"
+#include "minds.hpp"
+#include "outside.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,10 +26,10 @@ namespace ckt {
 
 namespace {
 
-enum Said { sHello, sCall, sGet, sSet, sImport, sHelp, sPrint, sBegin, sLives, sEnd, sWait, sWake, sDone, sOver, sGone, sKnows, sStopped };
-enum Event { eCall, eStop, eForget, eLook };
+enum Said { sHello, sCall, sGet, sSet, sImport, sHelp, sPrint, sBegin, sLives, sEnd, sWait, sWake, sDone, sOver, sGone, sKnows, sStopped, sNets };
+enum Event { eCall, eStop, eForget, eLook, eNets };
 // What stands after "..."
-enum Mark { kThing, kFunction, kBuffer, kList, kMethod, kFault };
+enum Mark { kThing, kFunction, kBuffer, kList, kMethod, kFault, kArray, kKind };
 
 constexpr double kIdle  = 3e-3;    // s outside: a thread that has not computed for so long waits for something else
 constexpr double kAhead = 0.05;    // s: while it waits for something of this computer's, a second here is a second in the circuit; so much may be missing
@@ -126,10 +128,22 @@ def _has(o, k):
     return k in o
 def _same(a, b):
     return a == b
-def _less(a, b):
-    return a < b
-def _add(a, b):
-    return a + b
+_ops = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b, "truediv": lambda a, b: a / b, "floordiv": lambda a, b: a // b,
+        "mod": lambda a, b: a % b, "pow": lambda a, b: a ** b, "matmul": lambda a, b: a @ b, "and": lambda a, b: a & b, "or": lambda a, b: a | b,
+        "xor": lambda a, b: a ^ b, "lshift": lambda a, b: a << b, "rshift": lambda a, b: a >> b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b,
+        "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "eq": lambda a, b: a == b, "ne": lambda a, b: a != b,
+        "neg": lambda a, b: -a, "invert": lambda a, b: ~a, "abs": lambda a, b: abs(a)}
+def _op(name, a, b):
+    return _ops[name](a, b)
+def _dots():
+    return ...
+def _fill(o, a):
+    o.array[...] = a
+class _Far:
+    def __init__(self, write):
+        self.write = write
+    def flush(self):
+        pass
 def _enter(o):
     return o.__enter__()
 def _leave(o):
@@ -159,6 +173,7 @@ public:
         ScriptError none;
         compilePython(kHelp, m, none);
         m.outer = this;
+        m.files = files_, m.disk->room = 64000000;  // (what the lab's libraries write goes into the program's folder: see letters())
     }
     ~Outside() override {
         link_.reset();
@@ -168,14 +183,16 @@ public:
     // ---- For the computer
     void start(double t) override {
         link_.reset();
-        strands_.clear(), held_.clear(), free_.clear(), places_.clear(), calls_.clear(), functions_.clear(), knows_.clear();
-        lent_ = 0, numbers_ = 0, slow_ = 0.0, held_up_ = ended_ = stopping_ = false;
+        strands_.clear(), held_.clear(), free_.clear(), places_.clear(), calls_.clear(), functions_.clear(), knows_.clear(), nets_.clear();
+        m.disk->written.clear(), m.windows.hide();
+        lent_ = 0, numbers_ = 0, slow_ = 0.0, held_up_ = ended_ = stopping_ = arrays_ = last_ = false;
         m.start(t);
         Fiber& f = *m.fibers.front();
         f.outer = true;
         m.run(m.began + 1.0);  // (that only makes the functions above)
         f.idle = true, f.clock = m.began, f.stack.clear();
         m.globals[static_cast<size_t>(m.name("_names"))] = Value::of(static_cast<Object*>(m.make<Native>(names, "names")));
+        m.globals[static_cast<size_t>(m.name("_last"))]  = Value::of(static_cast<Object*>(m.make<Native>(lasts, "last")));
         settled_ = m.began;
         Strand s;
         s.fiber = &f, s.known = m.began;
@@ -185,9 +202,9 @@ public:
         born_ = link_->now();
         strands_.front().moved = born_;
     }
-    void   begins() override { patience_ = 4e-3; }
+    void   begins(double budget) override { patience_ = std::min(0.4 * budget, 4e-3), m.patience = kShare * budget; }
     double run(double until) override {
-        held_up_ = false;
+        held_up_ = m.busy = false;
         if (m.over || !link_) return kForever;
         try {
             return goOn(until);
@@ -197,19 +214,22 @@ public:
             m.die(0, t.text);
         } catch (const Broken&) {
             m.die(0, "its Python has said something that makes no sense");
+        } catch (const std::bad_alloc&) {
+            m.die(0, "MemoryError: there is no memory left");
         }
         link_.reset();
         return kForever;
     }
     double clock() const override { return m.over || !link_ ? kForever : std::min({m.clock(), due(), horizon()}); }
-    bool   behind() const override { return held_up_; }
+    bool   behind() const override { return held_up_ || m.busy; }
+    bool   halts() const override { return held_up_ || m.busy; }  // (a pin that it changes then must not change later in the circuit)
     void   interrupt() override {
         if (m.over || !link_) return;
         Strand& s = strands_.front();
         if (!s.runs && !ended_) {  // the lab is just doing something for it, or it sleeps
             if (s.items.size() > 1) return void(s.items.back().stops = true);  // (what it has said before comes first)
             Fiber& f = *s.fiber;
-            f.frames.clear(), f.stack.clear(), f.handlers.clear(), f.bits.clear(), f.chat.reset();
+            f.frames.clear(), f.stack.clear(), f.handlers.clear(), f.bits.clear(), f.chat.reset(), f.chore.reset();
             f.stage = 0, f.idle = true;
             f.clock = std::max(settled_, s.known);
             if (s.items.empty()) s.items.push_back({sHelp, f.clock, 0, true, false, {}, {}});
@@ -228,6 +248,13 @@ public:
     const ScriptError& wrong() const override { return m.mistake; }
     const std::string& said() const override { return m.out; }
     long long          saidInAll() const override { return m.printed; }
+    Windows*           windows() override { return &m.windows; }
+    std::vector<std::shared_ptr<Mind>> minds() const override {
+        netted_ = true;
+        std::vector<std::shared_ptr<Mind>> all = m.mindsNow();
+        for (const auto& [number, mind] : nets_) all.push_back(mind);
+        return all;
+    }
     void               goesOn(const std::string& was, long long inAll) override { m.out = was, m.printed = inAll; }
     std::vector<std::pair<std::string, std::string>> knows() const override {
         looked_ = true;
@@ -253,7 +280,8 @@ public:
                 value.clear(), plain = false, fine = false;
                 fault(value, m.exception(t.cls, t.text), plain);
             }
-            putTuple(a, 6), putInt(a, s.id), a += fine ? 'T' : 'F', putReal(a, f.clock), a += plain ? 'T' : 'F', a += value;
+            const std::string files = letters();
+            putTuple(a, files.empty() ? 6 : 7), putInt(a, s.id), a += fine ? 'T' : 'F', putReal(a, f.clock), a += plain ? 'T' : 'F', a += value;
             std::string changes;
             int         many = 0;
             for (size_t k = 0; k < i.lent.size(); ++k) {
@@ -264,6 +292,7 @@ public:
             }
             if (many) a += '[', put32(a, many), a += changes;
             else a += 'N';
+            a += files;
             s.answer = std::move(a), s.due = f.clock;
             // With nobody else there that could do something before, it need not wait until the circuit has got there. (But
             // somebody may press Stop while it sleeps.)
@@ -465,6 +494,13 @@ private:
             link_->send(e, true);
             asked_ = link_->now(), looked_ = false;
         }
+        const bool watched = std::any_of(nets_.begin(), nets_.end(), [](const auto& n) { return n.second->watched; });
+        if (netted_ && slow_ > 0.0 && link_->now() - nettedAt_ > (watched ? pause_ : 0.3)) {
+            std::string e;
+            putTuple(e, 2), putInt(e, eNets), e += watched ? 'T' : 'F';
+            link_->send(e, true);
+            nettedAt_ = link_->now(), netted_ = false;
+        }
         if (!link_->gone()) {
             if (slow_ <= 0.0 && link_->now() - born_ > kBirth) m.die(0, "this computer's Python does not answer"), link_.reset();
             return;
@@ -508,13 +544,15 @@ private:
             return;
         }
         if (what == sStopped) return void(stopping_ = false);
+        if (what == sNets) return need(2), networks(i.with[0], i.with[1]);
         Strand* s = nullptr;
         for (Strand& t : strands_)
             if (t.id == id) s = &t;
         if (!s) return;  // (of a call that is over)
         const std::uint64_t cycles = used.t == Value::tFloat ? static_cast<std::uint64_t>(std::max(0.0, used.f)) : static_cast<std::uint64_t>(std::max(0ll, used.i));
-        if (what == sHello) {  // its version, its cycles for a call of a small function, the number of its first thread
-            need(3);
+        if (what == sHello) {  // its version, its cycles for a call of a small function, the number of its first thread, whether it has numpy
+            need(4);
+            arrays_   = m.truth(i.with[3]);
             slow_     = like_.call / std::max(1.0, i.with[1].real());
             s->thread = i.with[2].i;
             i.with    = {};
@@ -544,6 +582,62 @@ private:
         s->items.push_back(std::move(i));
         if (s->items.size() == 1) begin(*s);
         if (stopping_ && id == 0 && !s->runs && what != sOver) stopping_ = false, interrupt();  // (it had just asked for something when it was to stop)
+    }
+    // Neural networks that a runtime outside computes: (number, file, its bytes or None, runs, when the last one was over, how long it took,
+    // [(input, kind, shape, bytes) ...] or None), and the numbers of those that are gone.
+    void networks(const Value& all, const Value& gone) {
+        const auto row = [](const Value& v, size_t least) -> const std::vector<Value>& {
+            if ((!v.is(Sort::List) && !v.is(Sort::Tuple)) || static_cast<List*>(v.o)->v.size() < least) throw Broken{};
+            return static_cast<List*>(v.o)->v;
+        };
+        const auto text = [](const Value& v) -> const std::string& {
+            if (!v.is(Sort::Str)) throw Broken{};
+            return static_cast<Str*>(v.o)->s;
+        };
+        for (const Value& n : row(gone, 0)) nets_.erase(n.i);
+        size_t size = 0;
+        for (const Value& one : row(all, 0)) {
+            const std::vector<Value>& v = row(one, 7);
+            if (v[2].is(Sort::Bytes)) {
+                auto mind = std::make_shared<Mind>();
+                try {
+                    mind->net = Network::read(static_cast<Bytes*>(v[2].o)->text(), [](const std::string&, std::string&) { return false; });
+                    mind->name = text(v[1]), mind->apart = true, mind->pace = networkPace(m.pace.board, mind->net->lite);
+                    nets_[v[0].i] = mind;
+                } catch (const NetworkFault&) {}  // (then there is nothing to show)
+            }
+            const auto it = nets_.find(v[0].i);
+            if (it == nets_.end()) continue;
+            Mind& mind = *it->second;
+            mind.runs = v[3].i, mind.at = v[4].real(), mind.takes = v[5].real();
+            if (v[6].isNone()) continue;
+            const Graph& g = mind.net->graph;
+            mind.in.clear();
+            for (const Value& input : row(v[6], 0)) {
+                const std::vector<Value>& x = row(input, 4);
+                Number                    k = Number::F32;
+                Shape                     shape;
+                if (!kindNamed(text(x[1]), k) || !x[3].is(Sort::Bytes)) throw Broken{};
+                const std::string bytes = static_cast<Bytes*>(x[3].o)->text();
+                size_t            needs = static_cast<size_t>(sizeOf(k));
+                for (const Value& d : row(x[2], 0)) {
+                    if (d.t != Value::tInt || d.i < 0 || d.i > 100000000 || (d.i > 0 && needs > bytes.size() / static_cast<size_t>(d.i))) throw Broken{};
+                    needs *= static_cast<size_t>(d.i), shape.push_back(d.i);
+                }
+                if (needs != bytes.size()) throw Broken{};
+                int port = mind.in.size() < g.in.size() ? g.in[mind.in.size()] : -1;
+                for (const std::vector<int>* those : {&g.in, &g.spare})
+                    for (const int at : *those)
+                        if (g.ports[static_cast<size_t>(at)].name == text(x[0])) port = at;
+                if (port < 0 || shape.size() > 32) continue;
+                Tensor t(k, shape);
+                if (needs) std::memcpy(t.at(), bytes.data(), needs);
+                const Number to = g.ports[static_cast<size_t>(port)].kind;
+                mind.in.emplace_back(port, k == to ? t : convert(t, to));
+                size += needs;
+            }
+        }
+        pause_ = 0.045 + 5e-8 * static_cast<double>(size);  // (large pictures not so often)
     }
     // The next thing that a thread wants becomes a tiny program of the machine.
     void begin(Strand& s) {
@@ -620,7 +714,7 @@ private:
         }
         f.clock = std::max(f.clock < kForever ? f.clock : 0.0, i.at);
         f.idle = false, f.stage = 0, f.sure = -1.0, f.sureGpio = -1;
-        f.bits.clear(), f.chat.reset(), f.handlers.clear();
+        f.bits.clear(), f.chat.reset(), f.chore.reset(), f.handlers.clear();
         f.line  = i.line;
         f.stack = std::move(t);
         f.frames.clear(), f.frames.emplace_back();
@@ -662,6 +756,7 @@ private:
         return c.give(c.m.list(std::move(v)));
     }
     static Did      greets(Call& c) { return c.give(c.m.list({c.pos[0], c.pos[1]})); }
+    static Did      lasts(Call& c) { return of(c).last_ = true, c.nothing(); }  // the program is over: whatever is still open is written now
     static Did      raises(Call& c) { return c.raise(static_cast<Str*>(c.pos[0].o)->s.c_str(), static_cast<Str*>(c.pos[1].o)->s); }
     Strand*         strandOf(const Fiber& f) {
         for (Strand& s : strands_)
@@ -689,6 +784,20 @@ private:
         places_.erase(v.o), free_.push_back(id);
     }
 
+    // What the lab's libraries have written (a photo, say): it belongs into the folder where the program works.
+    std::string letters() {
+        std::string all;
+        for (auto k = m.disk->written.begin(); k != m.disk->written.end();) {
+            if (k->second.use_count() > 1 && !last_) {  // (somebody is still writing it)
+                ++k;
+                continue;
+            }
+            putText(all, k->first), putBytes(all, *k->second);
+            k = m.disk->written.erase(k);
+        }
+        return all.empty() ? all : '{' + all + '0';
+    }
+
     // ---- Values out
     void write(std::string& to, const Value& v, bool& plain, int deep, const Value* asked = nullptr) {
         if (deep > kDeep) throw Trouble{"RecursionError", "this goes too deep to be handed over"};
@@ -697,12 +806,15 @@ private:
             case Value::tBool: to += v.i ? 'T' : 'F'; return;
             case Value::tInt: putInt(to, v.i); return;
             case Value::tFloat: putReal(to, v.f); return;
+            case Value::tWhole: putInt(to, v.i); return;  // (numbers of numpy)
+            case Value::tReal: putReal(to, v.f); return;
             default: break;
         }
         switch (v.o->sort) {
             case Sort::Str: putText(to, static_cast<Str*>(v.o)->s); return;
             case Sort::List: case Sort::Tuple: {
                 const std::vector<Value>& all = static_cast<List*>(v.o)->v;
+                if (static_cast<List*>(v.o)->slice) break;
                 to += v.is(Sort::Tuple) ? '(' : '[', put32(to, static_cast<long long>(all.size()));
                 for (const Value& x : all) write(to, x, plain, deep + 1);
                 return;
@@ -722,6 +834,27 @@ private:
                 plain = false;
                 return putMark(to, kBuffer, 1), putBytes(to, b.text());
             }
+            case Sort::Array:
+                if (arrayOf(v).plain) {  // a complex number
+                    Pair x;
+                    ckt::take(arrayOf(v).kind, arrayOf(v).at(), 0, 1, &x);
+                    to += 'y';
+                    for (const double part : {x.real(), x.imag()}) {
+                        char b[8];
+                        std::memcpy(b, &part, 8);
+                        to.append(b, 8);
+                    }
+                    return;
+                }
+                if (!arrays_) break;  // (its Python has no numpy: it can only be told of it)
+                plain = false;
+                return array(to, v);
+            case Sort::Native: case Sort::Dtype:
+                if (Number k = Number::U8; arrays_ && kindIn(v, k) && (v.is(Sort::Dtype) || std::strchr(static_cast<Native*>(v.o)->name, '.'))) {  // np.uint8
+                    plain = false;
+                    return putMark(to, kKind, 2), putText(to, nameOf(k)), void(to += v.is(Sort::Dtype) ? 'T' : 'F');
+                }
+                break;
             case Sort::Bound:
                 if (asked && asked->t == Value::tObject && static_cast<Bound*>(v.o)->self.t == Value::tObject && static_cast<Bound*>(v.o)->self.o == asked->o) {
                     plain = false;  // (a method: it can be called by its name)
@@ -736,6 +869,18 @@ private:
         }
         plain = false;
         thing(to, v);
+    }
+    void array(std::string& to, const Value& v) {  // (..., kArray, the kind of its numbers, its shape, its bytes)
+        const Value  whole = densely(m, v);
+        const Array& a     = arrayOf(whole);
+        putMark(to, kArray, 3), putText(to, nameOf(a.kind)), putTuple(to, static_cast<int>(a.shape.size()));
+        for (const long long n : a.shape) putInt(to, n);
+        numbers(to, a);
+    }
+    static void numbers(std::string& to, const Array& a) {
+        const size_t size = static_cast<size_t>(a.count()) * static_cast<size_t>(sizeOf(a.kind));
+        to += 's', put32(to, static_cast<long long>(size));
+        if (size > 0) to.append(a.at(), size);
     }
     // (..., kThing, its number, its sort, its name, its class or None)
     void thing(std::string& to, const Value& v) {
@@ -774,6 +919,7 @@ private:
     }
     void contents(std::string& to, const Value& v, bool& plain) {
         if (v.is(Sort::Bytes)) putBytes(to, static_cast<Bytes*>(v.o)->text());
+        else if (v.is(Sort::Array)) numbers(to, arrayOf(densely(m, v)));
         else write(to, v, plain, 1);
     }
 
@@ -821,6 +967,13 @@ private:
                     std::memcpy(&x, s.data() + at, 8);
                     at += 8;
                     return Value::of(x);
+                }
+                case 'y': {  // a complex number
+                    double x[2];
+                    if (s.size() - at < 16) throw Broken{};
+                    std::memcpy(x, s.data() + at, 16);
+                    at += 16;
+                    return complexOf(lab, x[0], x[1]);
                 }
                 case 'l': {
                     const long long n = count(), size = n < 0 ? -n : n;
@@ -905,6 +1058,39 @@ private:
                     lent.emplace_back(l, std::move(was));
                     return l;
                 }
+                case kArray: {
+                    if (n < 5) throw Broken{};
+                    const Value name = value(deep + 1), shape = value(deep + 1);
+                    Number      k    = Number::U8;
+                    if (!name.is(Sort::Str) || !kindNamed(static_cast<Str*>(name.o)->s, k) || !shape.is(Sort::Tuple) || byte() != 's') throw Broken{};
+                    const long long size = count();
+                    long long       most = size < 0 || static_cast<size_t>(size) > s.size() - at ? -1 : size;
+                    Shape           all;
+                    for (const Value& x : static_cast<List*>(shape.o)->v) {
+                        if (x.t != Value::tInt || x.i < 0 || x.i > 1000000000) most = -1;
+                        all.push_back(x.i);
+                    }
+                    long long needs = sizeOf(k);
+                    for (const long long x : all) needs = needs > most ? most + 1 : needs * x;
+                    if (std::find(all.begin(), all.end(), 0) != all.end()) needs = 0;
+                    if (needs != most) throw Broken{};
+                    const Value a = newArray(lab, k, all);
+                    if (size > 0) std::memcpy(arrayOf(a).at(), s.data() + at, static_cast<size_t>(size));
+                    at += static_cast<size_t>(size);
+                    std::string was;
+                    numbers(was, arrayOf(a));
+                    lent.emplace_back(a, std::move(was));
+                    return a;
+                }
+                case kKind: {
+                    const Value name = value(deep + 1), dtype = value(deep + 1);
+                    Number      k    = Number::U8;
+                    Value       out;
+                    if (!name.is(Sort::Str) || !kindNamed(static_cast<Str*>(name.o)->s, k)) throw Broken{};
+                    if (lab.truth(dtype)) return Value::of(static_cast<Object*>(lab.make<Dtype>(k)));
+                    if (!arrayModule(lab, nameOf(k), out)) throw Broken{};
+                    return out;
+                }
                 default: throw Broken{};
             }
         }
@@ -925,7 +1111,10 @@ private:
     std::map<std::pair<int, int>, int>  codes_;
     std::map<std::string, int>          imports_;
     std::vector<std::pair<std::string, std::string>> knows_;
+    std::map<long long, std::shared_ptr<Mind>> nets_;  // networks that are computed outside
     mutable bool looked_ = false;        // somebody wants to see its variables
+    mutable bool netted_ = false;        // or its networks
+    double       nettedAt_ = 0.0, pause_ = 0.045;
     double       asked_  = 0.0, born_ = 0.0, now_ = 0.0;  // times outside
     double       slow_   = 0.0;          // s of the circuit's time for a cycle; 0: it has not said anything yet
     double       settled_ = 0.0;         // the machine has got so far: nothing can happen before that any more
@@ -934,6 +1123,8 @@ private:
     int          lent_   = 0;            // functions of the program that the lab holds
     int          line_   = 0;
     bool         held_up_ = false, ended_ = false, stopping_ = false;
+    bool         arrays_  = false;       // its Python has numpy: arrays are handed over as they are
+    bool         last_    = false;       // it is over: nobody writes files any more
 };
 
 }  // namespace

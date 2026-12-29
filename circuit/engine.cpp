@@ -20,6 +20,8 @@ constexpr double kSpark = 8000.0, kArc = 0.01;                            // V, 
 constexpr double kStray = 1e-13;                                        // F: likewise
 constexpr double kSharp = 1e-10;                                        // s: so exactly is the moment found when a chip notices something
 constexpr double kEndless = 1e8;                                       // V: no part but an ideal amplifier that feeds itself gets there
+constexpr size_t kWays  = 128;                                          // in which a device can jump: see Device::jumped
+constexpr int    kMostTold = 1000;                                      // unknowns: for larger circuits it is not kept what each jump has changed
 
 }  // namespace
 
@@ -52,6 +54,8 @@ bool Engine::build(int nets) {
     for (int i = 1; i <= nets; ++i) rows_.push_back(i);
     locals_ = static_cast<int>(rows_.size());
     curved_ = false;
+    habits_.assign(kWays * devices_.size() + 1, Habit{});
+    jumper_ = habits_.size() - 1, leap_ = false;
     least_.assign(nets + 1, accuracy.volts);
     steers_.assign(nets + 1, 1);
     ease_.assign(nets + 1, 1.0);
@@ -109,7 +113,9 @@ bool Engine::build(int nets) {
         }
         for (int s = 1; s < lu_.slots(); ++s) acLu_.slot(lu_.slotRow(s), lu_.slotCol(s));
     }
-    for (std::vector<double>* v : {&g_, &c_, &j_}) v->assign(lu_.slots(), 0.0);
+    for (std::vector<double>* v : {&g_, &c_, &j_, &airG_, &airC_}) v->assign(lu_.slots(), 0.0);
+    if (!tooLarge())
+        for (int i = 1; i <= nets; ++i) airG_[diagonal_[i]] += leak_[i], airC_[diagonal_[i]] += kStray;
     for (std::vector<double>* v : {&x_, &xm_, &x1_, &xBefore_, &r_, &size_, &blur_, &peak_}) v->assign(n_ + 1, 0.0);
     for (std::vector<double>* v : {&f0_, &q0_, &fm_, &qm_, &f1_, &q1_, &star_, &amps_}) v->assign(locals_, 0.0);
     forgive();
@@ -118,8 +124,8 @@ bool Engine::build(int nets) {
 
 // Every device's currents and charges at x, and how they change with it.
 void Engine::load(const std::vector<double>& x, double t, bool still) {
-    std::fill(g_.begin(), g_.end(), 0.0);
-    std::fill(c_.begin(), c_.end(), 0.0);
+    std::copy(airG_.begin(), airG_.end(), g_.begin());
+    std::copy(airC_.begin(), airC_.end(), c_.begin());
     std::fill(f1_.begin(), f1_.end(), 0.0);
     std::fill(q1_.begin(), q1_.end(), 0.0);
     Load l;
@@ -136,13 +142,14 @@ void Engine::load(const std::vector<double>& x, double t, bool still) {
         d->load(l);
     }
     limited_ = l.limited;
+    // The air: a little leaks through it, and each net is a small capacitor.
+    const double *at = x.data(), *leak = leak_.data();
+    double *      f = f1_.data() + air_ - 1, *q = q1_.data() + air_ - 1;
     for (int i = 1; i <= nets_; ++i) {
-        f1_[air_ + i - 1] = leak_[i] * x[i];
-        q1_[air_ + i - 1] = kStray * x[i];
-        g_[diagonal_[i]] += leak_[i];
-        c_[diagonal_[i]] += kStray;
-        if (std::fabs(x[i]) > kSpark) {
-            f1_[air_ + i - 1] += kArc * (x[i] - std::copysign(kSpark, x[i]));
+        f[i] = leak[i] * at[i];
+        q[i] = kStray * at[i];
+        if (std::fabs(at[i]) > kSpark) {
+            f[i] += kArc * (at[i] - std::copysign(kSpark, at[i]));
             g_[diagonal_[i]] += kArc;
         }
     }
@@ -151,10 +158,14 @@ void Engine::load(const std::vector<double>& x, double t, bool still) {
 void Engine::sum(double a, double shunt) {
     std::fill(r_.begin(), r_.end(), 0.0);
     std::fill(size_.begin(), size_.end(), 0.0);
+    const double *f1 = f1_.data(), *q1 = q1_.data(), *star = star_.data();  // (this is a fifth of all the work: the compiler shall see that they stay where they are)
+    const int*    row = rows_.data();
+    double *      r = r_.data(), *size = size_.data();
     for (int k = 0; k < locals_; ++k) {
-        const double f = a != 0.0 ? f1_[k] + a * (q1_[k] - star_[k]) : f1_[k];
-        r_[rows_[k]] += f;
-        size_[rows_[k]] += std::fabs(f);
+        const double f = a != 0.0 ? f1[k] + a * (q1[k] - star[k]) : f1[k];
+        const int    i = row[k];
+        r[i] += f;
+        size[i] += std::fabs(f);
     }
     if (shunt > 0.0)
         for (int i = 1; i <= nets_; ++i) r_[i] += shunt * x1_[i];
@@ -193,13 +204,14 @@ void Engine::fail(const std::string& what) {
 
 // Solves f(x) + a (q(x) - star) = 0 for x1_, from the guess that is in it. a = 0: a point at rest.
 bool Engine::newton(double a, double t, bool still, int most, double shunt) {
-    auto small = [&] {
+    auto small = [&](double share) {
         for (int i = 1; i <= n_; ++i)
-            if (std::fabs(r_[i]) > 0.1 * (accuracy.relative * std::max(peak_[i], std::fabs(x1_[i])) + least_[i])) return false;
+            if (std::fabs(r_[i]) > share * (accuracy.relative * std::max(peak_[i], std::fabs(x1_[i])) + least_[i])) return false;
         return true;
     };
     load(x1_, t, still);
     sum(a, shunt);
+    bool even = false;  // the currents cancel at every net
     for (int round = 0; round < most; ++round) {
         const bool limited = limited_;
         for (size_t s = 0; s < j_.size(); ++s) j_[s] = g_[s] + a * c_[s];
@@ -210,23 +222,33 @@ bool Engine::newton(double a, double t, bool still, int most, double shunt) {
         if (!lu_.factor(j_)) return false;
         lu_.solve(r_);
         ++rounds_;
+        if (even && small(0.01)) return true;  // the currents cancel, and what is left to do is nothing: it need not be done
         // Still not there: it may be going to and fro between two points, each of which leads to the other. Half a step breaks that.
         const double part = round > 14 && round % 3 != 0 ? 0.5 : 1.0;
         for (int i = 1; i <= n_; ++i) {
             if (!std::isfinite(r_[i])) return false;
             x1_[i] -= part * r_[i];
         }
-        const bool near = part == 1.0 && !limited && small();
+        const bool near = part == 1.0 && !limited && small(0.1);
         load(x1_, t, still);
         sum(a, shunt);
         if (curved_ || round > 0) {
-            if (near && !limited_ && balanced()) return true;
+            even = !limited_ && balanced();
+            if (near && even) return true;
+            if (even) {
+                // Is what is left to do nothing? Where the currents cancel, no curve has bent much on the way here: so the
+                // elimination that is there can tell.
+                rest_ = r_;
+                lu_.solve(r_);
+                if (small(0.01)) return true;
+                r_ = rest_;
+            }
         } else {
             // Straight lines are solved in one go; look only whether the elimination was exact enough.
-            const std::vector<double> rest = r_;
+            rest_ = r_;
             lu_.solve(r_);
-            if (small()) return true;
-            r_ = rest;
+            if (small(0.1)) return true;
+            r_ = rest_;
             lu_.replan();
         }
     }
@@ -294,11 +316,19 @@ View Engine::view(double t1, double tm, const std::vector<double>& xm, const std
 }
 
 // An implicit Euler step: it needs nothing of the past but the charges.
-bool Engine::euler(double h) {
+bool Engine::euler(double h, const std::vector<double>* change) {
     const double a = 1.0 / h;
-    x1_   = x_;
     star_ = q0_;
-    if (!solve(a, t_ + h, false, 60)) return false;
+    bool there = false;
+    if (change && change->size() == x_.size()) {
+        for (size_t i = 0; i < x_.size(); ++i) x1_[i] = x_[i] + (*change)[i];
+        there = newton(a, t_ + h, false, 10, 0.0);
+        if (!there) recall();
+    }
+    if (!there) {
+        x1_ = x_;
+        if (!solve(a, t_ + h, false, 60)) return false;
+    }
     xm_ = x1_;
     for (int k = 0; k < locals_; ++k) amps_[k] = f1_[k] + a * (q1_[k] - star_[k]);
     return true;
@@ -356,6 +386,7 @@ bool Engine::step(double until) {
     if (!error_.empty() || until <= t_) return false;
     const Dust   swept;
     const double finest = accuracy.finest * accuracy.longest, sharp = std::min(finest, kSharp), tiny = std::max(1e-12, 32.0 * 2.3e-16 * std::fabs(t_));
+    const double loose  = std::max(sharp, 0.01 * finest);  // the most that matters in this picture
     double longest = accuracy.longest, limit = std::max(until, t_ + tiny);
     for (auto& d : devices_) {
         longest        = std::min(longest, d->longestStep());
@@ -369,7 +400,9 @@ bool Engine::step(double until) {
         limit = std::min(limit, std::max(p.agent->run(View{}, limit), t_ + tiny));
         if (p.agent->waits() && p.agent->clock() <= t_ + tiny) return false;
     }
-    double h      = jump_ ? finest : std::clamp(next_, soft_ ? 0.0 : finest, longest);
+    Habit&     habit = habits_[jumper_];
+    const bool leap  = std::exchange(leap_, false) && !jump_, tells = (jump_ || leap) && jumper_ % kWays != 0 && n_ <= kMostTold;
+    double h      = jump_ ? (habit.closest > 0.0 ? std::min(habit.closest, finest) : finest) : std::clamp(next_, soft_ ? 0.0 : finest, longest);
     double end    = limit;
     double grow   = 1.0;
     int    cuts   = 0;
@@ -383,7 +416,7 @@ bool Engine::step(double until) {
         h = t1 - t_;
         // Right after a jump the voltages race to where it leads them. The steps are then too short to be measured, and the
         // trapezoidal rule would swing past the goal by some percent: Euler's never does.
-        const bool plain = jump_ || soft_, ok = plain ? euler(h) : trBdf2(h);
+        const bool plain = jump_ || soft_, ok = plain ? euler(h, tells ? &habit.change[leap] : nullptr) : trBdf2(h);
         if (!ok) {
             recall();
             h *= 0.2;
@@ -405,6 +438,8 @@ bool Engine::step(double until) {
                     continue;
                 }
                 if (lasting <= 1.0) e = lasting;
+            } else if (e > 1e-3 && since_ < 6) {
+                e = std::min(e, lastingError(h));  // (what is over does not keep the next step short)
             }
             factor = e > 0.0 ? std::clamp(0.9 / std::cbrt(e), 0.1, 10.0) : 10.0;
             if (e > 1.0 && h > 1.05 * finest) {  // (the shortest step is taken as it is)
@@ -414,17 +449,24 @@ bool Engine::step(double until) {
             }
         }
         // Did a chip notice something in between? Then the step ends there.
-        double when = kNever;
+        double when = kNever, slack = kNever;
+        bool   some = false;
         View   v    = view(t1, middle, xm_, x1_);
         for (auto& d : devices_) {
             v.row = rows_.data() + d->base;
-            when  = std::min(when, d->crossing(v));
+            const double at = d->crossing(v);
+            if (at > t1) continue;
+            const double least = std::min(loose, d->slack());
+            some               = true;
+            // (In a jump the way between is not to be seen: one knows only that it is somewhere there.)
+            if (jump_ || leap ? h > 2.6 * least : at < t1 - least) when = std::min(when, at), slack = std::min(slack, least);
         }
-        if (when < t1 - sharp && cuts < 20) {
-            // (In a jump the way between is not to be seen: look closer by steps of ten.)
-            end   = t_ + (jump_ ? std::max(0.1 * h, 0.5 * sharp) : std::max(when - t_, tiny) + 0.3 * sharp);
+        if (when < t1 && cuts < 20) {
+            // (Look closer: there, or where nothing is to be seen by steps of ten.)
+            end   = t_ + (jump_ || leap ? std::max(0.1 * h, 0.5 * slack) : std::max(when - t_, tiny) + 0.3 * slack);
             h     = end - t_;
             close = jump_;
+            if (leap) habit.shy = 20;
             ++cuts;
             continue;
         }
@@ -453,11 +495,26 @@ bool Engine::step(double until) {
             ++cuts;
             continue;
         }
+        if (jump_ && close) {
+            habit.closest = h;
+        } else if (jump_ && habit.closest > 0.0) {
+            close = h < finest;
+            if (!some && !cuts) habit.closest = habit.closest < 0.05 * finest ? 10.0 * habit.closest : 0.0;
+        }
         next_ = std::min(longest, h * std::min(factor, grow < 1.0 ? 1.0 : 10.0));
-        if (jump_) next_ = std::min(longest, 4.0 * (close ? h : finest));
-        else if (soft_) next_ = std::min(longest, std::max(next_, 4.0 * h));
+        if (jump_) {
+            leap_ = close && habit.shy == 0;
+            if (habit.shy > 0) --habit.shy;
+            next_ = leap_ ? finest : std::min(longest, close ? 4.0 * h : 10.0 * finest);
+        } else if (soft_) {
+            next_ = std::min(longest, std::max(next_, 4.0 * h));
+        }
         soft_ = (jump_ ? close : soft_) && h < finest;
         // The step counts.
+        if (tells) {
+            habit.change[leap].resize(x_.size());
+            for (size_t i = 0; i < x_.size(); ++i) habit.change[leap][i] = x1_[i] - x_[i];
+        }
         h_ = jump_ ? 0.0 : h;
         xBefore_.swap(x_);
         x_ = x1_;
@@ -477,9 +534,10 @@ bool Engine::step(double until) {
         }
         since_ = jump_ ? 0 : std::min(since_ + 1, 1000);
         jump_  = false;
-        for (auto& d : devices_) {
-            v.row = rows_.data() + d->base;
-            if (d->accept(v, amps_.data() + d->base)) jump_ = true;
+        for (size_t k = 0; k < devices_.size(); ++k) {
+            Device& d = *devices_[k];
+            v.row     = rows_.data() + d.base;
+            if (d.accept(v, amps_.data() + d.base)) jump_ = true, jumper_ = kWays * k + static_cast<size_t>(d.jumped) % kWays;
         }
         // What changed keeps its voltages, not its charges: a transistor that has just burnt through holds none any more, and
         // what was in it must not be pressed into the circuit within the next, tiny step.
@@ -493,6 +551,8 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
     t_ = t;
     h_ = next_ = 0.0;
     jump_ = true;
+    habits_.assign(kWays * devices_.size() + 1, Habit{});
+    jumper_ = habits_.size() - 1, leap_ = false;
     forgive();
     steps_ = rounds_ = 0;
     spark_  = 0;
@@ -554,7 +614,8 @@ void Engine::refresh() {
     recall();
     f0_   = f1_;
     q0_   = q1_;
-    jump_ = true;
+    jump_ = true, jumper_ = habits_.size() - 1;
+    habits_.back() = Habit{};
 }
 
 bool Engine::rest() {
@@ -582,7 +643,7 @@ bool Engine::rest() {
     amps_ = f1_;
     for (int i = 1; i <= n_; ++i) peak_[i] = std::max(peak_[i], std::fabs(x_[i]));
     h_    = 0.0;
-    jump_ = true;
+    jump_ = true, jumper_ = habits_.size() - 1;
     return true;
 }
 

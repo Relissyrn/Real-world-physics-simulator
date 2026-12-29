@@ -1,0 +1,98 @@
+bright0.0 RGB (120, 90) 3813592621
+contrast0.0 RGB (120, 90) 84626936
+colour0.0 RGB (120, 90) 2179370121
+sharp0.0 RGB (120, 90) 3248791858
+bright0.3 RGB (120, 90) 3336210218
+contrast0.3 RGB (120, 90) 2920111923
+colour0.3 RGB (120, 90) 1010247272
+sharp0.3 RGB (120, 90) 514884928
+bright1.0 RGB (120, 90) 802120050
+contrast1.0 RGB (120, 90) 802120050
+colour1.0 RGB (120, 90) 802120050
+sharp1.0 RGB (120, 90) 802120050
+bright1.7 RGB (120, 90) 2000731469
+contrast1.7 RGB (120, 90) 703992336
+colour1.7 RGB (120, 90) 1994666172
+sharp1.7 RGB (120, 90) 2941686616
+blend RGB (120, 90) 3765859809
+blend2 RGB (120, 90) 574378998
+difference RGB (120, 90) 4292869682
+multiply RGB (120, 90) 1685905546
+screen RGB (120, 90) 2571330113
+lighter RGB (120, 90) 2432963902
+darker RGB (120, 90) 2252877393
+add_modulo RGB (120, 90) 1894984741
+subtract_modulo RGB (120, 90) 2571798750
+add RGB (120, 90) 581774395
+add2 RGB (120, 90) 91982835
+sub RGB (120, 90) 2995474402
+invert RGB (120, 90) 1553688346
+ainvert RGB (120, 90) 1553688346
+auto RGB (120, 90) 802120050
+auto2 RGB (120, 90) 769377622
+auto3 L (120, 90) 2561116392
+equal RGB (120, 90) 2802945173
+equalg L (120, 90) 3789902436
+post RGB (120, 90) 974315790
+solar RGB (120, 90) 1773436728
+fit RGB (50, 70) 1388653162
+fit2 RGB (90, 30) 1691479151
+pad RGB (80, 120) 606192535
+contain RGB (33, 25) 2258506007
+cover RGB (120, 90) 802120050
+expand RGB (126, 108) 4129134637
+ocrop RGB (106, 76) 1878635953
+scale RGB (44, 33) 3342276369
+colorize RGB (120, 90) 2326962116
+mirror RGB (120, 90) 3016953034
+flip RGB (120, 90) 2151124598
+paste RGB (120, 90) 2325149567
+paste2 RGB (120, 90) 2547952442
+paste3 RGB (120, 90) 3147599485
+paste4 RGB (120, 90) 342590217
+over RGBA (120, 90) 576321714
+over2 RGBA (120, 90) 795850334
+comp RGB (120, 90) 797401303
+r4 RGBA (77, 31) 2203260397
+r4n RGBA (77, 31) 2228545353
+r4rot RGBA (120, 90) 2052726152
+r4rotc RGBA (144, 126) 3007410405
+putalpha RGBA (120, 90) 1084185477
+band0 L (120, 90) 2488932203
+band1 L (120, 90) 2487803999
+band2 L (120, 90) 606840688
+band3 L (120, 90) 2910063179
+merge RGB (120, 90) 2959542820
+point RGB (120, 90) 2662779206
+pointl 1 (120, 90) 1202932928
+(11, 250) ((0, 255), (0, 255), (0, 255)) (20, 10, 101, 90) None ('R', 'G', 'B') ('R', 'G', 'B', 'A')
+[10800, 10800, 10800] [1544256.0, 1489147.0, 1269778.0] [142.98666666666668, 137.88398148148147, 117.57203703703703] [71.98625259702692, 61.796126593222525, 71.01566725625042] [(0, 255), (0, 255), (0, 255)] [145, 141, 109] [160.08500056972048, 151.0984897711129, 137.35504682715117] [5182.0205629629645, 3818.761261925584, 5043.224995850479]
+[41, 43, 41, 43, 40, 43, 42, 42, 43, 42, 43, 42, 43, 42, 43, 42, 43, 88, 43, 44] [12, 8, 15, 25, 21, 29, 22, 24, 25]
+(170, 187, 204) (18, 52, 86, 120) (1, 2, 3) (26, 51, 255) (51, 153, 51) (161, 207, 230) (102, 51, 153) 142 (255, 99, 71, 255)
+(90, 120, 3) uint8 [27 22 81] 132.81422839506172 False
+(90, 120) uint8 30 1480562 True
+[False False False False False False False False False False False False] [ 54 168  67  42] [0.01960784 0.01568628 0.40392157]
+fromarray RGB (30, 20) 1245030264
+fromarray2 L (30, 20) 2301706794
+fromarray3 RGB (15, 20) 2694784599
+fromarray4 1 (30, 20) 747420976
+TypeError Cannot handle this data type: (1, 1, 3), <f8
+TypeError Cannot handle this data type: (1, 1, 5), |u1
+FileNotFoundError [Errno 2] No such file or directory: 'nothing.png'
+ValueError unknown file extension: .xyz
+OSError cannot write mode RGBA as JPEG
+IndexError image index out of range
+ValueError unrecognized image mode
+ValueError images do not match
+ValueError images do not match
+ValueError unknown color specifier: 'nocolour'
+ValueError height and width must be > 0
+ValueError Coordinate 'right' is less than 'left'
+FileNotFoundError [Errno 2] No such file or directory: 'main.txt'
+(29, 25, 55) 30 (0, 0, 115, 172)
+(3, 4, 5) (7, 8, 9) False True
+(120, 90) JPEG RGB
+[951760541, 755121187, 184615012, 1979184147]
+again RGB (120, 90) 2805094681
+viapng RGB (120, 90) 802120050
+[(0, 0, 115), (9, 7, 113), (18, 14, 112)] [13, 20, 26, 33, 17]

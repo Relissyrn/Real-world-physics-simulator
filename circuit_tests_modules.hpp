@@ -457,6 +457,25 @@ void testBusFaults() {
     result(bad.empty(), "Faults of a bus", bad.empty() ? "a call that nobody answers, a line that comes off, a short circuit: the errors of the real libraries, and afterwards it works again" : bad.substr(1));
 }
 
+// The circuit becomes another one amid a conversation. What was handed over to a chip in one go then goes over the wires once more,
+// and exactly as many bytes come back.
+void testChangesAmid() {
+    BusRig r(Is::Pi4, "import spidev\ns = spidev.SpiDev()\ns.open(0, 0)\ns.max_speed_hz = 1000000\nsay = [1, 128] + [0] * 40\nfirst, n = s.xfer2(say), 0\nprint(len(first), (first[1] & 3) << 8 | first[2], first[3], first[4], sum(first[5:]))\n"
+                      "while True:\n    a = s.xfer2(say)\n    n += 1\n    if a != first:\n        print(-1, len(a))\n    if n % 100 == 0:\n        print(n)\n");
+    r.part(Is::Adc, "U1").join("U1.VDD", "VDD").join("U1.VREF", "VDD").join("U1.AGND", "GND").join("U1.DGND", "GND").join("U1.CH0", "VDD");
+    r.join("U1.CLK", "SCK").join("U1.DIN", "MOSI").join("U1.DOUT", "MISO").join("U1.CS", "CS").join("PC1.GPIO11", "SCK").join("PC1.GPIO10", "MOSI").join("PC1.GPIO9", "MISO").join("PC1.GPIO8", "CS");
+    r.part(Is::Resistor, "R1").join("R1.1", "VDD").join("R1.2", "GND");
+    Sheet with = r.done(), without = with;
+    without.parts.erase(without.parts.begin() + without.named("R1"));
+    Live l;
+    l.window(0.02), l.update(with), l.run(0.02, kPatience);
+    for (int k = 0; k < 150; ++k) l.update(k % 2 ? with : without), l.run(4e-4 + 7e-6 * k, kPatience);
+    const std::string         said = printedBy(l);
+    const std::vector<double> n    = numbersIn(said);
+    const bool                fine = said.compare(0, 19, "42 1023 255 128 0\n1") == 0 && n.back() >= 100.0 && *std::min_element(n.begin(), n.end()) >= 0.0;
+    result(fine, "A change of the circuit amid a conversation", fine ? say("150 changes during %.0f conversations: every byte is there, once", n.back()) : said.substr(0, 300) + l.error());
+}
+
 // The formulas of the BME280 with the numbers of its maker's example (BMP280 data sheet, 3.12).
 void testBosch() {
     const BoschTrim b;

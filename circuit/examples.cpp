@@ -1214,7 +1214,10 @@ const std::vector<Example>& examples() {
         {"gps", "Lights, displays, talks", "Raspberry Pi: where am I?", "A receiver for satellites, and eight digits", speedometer},
         {"talk", "Lights, displays, talks", "Raspberry Pi and Arduino", "Two computers on a serial line", serialLine},
     };
-    static const bool whole = (all.insert(all.end(), softwareExamples().begin(), softwareExamples().end()), true);
+    static const bool whole = [] {
+        for (const auto* more : {&softwareExamples(), &networkExamples()}) all.insert(all.end(), more->begin(), more->end());
+        return true;
+    }();
     return static_cast<void>(whole), all;
 }
 const Example* exampleNamed(const std::string& key) {

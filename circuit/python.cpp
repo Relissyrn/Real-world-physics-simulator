@@ -5,7 +5,7 @@
 //  tree instructions. In between, every function finds out which of its names are
 //  its own, which belong to a function around it, and which to the whole program.
 // =============================================================================
-#include "machine.hpp"
+#include "arrays.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -28,6 +28,7 @@ struct Token {
     int         line;
     std::string text;
     bool        raw = false, format = false, bytes = false;  // of a text: r"...", f"...", b"..."
+    bool        turned = false;                              // of a number: 2j
 };
 
 bool isLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c & 0x80); }
@@ -131,6 +132,7 @@ std::vector<Token> words(const std::string& s, int line, bool expression) {
                     if (s[i] != '_') t.text += s[i];
                     ++i;
                 }
+                if ((at(i) | 32) == 'j' && !isLetter(at(i + 1)) && !isDigit(at(i + 1))) t.kind = Tok::Broken, t.turned = true, ++i;
                 if (isLetter(at(i))) throw Oops{line, "this is neither a number nor a name: " + t.text + s[i]};
             }
             out.push_back(t);
@@ -143,7 +145,7 @@ std::vector<Token> words(const std::string& s, int line, bool expression) {
             out.push_back(t);
             continue;
         }
-        static const char* const kSigns[] = {"**=", "//=", ">>=", "<<=", "...", "->", ":=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", "+=", "-=", "*=", "/=", "%=",
+        static const char* const kSigns[] = {"**=", "//=", ">>=", "<<=", "...", "@=", "->", ":=", "==", "!=", "<=", ">=", "**", "//", "<<", ">>", "+=", "-=", "*=", "/=", "%=",
                                              "&=", "|=", "^=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".", ";", "=", "@"};
         const char* found = nullptr;
         for (const char* k : kSigns)
@@ -200,7 +202,7 @@ std::string unescape(const std::string& s, bool bytes = false) {
 
 // ---- The tree -----------------------------------------------------------------------------------------------------------------
 enum class Is {
-    Const, Name, Attr, Item, Slice, Call, Binary, Compare, And, Or, Not, Minus, Plus, Invert, IfElse, List, Tuple, Dict, ListOf, DictOf, Clause, Lambda, Joined, Shown, Walrus, Spread, Set,
+    Const, Name, Attr, Item, Slice, Call, Binary, Compare, And, Or, Not, Minus, Plus, Invert, IfElse, List, Tuple, Dict, ListOf, DictOf, Clause, Lambda, Joined, Shown, Walrus, Spread, Set, Cut,
     Block, Expr, Assign, Change, If, While, For, Def, Class, Return, Break, Continue, Pass, Import, From, Global, Nonlocal, Try, Except, Raise, Del, Assert, With,
     Yield, Await
 };
@@ -574,9 +576,14 @@ private:
         static const struct {
             const char* sign;
             int         op;
-        } kChanges[] = {{"+=", kAdd}, {"-=", kSub}, {"*=", kMul}, {"/=", kDiv}, {"//=", kFloor}, {"%=", kMod}, {"**=", kPow}, {"&=", kAnd}, {"|=", kOr}, {"^=", kXor}, {"<<=", kShl}, {">>=", kShr}};
+        } kChanges[] = {{"+=", kAdd}, {"-=", kSub}, {"*=", kMul}, {"/=", kDiv}, {"//=", kFloor}, {"%=", kMod}, {"**=", kPow}, {"&=", kAnd}, {"|=", kOr}, {"^=", kXor}, {"<<=", kShl}, {">>=", kShr}, {"@=", kAt}};
         for (const auto& c : kChanges) {
             if (!take(c.sign)) continue;
+            if (e->is == Is::Slice) {  // a[1:3] += x: the from:to:step as an index
+                Ptr cut = node(Is::Cut, l);
+                for (size_t k = 1; k < 4; ++k) cut->kids.push_back(std::move(e->kids[k]));
+                e->is = Is::Item, e->kids.resize(1), e->kids.push_back(std::move(cut));
+            }
             if (e->is != Is::Name && e->is != Is::Attr && e->is != Is::Item) throw Oops{l, std::string("what stands before ") + c.sign + " cannot be changed"};
             Ptr n = node(Is::Change, l, std::move(e), expressions());
             n->op = c.op;
@@ -724,7 +731,7 @@ private:
         static const struct {
             const char* sign;
             int         op, level;
-        } kOps[] = {{"|", kOr, 1}, {"^", kXor, 2}, {"&", kAnd, 3}, {"<<", kShl, 4}, {">>", kShr, 4}, {"+", kAdd, 5}, {"-", kSub, 5}, {"*", kMul, 6}, {"/", kDiv, 6}, {"//", kFloor, 6}, {"%", kMod, 6}};
+        } kOps[] = {{"|", kOr, 1}, {"^", kXor, 2}, {"&", kAnd, 3}, {"<<", kShl, 4}, {">>", kShr, 4}, {"+", kAdd, 5}, {"-", kSub, 5}, {"*", kMul, 6}, {"/", kDiv, 6}, {"//", kFloor, 6}, {"%", kMod, 6}, {"@", kAt, 6}};
         Ptr a = unary();
         for (;;) {
             const auto* o = std::find_if(std::begin(kOps), std::end(kOps), [this](const auto& k) { return now().kind == Tok::Sign && now().text == k.sign; });
@@ -771,28 +778,49 @@ private:
                 a = node(Is::Call, l, std::move(a));
                 arguments(*a);
             } else if (take("[")) {
-                Ptr part[3];
-                int n     = 0;
-                bool slice = false;
-                while (!at("]")) {
-                    if (at(":")) {
-                        slice = true, ++i_;
-                        if (++n > 2) wrong("a slice has at most three parts: a[from:to:step]");
-                        continue;
-                    }
-                    if (part[n]) wrong("a ']' is missing; there is " + here() + " instead");
-                    part[n] = slice || n > 0 ? expression() : expressions();
-                }
-                need("]", "after the index");
-                if (!slice && !part[0]) wrong("the index is missing in the [ ]");
-                Ptr of = std::move(a);
-                a = node(slice ? Is::Slice : Is::Item, l, std::move(of));
-                a->kids.push_back(std::move(part[0]));
-                if (slice) a->kids.push_back(std::move(part[1])), a->kids.push_back(std::move(part[2]));
+                a = index(std::move(a), l);
             } else {
                 return a;
             }
         }
+    }
+    // What stands in a[ ]: an index, from:to:step, or several of these (which only arrays take).
+    Ptr index(Ptr of, int l) {
+        Ptr  all   = node(Is::Tuple, l);
+        bool comma = false;
+        while (!at("]")) {
+            Ptr  part[3];
+            int  n     = 0;
+            bool slice = false;
+            const int from = now().line;
+            while (!at("]") && !at(",")) {
+                if (at(":")) {
+                    slice = true, ++i_;
+                    if (++n > 2) wrong("a slice has at most three parts: a[from:to:step]");
+                    continue;
+                }
+                if (part[n]) wrong("a ']' is missing; there is " + here() + " instead");
+                part[n] = slice ? expression() : element(*all);
+            }
+            if (!slice && !part[0]) wrong("the index is missing in the [ ]");
+            if (slice) {
+                Ptr cut = node(Is::Cut, from);
+                for (Ptr& p : part) cut->kids.push_back(std::move(p));
+                all->kids.push_back(std::move(cut));
+            } else {
+                all->kids.push_back(std::move(part[0]));
+            }
+            if (!take(",")) break;
+            comma = true;
+        }
+        need("]", "after the index");
+        if (all->kids.empty()) wrong("the index is missing in the [ ]");
+        const bool alone = !comma && all->kids[0]->is != Is::Spread, cut = alone && all->kids[0]->is == Is::Cut;
+        Ptr        r     = node(cut ? Is::Slice : Is::Item, l, std::move(of));
+        if (cut)
+            for (Ptr& p : all->kids[0]->kids) r->kids.push_back(std::move(p));
+        else r->kids.push_back(alone ? std::move(all->kids[0]) : std::move(all));
+        return r;
     }
     // An argument or an element, or all those of a *list: then 'of' is put together piece by piece.
     Ptr element(Node& of) {
@@ -899,7 +927,8 @@ private:
         if (t.kind == Tok::Whole || t.kind == Tok::Broken) {
             ++i_;
             Ptr n = node(Is::Const, t.line);
-            if (t.kind == Tok::Broken) n->value = Value::of(std::strtod(t.text.c_str(), nullptr));
+            if (t.turned) n->value = complexOf(m_, 0.0, std::strtod(t.text.c_str(), nullptr));
+            else if (t.kind == Tok::Broken) n->value = Value::of(std::strtod(t.text.c_str(), nullptr));
             else {
                 const bool  based = t.text.size() > 1 && t.text[0] == '0' && !isDigit(t.text[1]);
                 const char  b     = based ? static_cast<char>(t.text[1] | 32) : 'd';
@@ -969,8 +998,8 @@ private:
             return n;
         }
         if (take("...")) {
-            Ptr n    = node(Is::Const, t.line);
-            n->value = Value::none();
+            Ptr n   = node(Is::Name, t.line);
+            n->text = "Ellipsis";
             return n;
         }
         if (at("*")) wrong("a *list is only supported in a call and in [ ]");
@@ -1196,7 +1225,7 @@ private:
                             "__and__", "__or__", "__xor__", "__lshift__", "__rshift__", "__radd__", "__rsub__", "__rmul__", "__rtruediv__", "__iadd__", "__isub__", "__imul__", "__itruediv__",
                             "__rfloordiv__", "__rmod__", "__rpow__", "__rand__", "__ror__", "__rxor__", "__rlshift__", "__rrshift__", "__ifloordiv__", "__imod__", "__ipow__", "__iand__", "__ior__",
                             "__ixor__", "__ilshift__", "__irshift__", "__pos__", "__invert__", "__abs__", "__int__", "__float__", "__round__", "__hash__", "__bytes__", "__format__", "__reversed__",
-                            "__getattr__", "__setattr__", "__del__", "__init_subclass__", "__call_class__", "__fspath__", "__index__", "__copy__", "__deepcopy__", "__post_init__", "__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__"};
+                            "__getattr__", "__setattr__", "__del__", "__init_subclass__", "__call_class__", "__fspath__", "__index__", "__copy__", "__deepcopy__", "__post_init__", "__array__", "__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__"};
                         if (k->text.size() > 4 && k->text.compare(0, 2, "__") == 0 && k->text.compare(k->text.size() - 2, 2, "__") == 0 && !kKnown.count(k->text))
                             throw Oops{k->line, "a class with a " + k->text + "() of its own is not supported here"};
                         define(*k, in, false);
@@ -1579,7 +1608,7 @@ private:
                 if (n.names.empty()) emit(oImportAll, m_.name(space_));
                 for (size_t i = 0; i < n.names.size(); i += 2) {
                     const std::string whole = n.text + "." + n.names[i];
-                    if (bookNamed(whole, m_.language) || packageNamed(whole, m_.language)) {
+                    if (bookNamed(whole, m_.language) || packageNamed(whole, m_.language) || !nativeModule(whole, m_.language).empty()) {
                         import(whole);
                     } else {
                         if (m_.ownModule(whole) || m_.ownFolder(whole)) import(whole), emit(oPop);
@@ -1612,8 +1641,13 @@ private:
                 for (const Ptr& k : n.kids) {
                     if (k->is == Is::Item) value(*k->kids[0]), value(*k->kids[1]), emit(oDelItem);
                     else if (k->is == Is::Slice) emit(oList, 0), slice(*k), emit(oSetSlice);
-                    else if (k->is == Is::Name && !scope_->outer) emit(oDelGlobal, everywhere(k->text));
-                    else throw Oops{n.line, "only elements of lists and dicts can be deleted here"};
+                    else if (k->is == Is::Name) {
+                        const int at = scope_->outer && !scope_->global.count(k->text) ? scope_->slot(k->text) : -1;
+                        if (at < 0) emit(oDelGlobal, everywhere(k->text));
+                        else emit(oDelGlobal, at, isCell(k->text) ? 2 : 1);
+                    } else if (k->is == Is::Attr) {
+                        emit(oGlobal, everywhere("delattr")), value(*k->kids[0]), constant(m_.str(k->text)), emit(oCall, 2, -1), emit(oPop);
+                    } else throw Oops{n.line, "only names, attributes and elements can be deleted here"};
                 }
                 break;
             case Is::Assert: {
@@ -1759,6 +1793,12 @@ private:
                 break;
             case Is::Item: value(*n.kids[0]), value(*n.kids[1]), emit(oItem); break;
             case Is::Slice: slice(n), emit(oSlice); break;
+            case Is::Cut:  // a from:to:step beside others
+                for (const Ptr& k : n.kids)
+                    if (k) value(*k);
+                    else constant(Value::none());
+                emit(oTuple, 3, 0, 1);
+                break;
             case Is::Call: call(n); break;
             case Is::Binary: value(*n.kids[0]), value(*n.kids[1]), line_ = n.line, emit(oBinary, 0, 0, n.op); break;
             case Is::Compare: {

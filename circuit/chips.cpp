@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 namespace ckt {
@@ -208,7 +209,9 @@ public:
         power_.ask(v.v(Vcc, Gnd) > (power_.now ? 1.5 : 1.8), v.t1, power_.now ? delay_ : kWakes);
         const bool other = power_.take(v.t1);
         high_.ask(want(), v.t1, delay_);
-        return high_.take(v.t1) || other;
+        const bool turns = high_.take(v.t1);
+        jumped = other ? 0 : 1 + high_.now;
+        return turns || other;
     }
     bool settle(const View& v) override {
         const bool was = high_.now, on = power_.now;
@@ -262,7 +265,9 @@ public:
         heat_ = std::fabs(amps[inputs_] * (v.v(inputs_) - (out_.now ? volts_ : 0.0)));
         for (int k = 0; k < inputs_; ++k) in_[k] = v.v(k) > threshold(k);
         out_.ask(table(), v.t1, delay_);
-        return out_.take(v.t1);
+        const bool turns = out_.take(v.t1);
+        jumped = 1 + out_.now;
+        return turns;
     }
     bool settle(const View& v) override {
         for (int k = 0; k < inputs_; ++k) in_[k] = v.v(k) > threshold(k);
@@ -341,7 +346,9 @@ public:
         if (!in_[Reset]) want = false;
         if (!in_[Set]) want = true;
         q_.ask(want, v.t1, delay_);
-        return q_.take(v.t1);
+        const bool turns = q_.take(v.t1);
+        jumped = 1 + q_.now;
+        return turns;
     }
     bool settle(const View& v) override {
         for (int k = 0; k < 6; ++k) in_[k] = v.v(k) > threshold(k);
@@ -464,8 +471,8 @@ public:
         for (int k = 0; k < 2; ++k) {
             const int  out = Out1 + k;
             const bool high = state_[k].now;
-            pass(c, up_[k], Vm, out, on && high);
-            pass(c, down_[k], out, Gnd, on && !high);
+            pass(c, up_[k], Vm, out, on && high, firm_[k]);
+            pass(c, down_[k], out, Gnd, on && !high, firm_[2 + k]);
             // The diodes that catch the motor's current when nothing else carries it.
             double       g;
             const double a = clamp(c.v(out, Vm), 5.0, g);
@@ -475,6 +482,7 @@ public:
         }
     }
     double nextBreak(double) const override { return std::min({state_[0].due(), state_[1].due(), state_[2].due(), power_.due()}); }
+    double slack() const override { return 2e-9; }  // (it takes 200 ns itself)
     double crossing(const View& v) override {
         double t = power_.waits ? kNever : v.passes(Vm, Gnd, power_.now ? 2.0 : 2.2, !power_.now);
         for (int k = 0; k < 3; ++k) t = std::min(t, v.passes(k, Gnd, high_ + (sees_[k] ? -0.15 : 0.15), !sees_[k]));
@@ -489,7 +497,7 @@ public:
         bool changed = power_.take(v.t1);
         for (int k = 0; k < 3; ++k) {
             state_[k].ask(sees_[k], v.t1, 2e-7);
-            if (state_[k].take(v.t1)) changed = true;
+            if (state_[k].take(v.t1)) changed = true, jumped = 1 + 2 * k + state_[k].now;
         }
         const bool was = hot_;
         hot_ = celsius() > (hot_ ? 145.0 : 165.0);
@@ -514,7 +522,7 @@ public:
     }
 
 private:
-    void pass(Load& c, const Quad& s, int a, int b, bool on) const {
+    void pass(Load& c, const Quad& s, int a, int b, bool on, Firm& firm) const {
         if (!on) {
             c.ohmic(s, a, b, 1e-9);
             return;
@@ -523,9 +531,9 @@ private:
         const double v = c.v(a, b);
         double       s1, s2;
         const double w = 0.05, u = drop_ > 0.0 ? w * (bend((v - drop_) / w, s1) - bend((-v - drop_) / w, s2)) : (s1 = 1.0, s2 = 0.0, v);
-        double       st;
-        const double i = amps_ * level(u / (ohms_ * amps_), st);
-        c.current(a, b, i), c.slope(s, st * (s1 + s2) / ohms_ + 1e-9);
+        double       siemens;
+        const double i = firm.amps(c, u, ohms_, amps_, siemens);
+        c.current(a, b, i), c.slope(s, siemens * (s1 + s2) + 1e-9);
         c.current(a, b, 1e-9 * v);
     }
     void look(const View& v) {
@@ -535,6 +543,7 @@ private:
     bool   hot_ = false, sees_[3] = {};
     Later  state_[3], power_;
     Quad   in_[3], up_[2], down_[2], supply_;
+    Firm   firm_[4];
     Body   body_;
 };
 
@@ -603,6 +612,12 @@ public:
     double heat() const override { return heat_; }
     double seen(Seen s) const override { return s == kLevel ? value_ : 0.0; }
     double answered() const override { return told; }
+    void   inherit(const Device& d) override {  // (somebody may change the circuit while it talks)
+        const Converter& o = static_cast<const Converter&>(d);
+        std::copy(o.past_, o.past_ + kPast, past_);
+        newest_ = o.newest_, bits_ = o.bits_, in_ = o.in_, back_ = o.back_, driven_ = o.driven_, byteAt_ = o.byteAt_, turned_ = o.turned_, told = o.told;
+        awake_ = o.awake_, clock_ = o.clock_, select_ = o.select_, drives_ = o.drives_, bit_ = o.bit_, count_ = o.count_, word_ = o.word_, value_ = o.value_;
+    }
 
 private:
     // The clock rises: the computer looks at DOUT, and a bit goes in.
@@ -618,12 +633,13 @@ private:
             ++count_;
         }
     }
-    // It falls: the next bit is put out. A zero, then ten bits.
+    // It falls: the next bit is put out. A zero, then ten bits, the highest one first; and if the clock still goes on, all but the lowest one
+    // in the other order, and zeros.
     void falls() {
         if (count_ < 5) return;
         const int out = count_ - 6;  // -1: the zero before the first bit
         drives_ = true;
-        bit_    = out >= 0 && out < 10 && ((value_ >> (9 - out)) & 1);
+        bit_    = out >= 0 && out < 19 && ((value_ >> std::abs(9 - out)) & 1);
     }
     // Over the wires that is just now. If the bytes were handed over it was a little earlier: between two moments that it remembers.
     void sample(double t) {
@@ -669,6 +685,7 @@ public:
         c.current(Plus, Minus, i), c.slope(supply_, draw_ * slope);
     }
     double longestStep() const override { return moves_ ? 2e-3 : kNever; }
+    double slack() const override { return 1e-8; }  // (a servo turns by a thousandth of a degree)
     double crossing(const View& v) override { return v.passes(Signal, Minus, high_ ? 1.0 : 1.6, !high_); }
     bool   accept(const View& v, const double* amps) override {
         const double volts = v.v(Plus, Minus), dt = v.t1 - v.t0;
@@ -730,6 +747,7 @@ public:
         c.ohmic(down_, Echo, Gnd, phase_ == 2 ? 1e-9 : 1.0 / 300.0);
     }
     double nextBreak(double) const override { return phase_ > 0 ? due_ : kNever; }
+    double slack() const override { return 1e-8; }  // (sound goes a hundredth of a millimetre)
     double crossing(const View& v) override { return v.passes(Trig, Gnd, high_ ? 1.0 : 1.8, !high_); }
     bool   accept(const View& v, const double* amps) override {
         const bool was = high_;

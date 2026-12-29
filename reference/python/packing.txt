@@ -1,0 +1,75 @@
+2195272231 970378288 4128978019 4078287254 0 1
+0 0 7801 00000001
+0 1 7801 00000001
+0 6 789c 00000001
+0 9 78da 00000001
+0 0 1f8b0800 00000000
+0 1 1f8b0800 00000000
+0 6 1f8b0800 00000000
+0 9 1f8b0800 00000000
+1 0 7801 00620062
+1 1 7801 00620062
+1 6 789c 00620062
+1 9 78da 00620062
+1 0 1f8b0800 01000000
+1 1 1f8b0800 01000000
+1 6 1f8b0800 01000000
+1 9 1f8b0800 01000000
+42310 0 7801 f61b3463
+42310 1 7801 f61b3463
+42310 6 789c f61b3463
+42310 9 78da f61b3463
+42310 0 1f8b0800 46a50000
+42310 1 1f8b0800 46a50000
+42310 6 1f8b0800 46a50000
+42310 9 1f8b0800 46a50000
+5000 0 7801 266ab94a
+5000 1 7801 266ab94a
+5000 6 789c 266ab94a
+5000 9 78da 266ab94a
+5000 0 1f8b0800 88130000
+5000 1 1f8b0800 88130000
+5000 6 1f8b0800 88130000
+5000 9 1f8b0800 88130000
+100000 0 7801 86af0001
+100000 1 7801 86af0001
+100000 6 789c 86af0001
+100000 9 78da 86af0001
+100000 0 1f8b0800 a0860100
+100000 1 1f8b0800 a0860100
+100000 6 1f8b0800 a0860100
+100000 9 1f8b0800 a0860100
+47310 0 7801 7295edac
+47310 1 7801 7295edac
+47310 6 789c 7295edac
+47310 9 78da 7295edac
+47310 0 1f8b0800 ceb80000
+47310 1 1f8b0800 ceb80000
+47310 6 1f8b0800 ceb80000
+47310 9 1f8b0800 ceb80000
+b'It is not much, but it is honest work, and it is not much, but it is honest work: 0123456789'
+b'It is not much, but it is honest work, and it is not much, but it is honest work: 0123456789'
+True True b''
+b'hello' b'and more' True
+error Error -5 while decompressing data: incomplete or truncated stream
+error Error -5 while decompressing data: incomplete or truncated stream
+error Error -5 while decompressing data: incomplete or truncated stream
+error Error -5 while decompressing data: incomplete or truncated stream
+error Error -3 while decompressing data: incorrect header check
+error Error -3 while decompressing data: incorrect header check
+error Error -5 while decompressing data: incomplete or truncated stream
+error Error -3 while decompressing data: incorrect header check
+error Error -5 while decompressing data: incomplete or truncated stream
+error Error -3 while decompressing data: incorrect header check
+error Error -3 while decompressing data: incorrect data check
+error Error -3 while decompressing data: incorrect header check
+error Error -3 while decompressing data: incorrect header check
+error Error -5 while decompressing data: incomplete or truncated stream
+42310 True False
+b'line 0 of a text tha' 20 b't says the same again and again\n' 42258 b''
+800 False
+True True b'\x1f\x8b\x08'
+['première', 'zwölf']
+b'one and two' b'one and two'
+BadGzipFile Not a gzipped file (b'he')
+EOFError Compressed file ended before the end-of-stream marker was reached

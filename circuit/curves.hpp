@@ -52,9 +52,9 @@ inline double bend(double x, double& slope) {
         return x;
     }
     const double e = quickExp(x);
-    if (e < 1e-9) {
-        slope = e - e * e;
-        return e - 0.5 * e * e;
+    if (e < 1e-4) {  // (most of them: a diode that blocks)
+        slope = e * (1.0 - e * (1.0 - e * (1.0 - e)));
+        return e * (1.0 - e * (0.5 - e * (1.0 / 3.0 - 0.25 * e)));
     }
     const double y = 1.0 + e, inverse = 1.0 / y;
     slope             = e * inverse;
@@ -73,6 +73,12 @@ inline double bend(double x, double& slope) {
 inline double level(double x, double& slope) {
     const double a = std::fabs(x);
     double       t = 1.0;
+    if (a < 3e-3) {  // (an output that has next to nothing to do)
+        const double x2 = x * x;
+        t               = x * (1.0 - x2 * (1.0 / 3.0 - x2 * (2.0 / 15.0)));
+        slope           = 1.0 - t * t;
+        return t;
+    }
     if (a < 0.17) {
         const double e = littleExp(2.0 * x);
         t              = e / (e + 2.0);
