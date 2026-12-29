@@ -567,7 +567,9 @@ Did drawMarker(Call& c) {
     Sheet s(c, "drawMarker");
     s.ink(2);
     const At  p = pointIn(c, 1, "position", s.where);
-    const int kind = wholeIn(c, 3, "markerType", 0), half = wholeIn(c, 4, "markerSize", 20) / 2, thick = wholeIn(c, 5, "thickness", 1), type = wholeIn(c, 6, "line_type", 8);
+    const int  kind  = wholeIn(c, 3, "markerType", 0);
+    const Long half  = wholeIn(c, 4, "markerSize", 20) / 2;
+    const int  thick = wholeIn(c, 5, "thickness", 1), type = wholeIn(c, 6, "line_type", 8);
     const auto go = [&](int x1, int y1, int x2, int y2) { line(s, {p.x + x1 * half, p.y + y1 * half}, {p.x + x2 * half, p.y + y2 * half}, thick, type, 3, 0); };
     if (kind == 1 || kind == 2) go(-1, -1, 1, 1), go(1, -1, -1, 1);
     if (kind == 3) go(0, -1, 1, 0), go(1, 0, 0, 1), go(0, 1, -1, 0), go(-1, 0, 0, -1);
