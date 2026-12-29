@@ -2011,6 +2011,8 @@ class EEPROMClass:
         return True
     def __getitem__(self, a):
         return self.read(a)
+    def __setitem__(self, a, x):
+        self.write(a, x)
 EEPROM = EEPROMClass()
 )py", R"h(
 class EEPROMClass {
@@ -2026,7 +2028,11 @@ public:
   uint16_t length();
   void get(int address, anything& value);
   void put(int address, const anything& value);
+#if defined(__AVR__)
+  uint8_t& operator[](int address);
+#else
   uint8_t operator[](int address);
+#endif
 };
 extern EEPROMClass EEPROM;
 )h"},

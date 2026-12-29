@@ -1,0 +1,27 @@
+AF_INET SOCK_STREAM 127.0.0.1 True None None
+small (804, b'abcde', True)
+large (26112000, b'\x00\x01\x02\x03\x04', True)
+silence TimeoutError timed out
+at once BlockingIOError 
+True True
+closed OSError 
+-1
+[(8, '127.0.0.1', b'x'), (204800, '127.0.0.1', b'thanks')]
+refused ConnectionRefusedError 
+name 127.0.0.1
+bad port OverflowError 
+True
+True b'one'
+[] 1
+[('a', 1)] b'tw' b'o'
+b'' ['a']
+b'first' b'second one' b'back' 127.0.0.1
+no more TimeoutError timed out
+HELLO
+WORLD
+[b'cba\n', b'ed\n', b'f\n']
+b'yxxxxx\n' b'zz\n' 127.0.0.1
+nothing more
+ConnectionRefusedError
+127.0.0.1
+b'abab'

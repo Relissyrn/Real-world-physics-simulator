@@ -68,6 +68,9 @@ void testLibraries(const char* what, const char* title, std::initializer_list<co
     result(bad.empty(), title, bad.empty() ? say("%d programs print %d lines as with the real %s", done, all, what) : bad);
 }
 void testNumpy() { testLibraries("numpy 2.4.2", "numpy", {"packing", "numpy_make", "numpy_math", "numpy_shape", "numpy_print", "numpy_linear", "numpy_random", "numpy_more"}); }
+void testLanguage() {
+    testLibraries("Python 3.11", "Python's own language", {"language_methods", "language_operators", "language_classes", "language_names", "language_later", "language_waiting", "language_sets", "language_calls", "library_more", "library_sums"});
+}
 void testPillow() { testLibraries("Pillow 12.2.0", "Pillow", {"pillow", "pillow_more"}); }
 void testOpenCv(int part) {
     if (part == 0) testLibraries("OpenCV", "OpenCV: colours, sizes, arrays", {"opencv_colours", "opencv_arrays", "opencv_sizes"});

@@ -1,0 +1,5 @@
+ConnectionError ('Connection aborted.', BadStatusLine('you said GET / HTTP/1.1\r\n'))
+ConnectionError ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+ConnectionError ('Connection aborted.', BadStatusLine('\r\n'))
+ConnectionError ('Connection aborted.', BadStatusLine('HTTP/1.1 abc\r\n'))
+ChunkedEncodingError ('Connection broken: IncompleteRead(3 bytes read, 7 more expected)', IncompleteRead(3 bytes read, 7 more expected))

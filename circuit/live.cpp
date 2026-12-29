@@ -5,6 +5,7 @@
 #include "camera.hpp"
 #include "curves.hpp"
 #include "devices.hpp"
+#include "modules.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -715,6 +716,7 @@ void Live::build(bool keep) {
         }
     }
     const double t = old && keep ? old->time() : 0.0;
+    tune(t);
     engine_->start(t, from);
     if (!(old && keep)) {
         record.clear();
@@ -779,15 +781,61 @@ void Live::update(const Sheet& s) {
     weave();
     retrace();
     lookAround();
+    tune(time());
     measureWires();
 }
 void Live::restart() {
+    air_.clear();
     running_.clear(), said_.clear(), restarts_.clear(), mistakes_.clear(), events_.clear();
     build(false);
     settleDown();
     eye_ = Eye{}, books_ = Books{};
     record.clear();
     measureWires();
+}
+// Who can be heard in the air: the routers, and every computer that has a radio.
+void Live::tune(double t) {
+    air_.epoch = static_cast<double>(kNoon);
+    std::vector<int> gone;
+    for (const auto& [id, s] : air_.stations())
+        if (id > 0 && sheet_.part(id) < 0) gone.push_back(id);
+    for (int id : gone) air_.remove(id, t);
+    for (size_t i = 0; i < sheet_.parts.size(); ++i) {
+        const Part& p = sheet_.parts[i];
+        if (p.is == Is::Router) {
+            const bool        known = air_.find(p.id) != nullptr;
+            const size_t      line  = p.text.find('\n');
+            const std::string name  = p.text.substr(0, line), word = line == std::string::npos ? "" : p.text.substr(line + 1);
+            const Address     base  = 0xC0A80000u | static_cast<Address>(p.get("lan")) << 8;
+            Air::Station&     s     = air_.station(p.id);
+            s.router = true, s.part = p.name, s.name = s.given = "router", s.metres = 0.0, s.mac = 0xE848B8000000ull + static_cast<unsigned>(p.id);
+            s.voice  = {30e6, 3e-4, 262144, 0.0, 3.0, false, 1000, 1000};
+            air_.serves(p.id, p.get("broker") > 0.5, t);
+            if (p.get("on") < 0.5) {
+                if (s.on) air_.quiet(p.id, t, true);
+            } else if (!s.on || s.cell != name || s.word != word || s.base != base) {
+                s.on = true, air_.opens(p.id, name, word, base, known ? t + 2.0 : t);  // (one that is switched on needs a while)
+            }
+        } else if (Computer* c = computer(static_cast<int>(i)); c && hasRadio(p.is)) {
+            const Board&  b = boardOf(p.is);
+            const int     k = placeInNetwork(p);
+            Air::Station& s = air_.station(p.id);
+            s.part = p.name, s.number = k, s.metres = p.get("metres"), s.voice = b.radio.voice, s.homely = b.fixed > 0.0;
+            s.mac  = b.radio.maker << 24 | static_cast<unsigned>(k ? k : 512 + p.id);
+            // The name of a Raspberry Pi was chosen by whoever has set it up; the others get theirs from their program.
+            std::string name;
+            if (isPico(p.is)) name = "picow";
+            else if (!s.homely) name = "esp32-" + macText(s.mac).substr(9, 2) + macText(s.mac).substr(12, 2) + macText(s.mac).substr(15, 2);
+            else if (k) name = "raspberrypi" + (k == 101 ? "" : std::to_string(k - 100));
+            else
+                for (char x : p.name) name += x >= 'A' && x <= 'Z' ? static_cast<char>(x + 32) : x == '_' ? '-' : x;
+            if (s.name == s.given) s.name = name;
+            s.given = name;
+            if (s.homely && s.on) s.local = s.name;
+            c->tunes(air_, t);
+        }
+    }
+    air_.check(t);
 }
 void Live::program(int id) {
     const int i = sheet_.part(id);

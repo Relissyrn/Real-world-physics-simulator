@@ -1,0 +1,43 @@
+'What this program says.\n\nIt has two lines.' None
+'Adds\n    things.'
+'A class.'
+'method'
+'method'
+'A class.'
+None
+'static' 'class'
+__main__ f C C.m m __main__ __main__ (2,) {'e': 5}
+prop C True
+f 'Adds\n    things.' True
+Adds
+things.
+2 ('a', 'b', 'd', 'e') f
+5 {'mine': 5}
+{}
+['c', 'm', 'p', 's']
+(<class 'object'>,) True
+__main__ True
+True True False
+outer.<locals>.inner outer
+['Adds', '    things.']
+{}
+{'a': <class 'int'>, 'b': 'str', 'return': <class 'float'>}
+{'x': <class 'int'>, 'y': <class 'str'>}
+function function method builtin_function_or_method type module NoneType ellipsis NotImplementedType
+['a', 'b', 'c', 'd', 'return'] <class 'int'> str <class 'float'>
+b: 'str' = 'x' | <class 'int'> False
+(a: int, b: str = 'x', *c, d: bool = True) -> float
+FullArgSpec(args=['a', 'b'], varargs='c', varkw=None, defaults=('x',), kwonlyargs=['d'], kwonlydefaults={'d': True}, annotations={'return': <class 'float'>, 'a': <class 'int'>, 'b': <class 'str'>, 'd': <class 'bool'>})
+{'a': <class 'int'>, 'b': <class 'str'>, 'd': <class 'bool'>, 'return': <class 'float'>}
+{} (a, b=1)
+<class 'int'> ['x', 'y', 'z'] True
+{'w': <class 'float'>} ['x', 'y', 'z', 'w']
+[('n', <class 'int'>), ('s', <class 'str'>), ('l', <class 'list'>)] P(n=3, s='q', l=[]) 7
+int 5 str a list 2 any 2.5 int 1
+(a: int, b: str = 'x', *c, d: bool = True) -> float True True
+(self, v: int, *, k: 'int | None' = None) -> 'M' (v: int, *, k: 'int | None' = None) -> 'M' <class 'int'> (q: bytes)
+(a: int, b: bytes = 'x', *c, d: bool = True) -> float {}
+NT(a=1, b='d') ('a', 'b') {'b': 'd'} NT(a=5, b='d') True {'a': 1, 'b': 'd'}
+outer.<locals>.In outer.<locals>.In.me outer.<locals>.inner inner <function outer.<locals>.inner a <__main__.outer.<locals>.In object <class '__main__.outer.<locals>.In'>
+outer.<locals>.inner() takes 0 positional arguments but 1 was given
+outer.<locals>.In.me() takes 1 positional argument but 2 were given

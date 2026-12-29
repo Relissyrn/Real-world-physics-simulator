@@ -169,8 +169,9 @@ std::vector<Analyser::Point> wiresOf(Sheet s, double seconds, double& volts) {
         a.run(3e-6, kPatience);
         volts = a.volts(pc, rail);
         if (a.volts(pc, data) > 0.7 * volts && a.volts(pc, clock) > 0.7 * volts) continue;
-        if (busy.empty() || a.time() > busy.back().second + 3e-5) busy.push_back({a.time() - 1e-5, a.time() + 1e-5});
-        else busy.back().second = a.time() + 1e-5;
+        const double end = a.time() + 3e-5;  // (between two looks a clock may have gone down and up again: it goes on for a while)
+        if (busy.empty() || a.time() > busy.back().second + 1e-5) busy.push_back({a.time() - 1e-5, end});
+        else busy.back().second = end;
     }
     std::vector<Analyser::Point> all;
     Live                         b;

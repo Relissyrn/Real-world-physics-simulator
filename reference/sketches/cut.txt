@@ -1,0 +1,24 @@
+1 -> 1090; 2 -> 2080; 3 -> 3180; 
+1
+speed 20
+turn -5
+name nothing
+kp 0.25
+/led
+on=1
+8
+[  12.5 C]
+/logs/2026/data.txt
+data.txt
+11
+/logs/2026/Data.txt
+6
+/logs/2027/Data.txt
+-logs-2027-Data.txt
+a_b_c_d
+6
+4
+3141
+three two one
+Two
+60

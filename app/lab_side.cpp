@@ -155,10 +155,15 @@ void Lab::mend(const ckt::Finding& f) {
     ckt::Sheet  s = sheet_;
     if (!ckt::mend(s, f, error)) return a_.showNotice(fromUtf8(error.empty() ? "That cannot be done here" : error), true);
     before(fromUtf8(f.offer));
+    std::set<int> added;
+    for (const ckt::Part& p : s.parts)
+        if (sheet_.part(p.id) < 0) added.insert(p.id);
     sheet_ = std::move(s);
     changed();
     live_.forget();
+    if (!added.empty()) picked_.swap(added), reveal(), picked_.swap(added);  // (what it has brought is to be seen)
     if (f.renew) live_.replace(f.part);
+    if (const int i = sheet_.part(f.other ? f.other : f.part); f.fix == ckt::Finding::Text && i >= 0 && ckt::isBoard(sheet_.parts[static_cast<size_t>(i)].is)) runProgram(sheet_.parts[static_cast<size_t>(i)].id);
     reviewAt_ = 0.0;
 }
 
@@ -192,6 +197,7 @@ void Lab::drawSide() {
     drawScrolled(y, [&](const Box&) {
         if (board && boardTab_ == 1) drawPins(*p, livePart(p->id), y);
         else if (board && boardTab_ == 3) drawBuses(*p, livePart(p->id), y);
+        else if (board && boardTab_ == 5) drawWifi(*p, livePart(p->id), y);
         else if (p) drawPart(*p, y);
         else if (picked_.size() == 1 && sheet_.wire(*picked_.begin()) >= 0) drawWireInfo(sheet_.wires[static_cast<size_t>(sheet_.wire(*picked_.begin()))], y);
         else if (!picked_.empty()) drawMany(y);
@@ -273,7 +279,9 @@ void Lab::drawPart(const ckt::Part& p, float& y) {
     // What the review says about it.
     for (size_t i = 0; i < findings_.size(); ++i)
         if (findings_[i].part == id && !(findings_[i].renew && findings_[i].fix == ckt::Finding::Replace)) drawFinding(static_cast<int>(i), y);
+    if (p.is == ckt::Is::Router) drawCell(p, y);
     drawFields(p, y);
+    if (p.is == ckt::Is::Router) drawNet(p, y);
     if (p.is == ckt::Is::Camera) drawCameraButtons(p, y);
     if (p.is == ckt::Is::Resistor) drawBands(p, y);
     if (live >= 0 && live_.deviceOf(live) >= 0) {
@@ -595,7 +603,7 @@ void Lab::drawLimits(int live, float& y) {
 }
 
 void Lab::drawTraces(const ckt::Part& p, float& y) {
-    const bool device = p.is != ckt::Is::Ground && p.is != ckt::Is::Label && p.is != ckt::Is::Note && p.is != ckt::Is::Probe;
+    const bool device = p.is != ckt::Is::Ground && p.is != ckt::Is::Label && p.is != ckt::Is::Note && p.is != ckt::Is::Probe && p.is != ckt::Is::Router;
     if (!device && p.is != ckt::Is::Probe) return;
     section(L"ON THE SCOPE", y);
     const struct {
@@ -806,19 +814,23 @@ void Lab::drawCircuit(float& y) {
 
 // ---- The mini-computers: their program --------------------------------------------------------------------------------------------------
 void Lab::drawBoardTabs(const ckt::Part& p, float& y) {
-    static const wchar_t* const kNames[5] = {L"Program", L"Network", L"Pins", L"Buses", L"Board"};
-    static const int            kWhich[5] = {0, 4, 1, 3, 2};
-    static const wchar_t* const kTips[5]  = {L"What it does: write it, run it, read what it prints.", L"Its neural network: the layers, and what comes out of each of them while the program runs.",
+    constexpr int               kAll = 6;
+    static const wchar_t* const kNames[kAll] = {L"Program", L"Network", L"Pins", L"Buses", L"Wi-Fi", L"Board"};
+    static const int            kWhich[kAll] = {0, 4, 1, 3, 5, 2};
+    static const wchar_t* const kTips[kAll]  = {L"What it does: write it, run it, read what it prints.", L"Its neural network: the layers, and what comes out of each of them while the program runs.",
                                            L"What each pin is doing now, with its voltage and its current.", L"Which displays, sensors and other modules it can talk to, and what is being said.",
+                                           L"Which network it is in, who else is there, and what goes through the air.",
                                            L"Its supply, its limits, and what there is to know about it."};
     const bool thinks = !networksOf(p, livePart(p.id)).empty();
-    if (!thinks && boardTab_ == 4) boardTab_ = 0;
-    float x = sideX_, all = 0.0f;
-    for (int i = 0; i < 5; ++i) all += kWhich[i] != 4 || thinks ? widthOf(kNames[i], kFontButton) + 22.0f : 0.0f;
-    const float spare = std::min(0.0f, (sideW_ - all) / (thinks ? 5.0f : 4.0f));
-    for (int i = 0; i < 5; ++i) {
+    const bool radio  = ckt::hasRadio(p.is);
+    if ((!thinks && boardTab_ == 4) || (!radio && boardTab_ == 5)) boardTab_ = 0;
+    const auto  has = [&](int n) { return n == 4 ? thinks : n == 5 ? radio : true; };
+    float       x = sideX_, all = 0.0f;
+    for (int i = 0; i < kAll; ++i) all += has(kWhich[i]) ? widthOf(kNames[i], kFontButton) + 22.0f : 0.0f;
+    const float spare = std::min(0.0f, (sideW_ - all) / (4.0f + (thinks ? 1.0f : 0.0f) + (radio ? 1.0f : 0.0f)));
+    for (int i = 0; i < kAll; ++i) {
         const int n = kWhich[i];
-        if (n == 4 && !thinks) continue;
+        if (!has(n)) continue;
         const float w = widthOf(kNames[i], kFontButton) + 22.0f + spare;
         const Id    id{wTabs, 10 + n, 0};
         const bool  on = n == boardTab_;
@@ -994,6 +1006,11 @@ void Lab::drawProgram(const ckt::Part& p, int live, float& y) {
         else if (!c->on()) says = L"no power", tone = theme::kWarn;
         else if (!c->translated()) says = L"has a mistake", tone = theme::kBad;
         else if (!c->mistake().text.empty()) says = L"stopped by a mistake", tone = theme::kBad;
+        else if (const double until = c->asleep(); until >= 0.0) {
+            says = L"sleeps", tone = theme::kAccent;
+            if (until > 1e299) says += L" until a pin wakes it";
+            else says += wfmt(L", wakes in %.1f s", std::max(0.0, until - live_.time()));
+        }
         else if (over_) says = L"has ended";
         else says = L"running", tone = theme::kGood;
         if (changed && c->on()) says += L"  \u00B7  not yet as written", tone = theme::kWarn;

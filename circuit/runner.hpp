@@ -27,6 +27,7 @@ public:
     virtual void   begins(double) {}        // the lab goes on, and may take so many seconds for it
     virtual bool   behind() const { return false; }  // it runs outside the lab, and has not come further than clock() yet
     virtual bool   halts() const { return false; }  // something is worked out for it, or it is behind: the circuit has to wait for it right at clock()
+    virtual void   stir(double) {}          // something has come through the air that it may wait for
     virtual void   interrupt() = 0;
     virtual void   type(const std::string& text) = 0;
     virtual bool   ended() const = 0;
@@ -35,6 +36,7 @@ public:
     virtual const std::string& said() const = 0;
     virtual long long          saidInAll() const = 0;
     virtual void               goesOn(const std::string& was, long long inAll) = 0;
+    virtual void               keeps() {}  // the supply fails: what the board's memory for a sleep holds goes into PinHost::origin()
     virtual std::vector<std::pair<std::string, std::string>> knows() const = 0;  // its variables, or whatever else there is to look at
     virtual Windows*           windows() { return nullptr; }                    // the pictures that it shows
     virtual std::vector<std::shared_ptr<Mind>> minds() const { return {}; }     // the neural networks that it has loaded

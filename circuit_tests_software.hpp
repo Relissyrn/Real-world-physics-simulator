@@ -1067,7 +1067,7 @@ Ran runsWith(const WithFiles& p, double seconds, std::shared_ptr<Disk> disk = nu
     ScriptError e;
     Pace        pace;
     Ran         r;
-    pace.intBits = p.language == Language::Arduino ? 16 : 32;
+    pace.intBits = p.language == Language::Arduino && (!board || std::strcmp(board, "ESP32") != 0) ? 16 : 32;
     if (board) pace.board = board;
     if (!disk) disk = std::make_shared<Disk>();
     if (!run.load(p.files[0].second, p.language, pins, pace, e, files, disk)) return r.mistake = e.text, r.line = e.line, r;
@@ -1248,7 +1248,10 @@ print(read_temp_raw()[0], end="")
 print(os.path.exists("/sys/bus/w1/devices"), os.path.exists("/nothing"), os.listdir("/sys/bus/w1/devices")[-1])
 print(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip(), open("/proc/device-tree/model").read().strip("\0"))
 print(subprocess.check_output(["vcgencmd", "measure_temp"]).decode(), end="")
+while not subprocess.check_output("hostname -I", shell=True).strip(): time.sleep(0.2)  # (it is still joining the network)
 print(subprocess.check_output("hostname -I | cut -d' ' -f1", shell=True).decode("utf-8"), end="")
+print(subprocess.check_output("ip -4 addr show wlan0 | grep 'inet ' | awk '{print $2}'", shell=True, text=True), os.popen("iwgetid -r").read(), sep="", end="")
+print(subprocess.run(["ping", "-c", "2", "192.168.1.1"], capture_output=True, text=True).stdout.splitlines()[-2], os.system("ping -c 1 -W 0.5 192.168.1.99 > /dev/null"))
 print(subprocess.run("top -bn1 | grep load | awk '{printf \"CPU Load: %.2f\", $(NF-2)}'", shell=True, capture_output=True, text=True).stdout)
 print(os.popen("hostname").read(), end="")
 print(os.system("uname -r"))
@@ -1264,12 +1267,13 @@ os.system("sudo shutdown -h now")
 print("not reached")
 )_");
     kit(r, Is::Dallas, "U1", {{"celsius", 21.5}});
+    r.part(Is::Router, "NET1", {});
     Live l;
     l.window(0.05), l.update(r.done());
-    while (l.time() < 4.0 && l.error().empty() && !l.computer(0)->program().over()) l.run(0.05, kPatience);
+    while (l.time() < 12.0 && l.error().empty() && !l.computer(0)->program().over()) l.run(0.05, kPatience);
     // (How warm the processor is, and how much it has to do, is left out.)
     std::string said = printedBy(l), bad = l.error();
-    const char* const kLines[] = {"/w1_slave 21.5 0.7", " YES\n", "True False ", "Raspberry Pi 4 Model B", "temp=4", "'C\n192.168.", "\nCPU Load: ", "raspberrypi\n6.", "\n0\nno: [Errno 2] No such file or directory: '/sys/nothing'\nno: [Errno 2] No such file or directory: 'nothing.txt'\nown ['own.txt']\n",
+    const char* const kLines[] = {"/w1_slave 21.5 0.7", " YES\n", "True False ", "Raspberry Pi 4 Model B", "temp=4", "'C\n192.168.1.", "\n192.168.1.", "/24\nLab\n2 packets transmitted, 2 received, 0% packet loss, time 100", "ms 256\nCPU Load: ", "raspberrypi\n6.", "\n0\nno: [Errno 2] No such file or directory: '/sys/nothing'\nno: [Errno 2] No such file or directory: 'nothing.txt'\nown ['own.txt']\n",
                                   "\r100 %\n"};
     size_t at = 0;
     for (const char* w : kLines) {

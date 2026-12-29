@@ -78,9 +78,9 @@ Machine::Went Machine::resume(Fiber& f, const Value& gen, Value given, Gen::How 
     }
     if (g.state == Gen::Fresh && !given.isNone()) return fail(f, "TypeError", std::string("can't send non-None value to a just-started ") + (g.async ? "coroutine" : "generator"));
     if (f.frames.size() >= 300) return fail(f, "RecursionError", "a function calls itself too deeply");
-    std::vector<Value>& s     = f.stack;
-    const bool          fresh = g.state == Gen::Fresh;
-    Frame               fr    = std::move(g.frame);
+    Stack&     s     = f.stack;
+    const bool fresh = g.state == Gen::Fresh;
+    Frame      fr    = std::move(g.frame);
     fr.base = static_cast<int>(s.size()), fr.gen = held;
     for (Value& v : g.kept) s.push_back(std::move(v));
     g.kept.clear();
@@ -121,10 +121,10 @@ Machine::Went Machine::passed(Fiber& f) {
 
 // A 'yield' in the topmost frame: the frame goes into its generator, and the value on the stack to whoever has asked for it.
 Machine::Went Machine::yields(Fiber& f) {
-    std::vector<Value>& s    = f.stack;
-    Value               v    = std::move(s.back());
-    const Value         held = f.frames.back().gen;
-    Gen&                g    = *static_cast<Gen*>(held.o);
+    Stack&      s    = f.stack;
+    Value       v    = std::move(s.back());
+    const Value held = f.frames.back().gen;
+    Gen&        g    = *static_cast<Gen*>(held.o);
     s.pop_back();
     const int base = f.frames.back().base, at = static_cast<int>(f.frames.size()) - 1;
     g.kept.assign(std::make_move_iterator(s.begin() + base), std::make_move_iterator(s.end()));
@@ -134,10 +134,16 @@ Machine::Went Machine::yields(Fiber& f) {
     while (first > 0 && f.handlers[first - 1].frame == at) --first;
     for (size_t k = first; k < f.handlers.size(); ++k) g.handlers.push_back({0, f.handlers[k].pc, f.handlers[k].height - base});
     f.handlers.resize(first);
-    g.frame     = std::move(f.frames.back());
-    g.frame.gen = Value();
+    const int told = f.frames.back().told;
+    g.frame      = std::move(f.frames.back());
+    g.frame.gen  = Value();
+    g.frame.told = -1;
     f.frames.pop_back();
     g.state = Gen::Paused;
+    if (told >= 0) {  // a built-in function that goes over it has waited for this
+        s.resize(static_cast<size_t>(told));
+        return tells(f, std::move(v), 0), Went::On;
+    }
     switch (g.how) {
         case Gen::All: {
             List& l = *static_cast<List*>(g.extra.o);
@@ -150,9 +156,9 @@ Machine::Went Machine::yields(Fiber& f) {
 }
 // It has come to its end, with this result.
 Machine::Went Machine::ends(Fiber& f, Gen& g, Value result) {
-    std::vector<Value>& s     = f.stack;
-    const Gen::How      how   = g.how;
-    const Value         extra = std::move(g.extra);
+    Stack&         s     = f.stack;
+    const Gen::How how   = g.how;
+    const Value    extra = std::move(g.extra);
     g.over();
     switch (how) {
         case Gen::Loop: return s.pop_back(), f.frames.back().pc = g.to, Went::On;
@@ -186,18 +192,18 @@ bool Machine::gathers(const std::string& fn) const {
 // Its next value for a built-in function that goes over it: it has to run up to there at once. False: it has come to its end.
 bool Machine::pull(const Value& gen, Value& result) {
     if (!now_) return false;
+    Fiber& f = *now_;
+    if (const Notes::Note* const n = noted(f)) {
+        if (n->how == 1) {
+            thrown_ = n->v;
+            throw Raised{};
+        }
+        return result = n->v, n->how == 0;
+    }
     if (within_ >= kMostWithin) throw Trouble{"RecursionError", "a function calls itself too deeply"};
-    Fiber&       f     = *now_;
     const Value  held  = gen;
     const size_t floor = f.frames.size(), height = f.stack.size();
-    struct Apart {
-        Machine&             m;
-        Fiber&               f;
-        std::vector<Handler> around;
-        size_t               floor;
-        Apart(Machine& a, Fiber& b) : m(a), f(b), floor(a.floor_) { ++m.within_, around.swap(f.handlers), m.floor_ = f.frames.size(); }
-        ~Apart() { --m.within_, around.swap(f.handlers), m.floor_ = floor; }
-    } apart(*this, f);
+    Apart        apart(*this, f);
     if (since_ < 0.0) since_ = f.clock;
     Went w = resume(f, held, Value::none(), Gen::Nested, 0, nullptr);
     if (w == Went::On && f.frames.size() > floor) w = go(f, since_ + 1.0, floor);
@@ -205,8 +211,11 @@ bool Machine::pull(const Value& gen, Value& result) {
     if (w == Went::On && f.frames.size() == floor) {
         result = std::move(f.stack.back());
         f.stack.resize(height);
-        return static_cast<Gen*>(held.o)->state != Gen::Over;
+        const bool more = static_cast<Gen*>(held.o)->state != Gen::Over;
+        if (apart.plays) note(f, floor, result, more ? 0 : 2);
+        return more;
     }
+    if (w != Went::Lost && apart.plays && apart.tall <= height && f.frames.size() > floor) later(f, floor, apart);
     shrink(f, floor);
     f.stack.resize(height);
     if (w == Went::Lost) throw Raised{};

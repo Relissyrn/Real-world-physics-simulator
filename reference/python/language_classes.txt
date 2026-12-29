@@ -1,0 +1,28 @@
+in the body three
+three only {0: 0, 1: 1, 2: 4} None inner 1 inner [0, 1, 4, 9] three # Class bodies with any statements in them, descriptors, __new__, and classes with several bases. 7 7 5 4 False
+A.Meta A.Meta.Deeper <class '__main__.A.Meta'> Meta
+['Meta', 'a', 'b', 'c', 'd', 'first', 'kind', 'lam', 'nothing_there', 'only', 'squares', 'table', 'with_default']
+['Q', 'R']
+U.x U.y of U
+5 2 {'_x': 5, '_y': 2}
+0
+y must be int, not str
+made
+True 2
+init 0
+not an F F
+4 True ['_y', 'new']
+3
+D
+B
+C
+A (5,)
+DBCA 1 pCpA B:D True True False
+TypeError: Cannot create a consistent method resolution
+order (MRO) for bases A, D
+hello from N3
+['M1', 'M2', 'T1']
+['M2', 'T1'] 4
+caught Err True ('both',)
+f
+thread 7

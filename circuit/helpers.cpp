@@ -23,8 +23,14 @@ Did xCoroutine(Call& c) {  // from now on its calls give coroutines
     c.m.program.code[static_cast<size_t>(static_cast<Func*>(c.pos[0].o)->code)].gives = 2;
     return c.give(c.pos[0]);
 }
+// clock(): s since 1970 as this computer's clock has it; clock(s): sets it
+Did xClock(Call& c) {
+    if (c.n > 0) c.m.dates(c.num(0, nullptr, 0.0) - c.f.clock);
+    return c.give(Value::of(c.m.epoch + c.f.clock));
+}
 Did xBoard(Call& c) { return c.give(c.m.str(c.m.pace.board)); }
-Did xModule(Call& c) {  // imports the one with this name
+}  // namespace
+Did importNamed(Call& c) {  // imports the one with this name: importlib.import_module("x"), __import__("x")
     if (c.n < 1 || !c.pos[0].is(Sort::Str)) return c.raise("TypeError", "the name of a module is needed");
     const std::string                  name = static_cast<Str*>(c.pos[0].o)->s;
     const std::pair<bool, std::string> key{false, "\1" + name};
@@ -38,6 +44,7 @@ Did xModule(Call& c) {  // imports the one with this name
     c.m.wanted.gen = Value::of(static_cast<Object*>(c.m.make<Func>(known->second)));
     return Did::Run;
 }
+namespace {
 Did xSeed(Call& c) {  // another state for random; the one that it had
     const long long was = static_cast<long long>(c.m.seed);
     if (c.n > 0 && c.pos[0].whole()) c.m.seed = static_cast<std::uint64_t>(c.pos[0].i);
@@ -76,7 +83,8 @@ Did xAttrs(Call& c) {
 }
 Did xBases(Call& c) {
     std::vector<Value> all;
-    for (Value v = c.n > 0 ? c.pos[0] : Value(); v.is(Sort::Class); v = Value(static_cast<Class*>(v.o)->base)) all.push_back(v);
+    if (c.n > 0)
+        for (Class* k : lineOf(c.pos[0])) all.push_back(Value::of(static_cast<Object*>(k)));
     return c.give(c.m.list(std::move(all)));
 }
 Did xPut(Call& c) {  // past every __setattr__
@@ -95,6 +103,26 @@ Did xDrop(Call& c) {
     from->erase(std::remove_if(from->begin(), from->end(), [k](const auto& a) { return a.first == k; }), from->end());
     return c.nothing();
 }
+Did xBound(Call& c) {  // a function that is given a certain object first
+    if (c.n < 2) return needs(c, "a function and an object are needed");
+    Bound* const b = c.m.make<Bound>();
+    c.out          = Value::of(static_cast<Object*>(b));
+    b->fn = c.pos[0], b->self = c.pos[1];
+    return Did::Done;
+}
+// Of a function: it has still to be written by a class that is made from this one. Of a class: abc.ABC, where that counts.
+Did xAbstract(Call& c) {
+    if (c.n < 1) return needs(c, "a function is needed");
+    if (c.pos[0].is(Sort::Class)) return c.m.abstract = c.pos[0], c.give(c.pos[0]);
+    const Value to = c.pos[0].is(Sort::Special) ? static_cast<Special*>(c.pos[0].o)->get : c.pos[0];
+    if (to.is(Sort::Func)) {
+        auto& attrs = static_cast<Func*>(to.o)->attrs;
+        attrs.emplace_back(c.m.name("__isabstractmethod__"), Value());
+        attrs.back().second = Value::of(true);
+    }
+    return c.give(c.pos[0]);
+}
+Did xType(Call& c) { return c.n < 1 || !c.pos[0].is(Sort::Str) ? needs(c, "the name of a type is needed") : c.give(c.m.kind(static_cast<Str*>(c.pos[0].o)->s)); }
 Did xBare(Call& c) {  // an object without its __init__
     if (c.n < 1 || !c.pos[0].is(Sort::Class)) return needs(c, "a class is needed");
     Instance* const x = c.m.make<Instance>();
@@ -182,18 +210,48 @@ Did xJoin(Call& c) {  // (row, delimiter, quote, which of them get quotes: 0 tho
     return c.give(c.m.str(s));
 }
 
-const std::vector<Entry> kCore = {{"kind", xKind, 0, 0}, {"coroutine", xCoroutine, 0, 0}, {"big", xBig, 0, 0}, {"line", xLine, 0, 0}, {"trace", xTrace, 0, 0}, {"lost", xLost, 0, 0}, {"attrs", xAttrs, 0, 0},
-                                  {"bases", xBases, 0, 0}, {"put", xPut, 0, 0}, {"drop", xDrop, 0, 0}, {"bare", xBare, 0, 0}, {"twin", xTwin, 0, 0}, {"named", xNamed, 0, 0}, {"isfunction", xIsFunction, 0, 0},
+// chars(bytes, room=0): the char array in which a sketch finds such a text: its numbers, a 0 at the end, and so many free places.
+Did xChars(Call& c) {
+    std::string s;
+    if (!bytesIn(c, c.pos[0], s, "bytes")) return Did::Raise;
+    const long long room = std::clamp(c.whole(1, nullptr, 0), 0ll, 100000ll);
+    std::vector<Value> all;
+    all.reserve(s.size() + 1 + static_cast<size_t>(room));
+    for (const char k : s) all.push_back(Value::of(static_cast<int>(static_cast<signed char>(k))));
+    all.resize(s.size() + 1 + static_cast<size_t>(room), Value::of(0));
+    c.m.toil(s.size());
+    const Value v = c.m.list(std::move(all));
+    static_cast<List*>(v.o)->fixed = true;
+    return c.give(v);
+}
+
+// _core.hints(cls): the names that this class itself says the types of.
+Did xHints(Call& c) {
+    std::vector<Value> all;
+    if (c.n == 1 && c.pos[0].is(Sort::Class) && static_cast<Class*>(c.pos[0].o)->hints.is(Sort::Dict))
+        for (const auto& x : static_cast<Dict*>(static_cast<Class*>(c.pos[0].o)->hints.o)->v) all.push_back(x.first);
+    return c.give(c.m.list(std::move(all), Sort::Tuple));
+}
+const std::vector<Entry> kCore = {{"kind", xKind, 0, 0}, {"hints", xHints, 0, 0}, {"chars", xChars, 0, 0}, {"coroutine", xCoroutine, 0, 0}, {"big", xBig, 0, 0}, {"line", xLine, 0, 0}, {"trace", xTrace, 0, 0}, {"lost", xLost, 0, 0}, {"attrs", xAttrs, 0, 0},
+                                  {"bases", xBases, 0, 0}, {"put", xPut, 0, 0}, {"drop", xDrop, 0, 0}, {"bare", xBare, 0, 0}, {"bound", xBound, 0, 0}, {"abstract", xAbstract, 0, 0}, {"type", xType, 0, 0}, {"twin", xTwin, 0, 0}, {"named", xNamed, 0, 0}, {"isfunction", xIsFunction, 0, 0},
                                   {"split", xSplit, 0, 0}, {"join", xJoin, 0, 0}, {"takes", xTakes, 0, 0}, {"nameof", xNameOf, 0, 0}, {"atend", xAtEnd, 0, 0}, {"board", xBoard, 0, 0},
-                                  {"seed", xSeed, 0, 0}, {"module", xModule, 0, 0}, {"typed", xTyped, 0, 0}, {"waiting", xWaiting, 0, 0}};
+                                  {"seed", xSeed, 0, 0}, {"module", importNamed, 0, 0}, {"typed", xTyped, 0, 0}, {"waiting", xWaiting, 0, 0}, {"clock", xClock, 0, 0}};
 
 }  // namespace
 
 const std::vector<Entry>& coreEntries() { return kCore; }
 
+const std::string* Machine::outsideWords(const Value& e) const {
+    if (outer && e.is(Sort::Instance))
+        for (const auto& [n, v] : static_cast<Instance*>(e.o)->attrs)
+            if (v.is(Sort::Str) && nameOf(n) == kTold) return &static_cast<Str*>(v.o)->s;
+    return nullptr;
+}
+
 // An exception as Python shows it, with the place where it was raised.
 std::string Machine::trace(const Value& e) const {
     if (!e.is(Sort::Instance)) return "NoneType: None\n";
+    if (const std::string* const s = outsideWords(e)) return *s;
     std::string s;
     if (const Instance& x = *static_cast<Instance*>(e.o); x.line > 0) {
         const std::string in = x.code >= 0 && x.code < static_cast<int>(program.code.size()) ? program.code[static_cast<size_t>(x.code)].name : "";

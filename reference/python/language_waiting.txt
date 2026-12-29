@@ -1,0 +1,68 @@
+getitem 4
+setitem 1
+delitem 1
+str S1
+repr R1
+float 1.0
+int 1
+len 1
+bool True
+if 1
+call 5
+in True
+eq True
+lt True
+add 2
+radd 2
+iadd 1
+format F1x
+fstring F1yF1R1
+percent S1 4
+neg -1
+getattr ('color', 1)
+prop 2
+with 1
+for 40
+next 1
+next2 1
+list 40
+S1 S1
+print None
+sorted [1, 2, 3]
+map [1, 2]
+max 2
+sum 820
+tuple (1, 2)
+join 1,2,3
+not False
+hasattr [True, True, True, True, True, True, True, False, False, True, True]
+hasattr2 [[True, True, False, False, True, False], [True, True, False, False, True, False], [True, True, False, False, True, False], [False, False, False, False, False, False], [False, False, False, True, False, False], [False, False, True, False, False, False]]
+init 1
+mapf [1, 2]
+filter [1, 2]
+zip [(1, 1), (2, 2)]
+enumerate [(0, 4), (1, 5)]
+any True
+sortm [1, 2, 3]
+dictc {0: 0, 1: 1, 2: 2}
+genx 6
+min -> TypeError '<' not supported between instances of 'int' and 'S'
+round 1.0
+strjoin S1-S1
+extend [0, 1, 2]
+unpack [1, 2]
+1 2
+star None
+dict {'a': 2}
+setattr [1, ('color', 1)]
+gen [[0, 1, 2], [0, 1, 2], 2, (0, 1, 2), {0, 1, 2}, '0,1,2', [(0, 0), (1, 1), (2, 2)], ['0', '1', '2'], {0: 0, 1: 1, 2: 2}, 0, True]
+gen2 [[(0, 0), (1, 1), (2, 2)], [2, 1, 0], 3, [0, 1, 2], b'\x00\x01\x02', False, True]
+reduce 6
+partial 3
+sub b5n5n5
+[(2, 3, 'a', 1.5), (1, 2, 'b', 2.5), (0, 1, 'c', 3.5)]
+[3, 6]
+True
+S1, S2, x, S3
+S1 S2 end S3 mid S4
+0 1

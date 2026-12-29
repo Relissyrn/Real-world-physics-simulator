@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -44,6 +45,7 @@ struct ScriptError {
 class Hub;       // bus.hpp
 class Listener;
 class Camera;    // camera.hpp
+class Air;       // air.hpp
 class Windows;   // windows.hpp
 struct Mind;     // minds.hpp
 struct Heard {   // a byte that came in at a serial port
@@ -127,6 +129,30 @@ public:
     virtual void   spoke(Spoken what) { (void)what; }
     // The computer starts anew, as after its reset button.
     virtual void   reboot(double at) { (void)at; }
+    // Why the program runs, and what a small board still knows after a restart, as long as it has electricity.
+    struct Origin {
+        int                                cause = 1;    // 1: it has just got electricity, 3: it has started itself anew (0: only its program), 6: its watchdog, 8: a deep sleep is over,
+                                                         // 9: its supply was too weak for a moment  (as esp_reset_reason() has it)
+        int                                woke  = 0;    // what has ended that: 2 one pin, 3 one of several pins, 4 the time  (as esp_sleep_get_wakeup_cause() has it)
+        std::uint64_t                      pins  = 0;    // which of these
+        std::map<std::string, std::string> kept;         // what RTC_DATA_ATTR stands before, and the like
+        bool                               timed = false;
+        double                             epoch = 0.0;  // its clock, as soon as it runs (timed)
+        std::uint64_t                      frozen = 0;   // pins that stay as they are, whatever the program does, until it lets go of them
+    };
+    Origin&        origin() { return origin_; }
+    // Deep sleep: only a clock goes on, and a few pins are watched. Then the board starts anew.
+    struct Slumber {
+        double        until   = 1e300;       // s: when it wakes by itself
+        int           pin     = -1;          // it wakes when this one is high (or low);
+        bool          high    = false;
+        std::uint64_t several = 0;           // or when one of these is high, or all of them are low
+        bool          any     = false;
+        std::uint64_t up = 0, down = 0;      // pins that are pulled up or down meanwhile
+    };
+    virtual void   slumbers(double at, const Slumber& s) { (void)s, reboot(at); }
+    virtual void   freeze(int gpio, bool on, double at) { (void)gpio, (void)on, (void)at; }
+    virtual void   needs(double share, double at) { (void)share, (void)at; }  // of its usual current: a slower processor, a light sleep (0)
     // ---- For a chip that carries out machine code (avr.cpp)
     // Pulses: one of them rises at a certain moment.
     virtual bool   pulses(int gpio, double hertz, double duty, double rises, double at) { return (void)rises, pwm(gpio, hertz, duty, at); }
@@ -140,8 +166,15 @@ public:
     // ---- Cameras: the first, the second ... that is connected; null: there is none. (Only for the moment: ask again each time.)
     virtual Camera* camera(int which) { return (void)which, nullptr; }
     virtual void    streams(double amps, double at) { (void)amps, (void)at; }  // they need so much current from now on
+    // ---- The network around it (air.hpp), and as whom the computer is known there. Null: it has no radio.
+    virtual Air* air() { return nullptr; }
+    virtual int  station() const { return 0; }
+    // Carries out the next thing that comes for it through the air up to t, which may wake somebody; false: nothing does.
+    virtual bool arrives(double t) { return (void)t, false; }
+    virtual bool surely(double t) { return (void)t, true; }  // is it known already whether anything comes up to t?
 
 private:
+    Origin      origin_;
     std::string stored_;
 };
 
@@ -185,6 +218,7 @@ public:
     void   begins(double budget);  // the lab goes on, and may take so many seconds for it
     bool   waits() const;       // it runs outside the lab, and has not come further than clock() yet
     bool   halts() const;      // something is worked out for it: the circuit has to wait for it right at clock()
+    void   stir(double at);     // something has come that it may wait for
     void   interrupt();         // Ctrl+C
     void   type(const std::string& line);  // a line typed into its console
     bool   over() const;        // it has ended, by itself or by a mistake
@@ -194,6 +228,7 @@ public:
     const std::string& printed() const;
     long long          printedInAll() const;
     std::u32string     screen() const;  // what a terminal shows of it: '\r' goes back to the beginning of a line, some codes clear it
+    void               keeps();
     void               goesOn(const std::string& said, long long inAll);  // what its forerunner printed stays in the console
     Windows*           windows() const;      // the pictures that it shows; null: it cannot
     std::vector<std::shared_ptr<Mind>> minds() const;  // the neural networks that it has loaded

@@ -51,13 +51,19 @@ else:
     implementation = namedtuple("implementation", "name version _machine _mpy")("micropython", (1, 26, 0, ""), {"ESP32": "Generic ESP32 module with ESP32"}.get(_core.board(), "Raspberry Pi Pico with RP2040"), 4870)
 )py", nullptr},
     {"select", kBoth, R"py(
-import time, _core
-POLLIN, POLLPRI, POLLOUT, POLLERR, POLLHUP = 1, 2, 4, 8, 16
+import time, _core, _net
+POLLIN, POLLPRI, POLLOUT, POLLERR, POLLHUP, POLLRDHUP, POLLNVAL = 1, 2, 4, 8, 16, 8192, 32
+EPOLLIN, EPOLLOUT, EPOLLERR, EPOLLHUP, EPOLLET, EPOLLONESHOT = 1, 4, 8, 16, 1 << 31, 1 << 30
 def _in(x):  # whether there is something to read
-    if hasattr(x, "_waits"):
-        return x._waits()
     f = getattr(x, "any", None) or getattr(x, "in_waiting", 0)
     return (f() if callable(f) else f) > 0
+def _end(x):  # of a conversation in the network; -1: it is something else
+    if type(x) is int:
+        return x if x > 0 else -1
+    k = getattr(x, "_k", None)
+    if k is None and _core.big() and hasattr(x, "fileno") and not hasattr(x, "in_waiting"):
+        k = x.fileno()
+    return -1 if type(k) is not int else k if k > 0 else 0
 class poll:
     def __init__(self):
         self._all = []
@@ -67,29 +73,46 @@ class poll:
     def modify(self, x, mask):
         self.register(x, mask)
     def unregister(self, x):
-        self._all = [p for p in self._all if p[0] is not x]
-    def poll(self, timeout=None):
+        self._all = [p for p in self._all if p[0] is not x and p[0] != x]
+    def poll(self, timeout=None, most=-1):
         end = None if timeout is None or timeout < 0 else time.monotonic() + timeout / 1000
+        ends = [(_end(x), mask & 1 | (mask & 4) >> 1) for x, mask in self._all]
+        nets, others = any(k >= 0 for k, m in ends), any(k < 0 for k, m in ends)
         while True:
+            left = None if end is None else max(end - time.monotonic(), 0)
+            now = _net.wait([e if e[0] >= 0 else (0, 0) for e in ends], (0 if left == 0 else 0.001) if others else left) if nets else [0] * len(ends)
             r = []
-            for x, mask in self._all:
-                now = (1 if mask & 1 and _in(x) else 0) | mask & 4
-                if now:
-                    r.append((x, now))
-            left = 0.001 if end is None else end - time.monotonic()
-            if r or left <= 0:
-                return r
-            time.sleep(min(left, 0.001))
+            for i in range(len(ends)):
+                x, mask = self._all[i]
+                if ends[i][0] < 0:
+                    is_ = (1 if mask & 1 and _in(x) else 0) | mask & 4
+                else:
+                    is_ = (now[i] & 1 | (now[i] & 2) << 1) & mask | (24 if now[i] & 4 else 0)
+                if is_:
+                    r.append((ends[i][0] if _core.big() and ends[i][0] > 0 else x, is_))
+            if r or left == 0 or (nets and not others):
+                return r if most < 0 else r[:most]
+            if not nets:
+                time.sleep(0.001 if left is None else min(left, 0.001))
     def ipoll(self, timeout=None, flags=0):
         return iter(self.poll(timeout))
+class epoll(poll):
+    def __init__(self, sizehint=-1, flags=0):
+        super().__init__()
+    def poll(self, timeout=None, maxevents=-1):
+        return super().poll(None if timeout is None else timeout * 1000, maxevents)
+    def close(self):
+        self._all = []
 def select(r, w, x, timeout=None):
-    p = poll()
-    for k in r:
-        p.register(k, 1)
-    for k in w:
-        p.register(k, 5 if k in r else 4)
-    got = p.poll(None if timeout is None else timeout * 1000)
-    return [k for k, m in got if m & 1], [k for k, m in got if m & 4], []
+    r, w = list(r), list(w)
+    p, all = poll(), r + [k for k in w if k not in r]
+    p._all = [[k, (1 if k in r else 0) | (4 if k in w else 0)] for k in all]
+    got = {}
+    for k, m in p.poll(None if timeout is None else timeout * 1000):
+        got[k if type(k) is int else id(k)] = m
+    def of(k, mask):
+        return (got.get(_end(k), 0) or got.get(id(k), 0)) & mask
+    return [k for k in r if of(k, 25)], [k for k in w if of(k, 28)], []
 )py", nullptr},
     {"uselect", Book::Micro, "from select import *\n", nullptr},
     {"_os", kBoth, R"py(
@@ -450,7 +473,7 @@ class Struct:
     def iter_unpack(self, b):
         return iter([_s.unpack_from(self.format, b, i) for i in range(0, len(b), self.size)])
 )py", nullptr},
-    {"re", kBoth, R"py(
+    {"re", kBoth | Book::Sketch, R"py(
 import _re
 I = IGNORECASE = 2
 M = MULTILINE = 8
@@ -710,22 +733,29 @@ def isfinite(z):
 def isclose(a, b, rel_tol=1e-09, abs_tol=0.0):
     return a == b or abs(a - b) <= max(rel_tol * max(abs(complex(a)), abs(complex(b))), abs_tol)
 )py", nullptr},
-    {"hashlib", kBoth, R"py(
+    {"hashlib", kBoth | Book::Sketch, R"py(
 import _re
 from binascii import hexlify
 algorithms_available = algorithms_guaranteed = {"md5", "sha1", "sha224", "sha256", "sha384", "sha512"}
 _SIZE = {"md5": 16, "sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}
 class _Sum:
     def __init__(self, name, data):
-        self.name, self.digest_size, self.block_size, self._d = name, _SIZE[name], 128 if name in ("sha384", "sha512") else 64, bytearray(data)
+        self.name, self.digest_size, self.block_size, self._d, self._h, self._n = name, _SIZE[name], 128 if name in ("sha384", "sha512") else 64, bytearray(), b"", 0
+        self.update(data)
     def update(self, data):
         self._d.extend(data)
+        n = len(self._d) // 128 * 128
+        if n > 1000:
+            self._h = _re.stir(self.name, bytes(self._d[:n]), self._h)
+            self._d, self._n = self._d[n:], self._n + n
     def digest(self):
-        return _re.digest(self.name, bytes(self._d))
+        return _re.digest(self.name, bytes(self._d), self._h, self._n)
     def hexdigest(self):
         return hexlify(self.digest()).decode()
     def copy(self):
-        return _Sum(self.name, self._d)
+        s = _Sum(self.name, self._d)
+        s._h, s._n = self._h, self._n
+        return s
 def new(name, data=b"", **more):
     name = name.lower().replace("-", "")
     if name not in _SIZE:
@@ -942,7 +972,7 @@ def open(filename, mode="rb", compresslevel=9, encoding=None, errors=None, newli
     named = not (hasattr(filename, "read") or hasattr(filename, "write"))
     return GzipFile(filename if named else None, mode, compresslevel, None if named else filename)
 )py", nullptr},
-    {"hmac", kBoth, R"py(
+    {"hmac", kBoth | Book::Sketch, R"py(
 import hashlib
 class HMAC:
     def __init__(self, key, msg=None, digestmod="sha256"):
@@ -1617,7 +1647,7 @@ _Usage = namedtuple("usage", "total used free")
 def disk_usage(path):
     return _Usage(31260000000, 5814000000, 25446000000)
 def which(name, **more):
-    return "/usr/bin/" + name if name in ("vcgencmd", "hostname", "python3", "python", "echo", "uname") else None
+    return "/usr/bin/" + name if name in ("vcgencmd", "hostname", "python3", "python", "echo", "uname", "ping", "ip", "ifconfig", "iwconfig", "iwgetid") else None
 def get_terminal_size(fallback=(80, 24)):
     return namedtuple("terminal_size", "columns lines")(*fallback)
 )py", nullptr},
@@ -1626,8 +1656,19 @@ def get_terminal_size(fallback=(80, 24)):
 import os, time, _core
 # say() gives what a command writes; None: the simulated Raspberry Pi does not know it.
 _MB = {"PI5": 4041, "PIZERO": 416}
+_code, _wrong = 0, ""
+def _parts(line):  # a | b | c, but not the | in a text
+    all, within = [""], None
+    for c in line:
+        if c == "|" and not within:
+            all.append("")
+            continue
+        within = None if c == within else c if c in "'\"" and not within else within
+        all[-1] += c
+    return all
 def _words(cmd):
-    w = cmd.split() if isinstance(cmd, str) else [str(c) for c in cmd]
+    from shlex import split
+    w = split(cmd) if isinstance(cmd, str) else [str(c) for c in cmd]
     while w and (w[0] == "sudo" or w[0][:1] == "-"):
         w.pop(0)
     return w
@@ -1654,20 +1695,147 @@ def _detect(bus):  # who answers on the I2C bus
                     s += "-- "
             s += "\n"
     return s
+def _where():  # (address, mask, gateway) and the network that it is in, or None
+    import _net
+    at = _net.about() if _net.link() == 4 else None
+    return (at, _net.net(), ":".join(["%02x" % b for b in _net.mac()])) if at else (None, None, ":".join(["%02x" % b for b in _net.mac()]))
+def _network(name, rest):  # hostname -I, iwgetid, ip addr, ifconfig, iwconfig, ip route
+    global _code
+    at, net, mac = _where()
+    if name == "hostname":
+        return at[0] + " \n" if at else "\n"
+    if name == "iwgetid":
+        _code = 0 if net else 255
+        return "" if not net else net[0] + "\n" if "-r" in rest or "--raw" in rest else 'wlan0     ESSID:"%s"\n' % net[0]
+    if at:
+        size, wide = sum([bin(int(x)).count("1") for x in at[1].split(".")]), ".".join([str(int(x) | 255 - int(y)) for x, y in zip(at[0].split("."), at[1].split("."))])
+    if name == "ifconfig":
+        return "wlan0: flags=%s  mtu 1500\n%s        ether %s  txqueuelen 1000  (Ethernet)\n\n" % ("4163<UP,BROADCAST,RUNNING,MULTICAST>" if at else "4099<UP,BROADCAST,MULTICAST>",
+            "        inet %s  netmask %s  broadcast %s\n" % (at[0], at[1], wide) if at else "", mac)
+    if name == "iwconfig":
+        import _net
+        if not net:
+            return "wlan0     IEEE 802.11  ESSID:off/any\n          Mode:Managed  Access Point: Not-Associated\n\n"
+        dbm = _net.strength()
+        return 'wlan0     IEEE 802.11  ESSID:"%s"\n          Mode:Managed  Frequency:%.3f GHz  Access Point: %s\n          Link Quality=%d/70  Signal level=%d dBm\n\n' % (
+            net[0], 2.407 + 0.005 * net[2], ":".join(["%02X" % b for b in net[1]]), max(0, min(70, dbm + 110)), dbm)
+    if "route" in rest or "r" in rest:
+        return "default via %s dev wlan0 proto dhcp src %s metric 600 \n%s.0/%d dev wlan0 proto kernel scope link src %s metric 600 \n" % (at[2], at[0], at[0].rsplit(".", 1)[0], size, at[0]) if at else ""
+    return "3: wlan0: <%s> mtu 1500 qdisc pfifo_fast state %s group default qlen 1000\n    link/ether %s brd ff:ff:ff:ff:ff:ff\n%s" % (
+        "BROADCAST,MULTICAST,UP,LOWER_UP" if at else "NO-CARRIER,BROADCAST,MULTICAST,UP", "UP" if at else "DOWN", mac, "    inet %s/%d brd %s scope global dynamic noprefixroute wlan0\n" % (at[0], size, wide) if at else "")
+def _ping(rest):
+    import _net, socket
+    global _code, _wrong
+    most, limit, every, host, k = None, 1.0, 1.0, None, 0
+    while k < len(rest):
+        w = rest[k]
+        if w[:1] != "-":
+            host = w
+        elif w[1:2] in "cWwist":
+            x = w[2:] or (rest[k + 1] if k + 1 < len(rest) else "1")
+            k += not w[2:]
+            most, limit, every = int(x) if w[1] == "c" else most, float(x) if w[1] == "W" else limit, float(x) if w[1] == "i" else every
+        k += 1
+    if host is None:
+        _code, _wrong = 2, "ping: usage error: Destination address required\n"
+        return ""
+    try:
+        to = socket.gethostbyname(host)
+    except OSError as e:
+        _code, _wrong = 2, "ping: %s: %s\n" % (host, e.args[-1])
+        return ""
+    if _net.link() != 4:
+        _code, _wrong = 2, "ping: connect: Network is unreachable\n"
+        return ""
+    s, times, sent, begun = "PING %s (%s) 56(84) bytes of data.\n" % (host, to), [], 0, time.time()
+    while most is None or sent < most:
+        if sent:
+            time.sleep(max(0.0, begun + sent * every - time.time()))
+        sent += 1
+        t = _net.ping(to, limit)
+        if t is not None:
+            t *= 1000
+            times.append(t)
+            s += "64 bytes from %s: icmp_seq=%d ttl=64 time=%s ms\n" % (to, sent, "%.2f" % t if t < 10 else "%.1f" % t if t < 100 else "%.0f" % t)
+    s += "\n--- %s ping statistics ---\n%d packets transmitted, %d received, %d%% packet loss, time %dms\n" % (host, sent, len(times), 100 * (sent - len(times)) // sent, 1000 * (time.time() - begun))
+    if times:
+        mean = sum(times) / len(times)
+        s += "rtt min/avg/max/mdev = %.3f/%.3f/%.3f/%.3f ms\n" % (min(times), mean, max(times), max(0.0, sum([t * t for t in times]) / len(times) - mean * mean) ** 0.5)
+    _code = 0 if times else 1
+    return s
+def _behind(s, cmd):  # what comes out of ... | grep x | awk '{print $2}'
+    from shlex import split
+    w, rows = split(cmd), s.splitlines()
+    name, rest = w[0], [x for x in w[1:] if x[:1] != "-"]
+    flags = "".join([x[1:] for x in w[1:] if x[:1] == "-"])
+    if name in ("grep", "egrep") and rest:
+        import re
+        what = re.compile(rest[0], re.I if "i" in flags else 0)
+        rows = [m.group(0) for r in rows for m in what.finditer(r)] if "o" in flags else [r for r in rows if (what.search(r) is None) == ("v" in flags)]
+        rows = [str(len(rows))] if "c" in flags else rows
+    elif name == "awk" and rest and "print" in rest[0] and "printf" not in rest[0]:
+        import re
+        of, what = re.match(r"\s*(?:/(.*)/)?\s*\{\s*print\s*(.*?)\s*;?\s*\}", rest[0]).groups()
+        by = flags[1:] if flags[:1] == "F" else None
+        def one(r):
+            c = r.split(by)
+            return " ".join([r if n == "$0" else (c[-1] if n == "$NF" else c[int(n[1:]) - 1] if int(n[1:]) <= len(c) else "") if n[:1] == "$" else n.strip('"') for n in what.replace(",", " ").split() or ["$0"]])
+        rows = [one(r) for r in rows if not of or re.search(of, r)]
+    elif name == "cut":
+        by, n = " ", 1
+        for k, x in enumerate(w):
+            if x[:2] == "-d":
+                by = x[2:] or w[k + 1]
+            elif x[:2] == "-f":
+                n = int(x[2:] or w[k + 1])
+        rows = [(r.split(by) + [""] * n)[n - 1] if by in r else r for r in rows]
+    elif name in ("head", "tail"):
+        n = int("".join([x for x in flags + "".join(rest) if x.isdigit()]) or 10)
+        rows = rows[:n] if name == "head" else rows[-n:]
+    elif name == "wc":
+        rows = [str(len(rows))]
+    elif name == "sort":
+        rows = sorted(rows)
+    else:
+        return None
+    return "".join([r + "\n" for r in rows])
 def _filled(line, *values):  # ... | awk '{printf "Mem: %s/%s MB  %.2f%%", ...}'
     form = line[line.index("printf") + 6:].lstrip()[1:]
     form = form[:form.index('"')].replace("\\n", "\n")
     return form % values[:form.replace("%%", "").count("%")]
 def say(cmd):
+    global _code, _wrong
+    _code, _wrong = 0, ""
     line = cmd if isinstance(cmd, str) else " ".join([str(c) for c in cmd])
+    if isinstance(cmd, str) and ">" in line and "'" not in line and '"' not in line:  # ... > /dev/null 2>&1
+        import re
+        to = re.search(r"(^|[^2&])>+\s*([\w./-]+)", line)
+        s = say(re.sub(r"\s*[12&]?>+\s*(&1|&2|[\w./-]+)", "", line))
+        if s and to:
+            if to.group(2) != "/dev/null":
+                with open(to.group(2), "a" if ">>" in line else "w") as f:
+                    f.write(s)
+            s = ""
+        _wrong = "" if "2>" in line else _wrong
+        return s
+    if isinstance(cmd, str) and "|" in line and "printf" not in line:
+        first, *more = _parts(line)
+        s = say(first)
+        for x in more:
+            s = s if s is None else _behind(s, x)
+        return s
     w = _words(cmd)
     if not w:
         return ""
     name, rest = w[0][w[0].rfind("/") + 1:], w[1:]
     if name == "vcgencmd":
         s = _cpu(rest)
-    elif name == "hostname":
-        s = "192.168.1.23 \n" if "-I" in rest else "raspberrypi\n"
+    elif name == "hostname" and "-I" not in rest and "--all-ip-addresses" not in rest:
+        s = "raspberrypi\n"
+    elif name in ("hostname", "iwgetid", "ifconfig", "iwconfig", "ip"):
+        s = _network(name, rest)
+    elif name == "ping":
+        s = _ping(rest)
     elif name in ("free", "df", "top"):
         total = _MB.get(_core.board(), 3794)
         used = total // 9
@@ -1702,11 +1870,11 @@ def say(cmd):
         if name not in known or (name[:6] == "python" and "V" not in "".join(rest).upper()):
             return None
         s = known[name] + "\n"
-    return s.split()[0] + "\n" if "| cut " in line and s.split() else s
+    return s
 def run(cmd, shell=False):  # what it writes, what it writes of a mistake, its number
     s = say(cmd)
     if s is not None:
-        return s, "", 0
+        return s, _wrong, _code
     name = _words(cmd)[0]
     if shell:
         return "", "/bin/sh: 1: %s: not found\n" % name, 127

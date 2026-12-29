@@ -15,37 +15,81 @@ namespace {
 constexpr int           kHere = Book::Sketch;
 const std::vector<Book> kBooks = {
     {"Esp.h", kHere, R"py(
-import _thread, _wires, time
+import _esp, _tasks, _thread, _wires, time
 from _machine import Timer
 # ---- Tasks: each is a program of its own beside the others
-made = 0
-def begin(task, param, core):
-    _wires.core(core)
+names = {1: "loopTask"}
+def begin(task, name, param):
     task(param)
+    raise RuntimeError("the task '" + name + "' has come to its end without vTaskDelete(NULL): a real board would start again here")
 def xTaskCreatePinnedToCore(task, name, stack, param, priority, handle, core):
-    global made
-    made += 1
+    number = _tasks.start(begin, (task, name, param), core, priority)
+    if not number:
+        return -1
+    names[number] = name
     if handle is not None:
-        handle[0] = made
-    _thread.start_new_thread(begin, (task, param, core if core < 2 else 0))
+        handle[0] = number
     return 1
 def xTaskCreate(task, name, stack, param, priority, handle):
-    return xTaskCreatePinnedToCore(task, name, stack, param, priority, handle, 0)
+    return xTaskCreatePinnedToCore(task, name, stack, param, priority, handle, 2)
+def _of(handle):
+    return handle if handle else _thread.get_ident()
 def vTaskDelete(handle):
-    if handle:
-        raise NotImplementedError("a task can only end itself here: vTaskDelete(NULL)")
-    _wires.ends()
+    _tasks.task(_of(handle), _tasks.END)
+def vTaskSuspend(handle):
+    _tasks.task(_of(handle), _tasks.STOP)
+def vTaskResume(handle):
+    _tasks.task(handle, _tasks.GO)
+def xTaskResumeFromISR(handle):
+    return _tasks.task(handle, _tasks.GO)
+def vTaskPrioritySet(handle, priority):
+    _tasks.task(_of(handle), _tasks.URGE, priority)
+def uxTaskPriorityGet(handle):
+    return _tasks.task(_of(handle), _tasks.PRIORITY)
+def eTaskGetState(handle):
+    return _tasks.task(handle, _tasks.STATE)
+def uxTaskGetNumberOfTasks():
+    return _tasks.task(0, _tasks.HOW_MANY) + 6
+def pcTaskGetName(handle):
+    return names.get(_of(handle), "a task")
+pcTaskGetTaskName = pcTaskGetName
+def xTaskGetHandle(name):
+    for number in names:
+        if names[number] == name and _tasks.task(number, _tasks.STATE) != 4:
+            return number
+    return 0
+def xTaskGetCurrentTaskHandle():
+    return _thread.get_ident()
+def xTaskGetCoreID(handle):
+    return _tasks.task(_of(handle), _tasks.CORE)
 def vTaskDelay(ticks):
-    time.sleep(ticks / 1000)
-def vTaskDelayUntil(last, ticks):
+    _tasks.nap(ticks)
+def xTaskDelayUntil(last, ticks):
     last[0] += ticks
-    time.sleep(max(0, last[0] / 1000 - time.ticks_us() / 1000000))
+    left = last[0] - time.ticks_ms()
+    if left > 0:
+        _tasks.nap(left)
+        return 1
+    return 0
+def vTaskDelayUntil(last, ticks):
+    xTaskDelayUntil(last, ticks)
 def xTaskGetTickCount():
     return time.ticks_ms()
+xTaskGetTickCountFromISR = xTaskGetTickCount
 def uxTaskGetStackHighWaterMark(handle):
     return 1500
+def getArduinoLoopTaskStackSize():
+    return 8192
+def digitalPinToAnalogChannel(pin):
+    return {36: 0, 37: 1, 38: 2, 39: 3, 32: 4, 33: 5, 34: 6, 35: 7, 4: 10, 0: 11, 2: 12, 15: 13, 13: 14, 12: 15, 14: 16, 27: 17, 25: 18, 26: 19}.get(pin, -1)
 def xPortGetCoreID():
-    return _wires.core()
+    return _tasks.task(_thread.get_ident(), _tasks.CORE)
+def vPortYield():
+    _tasks.give_way()
+def vPortEnterCritical():
+    _tasks.enter()
+def vPortExitCritical():
+    _tasks.leave()
 def esp_timer_get_time():
     return time.ticks_us()
 # ---- Hardware timers
@@ -89,6 +133,8 @@ def timerRead(t):
 class EspClass:
     def restart(self):
         _wires.anew()
+    def deepSleep(self, us):
+        _esp.sleep(us / 1000000)
     def getFreeHeap(self):
         return 291000
     def getMinFreeHeap(self):
@@ -96,11 +142,11 @@ class EspClass:
     def getHeapSize(self):
         return 327680
     def getCpuFreqMHz(self):
-        return 240
+        return _esp.speed()
     def getChipCores(self):
         return 2
     def getChipRevision(self):
-        return 3
+        return 301
     def getChipModel(self):
         return "ESP32-D0WD-V3"
     def getSdkVersion(self):
@@ -120,9 +166,12 @@ class EspClass:
     def getSketchSize(self):
         return 290000
     def getEfuseMac(self):
+        import _net
+        if _net.there():
+            return sum([b << 8 * k for k, b in enumerate(_net.mac())])
         return 0x24A16057B4E0
     def getCycleCount(self):
-        return time.ticks_us() * 240 & 0xffffffff
+        return time.ticks_us() * _esp.speed() & 0xffffffff
 ESP = EspClass()
 def esp_restart():
     _wires.anew()
@@ -147,11 +196,16 @@ def touchRead(pin):
 #define MALLOC_CAP_SPIRAM 1024
 #define MALLOC_CAP_INTERNAL 2048
 #define MALLOC_CAP_DEFAULT 4096
-#define log_e(...)
-#define log_w(...)
-#define log_i(...)
-#define log_d(...)
-#define log_v(...)
+#define log_e(...) do {} while (0)
+#define log_w(...) do {} while (0)
+#define log_i(...) do {} while (0)
+#define log_d(...) do {} while (0)
+#define log_v(...) do {} while (0)
+#define ESP_LOGE(tag, ...) do {} while (0)
+#define ESP_LOGW(tag, ...) do {} while (0)
+#define ESP_LOGI(tag, ...) do {} while (0)
+#define ESP_LOGD(tag, ...) do {} while (0)
+#define ESP_LOGV(tag, ...) do {} while (0)
 #define portTICK_PERIOD_MS 1
 #define portTICK_RATE_MS 1
 #define pdMS_TO_TICKS(ms) (ms)
@@ -166,12 +220,30 @@ def touchRead(pin):
 #define CONFIG_ARDUINO_RUNNING_CORE 1
 #define ARDUINO_RUNNING_CORE 1
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m)
-#define portEXIT_CRITICAL(m)
-#define portENTER_CRITICAL_ISR(m)
-#define portEXIT_CRITICAL_ISR(m)
-#define taskYIELD()
-#define ARDUINO_ISR_ATTR
+#define portENTER_CRITICAL(m) vPortEnterCritical()
+#define portEXIT_CRITICAL(m) vPortExitCritical()
+#define portENTER_CRITICAL_ISR(m) vPortEnterCritical()
+#define portEXIT_CRITICAL_ISR(m) vPortExitCritical()
+#define portENTER_CRITICAL_SAFE(m) vPortEnterCritical()
+#define portEXIT_CRITICAL_SAFE(m) vPortExitCritical()
+#define taskENTER_CRITICAL(m) vPortEnterCritical()
+#define taskEXIT_CRITICAL(m) vPortExitCritical()
+#define taskENTER_CRITICAL_ISR(m) vPortEnterCritical()
+#define taskEXIT_CRITICAL_ISR(m) vPortExitCritical()
+#define spinlock_initialize(m) do {} while (0)
+#define portMUX_INITIALIZE(m) do {} while (0)
+#define taskYIELD() vPortYield()
+#define portYIELD() vPortYield()
+#define portYIELD_FROM_ISR(...) do {} while (0)
+#define portEND_SWITCHING_ISR(...) do {} while (0)
+#define errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY -1
+#define configTICK_RATE_HZ 1000
+#define portNUM_PROCESSORS 2
+#define configNUM_CORES 2
+#define SOC_CPU_CORES_NUM 2
+#define configMINIMAL_STACK_SIZE 768
+#define SET_LOOP_TASK_STACK_SIZE(n) enum { kStackOfLoop = 0 }
+enum eTaskState { eRunning, eReady, eBlocked, eSuspended, eDeleted, eInvalid };
 typedef int portMUX_TYPE;
 typedef int BaseType_t;
 typedef unsigned int UBaseType_t;
@@ -179,11 +251,31 @@ typedef uint32_t TickType_t;
 typedef uint32_t TaskHandle_t;
 BaseType_t xTaskCreatePinnedToCore(void (*task)(void*), const char* name, uint32_t stack, void* param, uint32_t priority, TaskHandle_t* handle, int core);
 BaseType_t xTaskCreate(void (*task)(void*), const char* name, uint32_t stack, void* param, uint32_t priority, TaskHandle_t* handle);
+typedef void (*TaskFunction_t)(void*);
 void vTaskDelete(TaskHandle_t handle);
+void vTaskSuspend(TaskHandle_t handle);
+void vTaskResume(TaskHandle_t handle);
+BaseType_t xTaskResumeFromISR(TaskHandle_t handle);
+void vTaskPrioritySet(TaskHandle_t handle, UBaseType_t priority);
+UBaseType_t uxTaskPriorityGet(TaskHandle_t handle);
+eTaskState eTaskGetState(TaskHandle_t handle);
+UBaseType_t uxTaskGetNumberOfTasks();
+const char* pcTaskGetName(TaskHandle_t handle);
+const char* pcTaskGetTaskName(TaskHandle_t handle);
+TaskHandle_t xTaskGetHandle(const char* name);
+TaskHandle_t xTaskGetCurrentTaskHandle();
+BaseType_t xTaskGetCoreID(TaskHandle_t handle);
 void vTaskDelay(TickType_t ticks);
 void vTaskDelayUntil(TickType_t* last, TickType_t ticks);
+BaseType_t xTaskDelayUntil(TickType_t* last, TickType_t ticks);
 TickType_t xTaskGetTickCount();
+TickType_t xTaskGetTickCountFromISR();
+void vPortYield();
+void vPortEnterCritical();
+void vPortExitCritical();
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t handle);
+size_t getArduinoLoopTaskStackSize();
+int8_t digitalPinToAnalogChannel(uint8_t pin);
 int xPortGetCoreID();
 int64_t esp_timer_get_time();
 class hw_timer_t {
@@ -208,12 +300,13 @@ uint64_t timerRead(hw_timer_t* timer);
 class EspClass {
 public:
   void restart();
+  void deepSleep(uint64_t us);
   uint32_t getFreeHeap();
   uint32_t getMinFreeHeap();
   uint32_t getHeapSize();
   uint32_t getCpuFreqMHz();
   uint8_t getChipCores();
-  uint8_t getChipRevision();
+  uint16_t getChipRevision();
   const char* getChipModel();
   const char* getSdkVersion();
   uint32_t getFlashChipSize();
@@ -280,23 +373,33 @@ extern RP2040 rp2040;
 float analogReadTemp(float vref = 3.3f);
 )h"},
 
+    {"util/atomic.h", kHere, "", R"h(
+#define ATOMIC_RESTORESTATE 0
+#define ATOMIC_FORCEON 1
+#define ATOMIC_BLOCK(how) for (uint8_t atomicOnce = (noInterrupts(), 1); atomicOnce; atomicOnce = (interrupts(), 0))
+)h"},
+
     // ---- Again and again
     {"Ticker.h", kHere, R"py(
 from _machine import Timer
 class Ticker:
     def __init__(self):
         self.timer, self.runs = Timer(), False
-    def starts(self, ms, fn, again):
+    def starts(self, ms, fn, again, arg):
         self.runs = again
-        self.timer.init(period=ms if ms > 0.02 else 0.02, mode=1 if again else 0, callback=fn)
-    def attach(self, s, fn):
-        self.starts(s * 1000, fn, True)
-    def attach_ms(self, ms, fn):
-        self.starts(ms, fn, True)
-    def once(self, s, fn):
-        self.starts(s * 1000, fn, False)
-    def once_ms(self, ms, fn):
-        self.starts(ms, fn, False)
+        self.timer.init(period=ms if ms > 0.02 else 0.02, mode=1 if again else 0, callback=(lambda: fn(*arg)) if arg else fn)
+    def attach(self, s, fn, *arg):
+        self.starts(s * 1000, fn, True, arg)
+    def attach_ms(self, ms, fn, *arg):
+        self.starts(ms, fn, True, arg)
+    def attach_us(self, us, fn, *arg):
+        self.starts(us / 1000, fn, True, arg)
+    def once(self, s, fn, *arg):
+        self.starts(s * 1000, fn, False, arg)
+    def once_ms(self, ms, fn, *arg):
+        self.starts(ms, fn, False, arg)
+    def once_us(self, us, fn, *arg):
+        self.starts(us / 1000, fn, False, arg)
     def detach(self):
         self.runs = False
         self.timer.deinit()
@@ -307,9 +410,17 @@ class Ticker {
 public:
   Ticker();
   void attach(float seconds, void (*fn)());
+  void attach(float seconds, void (*fn)(auto), auto arg);
   void attach_ms(uint32_t ms, void (*fn)());
+  void attach_ms(uint32_t ms, void (*fn)(auto), auto arg);
+  void attach_us(uint64_t us, void (*fn)());
+  void attach_us(uint64_t us, void (*fn)(auto), auto arg);
   void once(float seconds, void (*fn)());
+  void once(float seconds, void (*fn)(auto), auto arg);
   void once_ms(uint32_t ms, void (*fn)());
+  void once_ms(uint32_t ms, void (*fn)(auto), auto arg);
+  void once_us(uint64_t us, void (*fn)());
+  void once_us(uint64_t us, void (*fn)(auto), auto arg);
   void detach();
   bool active();
 };

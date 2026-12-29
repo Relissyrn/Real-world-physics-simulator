@@ -84,7 +84,7 @@ if %DONE% LSS %COUNT% (
 )
 for %%L in ("%OUT%\*.log") do if %%~zL GTR 0 type "%%L"
 findstr /m /c:"failed" "%OUT%\*.done" >nul && goto :failed
-set "LIBS=-ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32"
+set "LIBS=-ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32 -lws2_32"
 echo   DoublePendulum.exe
 g++ -mwindows -static %OUT%\pendulum_sim.o %APPOBJS% %CKTOBJS% -o DoublePendulum.exe %LIBS% || goto :failed
 echo   app_tests.exe

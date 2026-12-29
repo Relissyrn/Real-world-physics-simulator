@@ -20,6 +20,7 @@ struct Example {
 const std::vector<Example>& examples();
 const std::vector<Example>& softwareExamples();  // the last groups of them
 const std::vector<Example>& networkExamples();
+const std::vector<Example>& wifiExamples();
 const Example*              exampleNamed(const std::string& key);
 
 // Draws a sheet from code. What it cannot find (a pin, a value) is collected in 'trouble'.

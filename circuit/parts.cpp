@@ -631,6 +631,7 @@ Part makePart(Is is, Spot at) {
     if (is == Is::Probe || is == Is::Voltmeter) p.trace = kTraceVolts;
     if (is == Is::Ammeter) p.trace = kTraceAmps;
     if (isBoard(is)) p.text = boardOf(is).starter;
+    if (is == Is::Router) p.text = "Lab\n12345678";
     return p;
 }
 

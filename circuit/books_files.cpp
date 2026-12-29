@@ -330,7 +330,53 @@ extern SDFS SD;
 
     // ---- What MicroPython has for the card and for the ESP32 itself
     {"_machine", kMicro, R"py(
-import _wires
+import _wires, _core, _esp
+_small = _wires.board() == "ESP32"
+class RTC:  # nobody has set it at the start: an ESP32's begins in 2000, a Pico's in 2021
+    def __init__(self, id=0, *args, **named): pass
+    def datetime(self, t=None):
+        import time
+        if t is None:
+            d = time.gmtime()
+            return d[0], d[1], d[2], d[6], d[3], d[4], d[5], int(_core.clock() % 1 * 1000000) if _wires.board() == "ESP32" else 0
+        if len(t) != 8: raise ValueError("requested length 8 but object has length %d" % len(t))
+        _core.clock(time.mktime((t[0], t[1], t[2], t[4], t[5], t[6], 0, 0)) - time.mktime((1970, 1, 1, 0, 0, 0, 0, 0)))
+    def init(self, t): self.datetime(t)
+    if _small:
+        def memory(self, data=None):  # (it stays in a deep sleep)
+            if data is None: return _esp.kept("memory") or b""
+            data = data.encode() if isinstance(data, str) else bytes(data)
+            if len(data) > 2048: raise ValueError("buffer too long")
+            _esp.kept("memory", data)
+# ---- Sleep, and why the program runs
+_plan = {}
+PWRON_RESET, WDT_RESET = 1, 3
+if _small:
+    HARD_RESET, DEEPSLEEP_RESET, SOFT_RESET = 2, 4, 5
+    PIN_WAKE = EXT0_WAKE = 2
+    EXT1_WAKE, TIMER_WAKE, TOUCHPAD_WAKE, ULP_WAKE = 3, 4, 5, 6
+    SLEEP, DEEPSLEEP = 2, 4
+    def wake_reason(): return _esp.origin()[1]
+def reset_cause():
+    cause = _esp.origin()[0]
+    if not _small: return 1 if cause in (0, 1) else 3
+    return {0: 5, 1: 1, 6: 3, 8: 4, 9: 1}.get(cause, 2)
+def _how(ms):
+    pin, level = _plan.get("pin") or (-1, 1)
+    pins, any = _plan.get("pins") or (0, 0)
+    return -1 if ms is None else ms / 1000, pin, level, pins, any
+def lightsleep(time_ms=None): _esp.rest(*_how(time_ms))
+def deepsleep(time_ms=None):
+    if _small: _esp.sleep(*_how(time_ms))
+    else:  # (a Pico sleeps lightly, and starts anew then)
+        _esp.rest(*_how(time_ms))
+        _esp.anew()
+def sleep(time_ms=None): lightsleep(time_ms)
+def freq(hz=None, *more):
+    if hz is None: return _esp.speed() * 1000000
+    if _small and hz not in (20000000, 40000000, 80000000, 160000000, 240000000): raise ValueError("frequency must be 20MHz, 40MHz, 80Mhz, 160MHz or 240MHz")
+    if not _small and not 18000000 <= hz <= 420000000: raise ValueError("cannot change frequency")
+    _esp.speed(hz / 1000000)
 if _wires.extra():  # (an ESP32-CAM)
     class SDCard:
         def __init__(self, slot=1, width=1, cd=None, wp=None, sck=None, miso=None, mosi=None, cs=None, freq=20000000): pass
@@ -350,10 +396,19 @@ def flash_size(): return 4194304
 def flash_user_start(): return 0x200000
 )py", nullptr},
     {"esp32", kMicro, R"py(
-import _wires, _nvs
+import _wires, _nvs, _machine
 if _wires.board() != "ESP32": raise ImportError("no module named 'esp32'")
 WAKEUP_ALL_LOW, WAKEUP_ANY_HIGH = False, True
+_AWAKE = (0, 2, 4, 12, 13, 14, 15, 25, 26, 27, 32, 33, 34, 35, 36, 37, 38, 39)  # (what a deep sleep leaves on)
+def _number(pin):
+    n = _wires.number(pin)
+    if n not in _AWAKE: raise ValueError("invalid pin")
+    return n
+def wake_on_ext0(pin=None, level=False): _machine._plan["pin"] = None if pin is None else (_number(pin), int(bool(level)))
+def wake_on_ext1(pins=None, level=False): _machine._plan["pins"] = None if not pins else (sum([1 << _number(p) for p in pins]), int(bool(level)))
+def wake_on_touch(wake): raise NotImplementedError("the pads that feel a finger are not simulated: wake_on_ext0(pin, level) wakes it with a button")
 def raw_temperature(): return 127
+def mcu_temperature(): return 53
 def gpio_deep_sleep_hold(on): pass
 class NVS:
     def __init__(self, space): self.space, self.all = space + "/", _nvs.load()

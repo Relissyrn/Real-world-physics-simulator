@@ -13,6 +13,7 @@
 // =============================================================================
 #pragma once
 
+#include "air.hpp"
 #include "bus.hpp"
 #include "devices.hpp"
 #include "outside.hpp"
@@ -35,6 +36,12 @@ struct Regulated {              // a regulator on the board
     double volts = 0.0, amps = 0.0, ohms = 0.05;
     double from = 0.0, full = 1.0;  // V between its input and its output (switching: ground) at which it begins and is quite there
     bool   switching = false;
+};
+
+struct Radio {                  // its Wi-Fi
+    std::uint64_t maker = 0;    // the first half of its address; 0: it has none
+    Voice         voice;
+    double        hears = 0.0, sends = 0.0;  // A: that it takes while it is on, and while it sends besides
 };
 
 struct Board {
@@ -69,12 +76,14 @@ struct Board {
     double                 allAmps = 0.050;     // A: all pins together
     double                 usbVolts = 5.0, usbAmps = 0.5, usbOhms = 0.2;
     double                 draws = 0.05;        // A: for itself
+    double                 asleep = 0.0;        // A: in a deep sleep: hardly anything for the chip, but the lamp and the regulator on the board go on
     double                 most5 = 6.5;         // V on the 5 V rail that it survives
     double                 brown = 2.7;         // V of the logic's rail below which it goes out
     Regulated              first, second;       // VIN to 5 V, 5 V to 3.3 V
     double                 hertz = 490.0;       // of analogWrite
     Pace                   pace;                // with the first language; Arduino's C++ on a Pico: see boards.cpp
     Abode                  real;                // how quick the real one is, for a program that runs outside the lab
+    Radio                  radio;
     float                  half = 7.0f;         // steps from its middle to its edge
     int                    pinOf(int gpio) const;     // the terminal, or -1
     int                    pinNamed(const std::string& s) const;
@@ -83,6 +92,9 @@ struct Board {
 const std::vector<Board>& boards();
 Kind                      boardKind(const Board& b);
 const Board&              boardOf(Is is);
+bool                      hasRadio(Is is);
+// The last number of the address that a router gives to a computer: 101 to PI1, 121 to PICO1, 141 to ESP1. 0: the next free one, for it has another name.
+int                       placeInNetwork(const Part& p);
 
 // What a pin is doing, for the picture.
 struct PinLook {
@@ -112,6 +124,7 @@ public:
     virtual const Disk&        disk() const = 0;                   // what its program has written
     virtual bool               asks() const = 0;                   // it is to run outside the lab, and waits until somebody allows that
     virtual bool               on() const = 0;
+    virtual double             asleep() const = 0;                 // until when it is in a deep sleep (s), kNever: until a pin wakes it; below 0: it is awake
     virtual int                restarts() const = 0;               // because its supply broke down
     virtual double             lowest() const = 0;                 // V: the smallest voltage of its 5 V rail so far, once it was on
     virtual PinLook            look(int pin) const = 0;
@@ -123,6 +136,7 @@ public:
     virtual void               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<std::vector<Listener*>>& there) = 0;
     // The cameras at its connectors. A computer looks for them when it starts: a program that has done so starts again if there is another one now (true).
     virtual bool               sees(const std::vector<Camera*>& cameras) = 0;
+    virtual void               tunes(Air& air, double t) = 0;      // the network around it, when it has taken over what the old one was doing
     // A scope looks at this pin's wire, but bytes have just gone by without their edges.
     virtual Unseen             hidden(int pin, double now) const = 0;
     // It looks so closely that it is to see every edge, but a message is still on its way without them: for how long (s). 0: no.

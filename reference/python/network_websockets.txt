@@ -1,0 +1,36 @@
+True 1
+/chat?x=1 101 1 None ('127.0.0.1', 8765)
+str Hello world!
+bytes b'\x00\x01\xff'
+abc
+70000
+b'text'
+True True
+TypeError data is a dict-like object
+TypeError data must be str, bytes, iterable, or async iterable
+nothing came
+ConcurrencyError cannot call recv while another coroutine is already running recv or recv_streaming
+still there
+to all to all 2
+1000 '' 3
+ConnectionClosedOK sent 1000 (OK); then received 1000 (OK) 1000 (OK) 1000 (OK)
+OK sent 1000 (OK); then received 1000 (OK)
+ConnectionClosedError received 4001 (private use) enough; then sent 4001 (private use) enough 4001 enough
+ping
+server rejected WebSocket connection: HTTP 200 200 b'OK\n'
+server rejected WebSocket connection: HTTP 403 403 b'no\n'
+ConnectionClosedError sent 1009 (message too big) frame with 23 bytes exceeds limit of 10 bytes; no close frame 
+InvalidURI http://127.0.0.1/ isn't a valid URI: scheme isn't ws or wss
+InvalidURI ws:// isn't a valid URI: hostname isn't provided
+ConnectionRefusedError
+b'HTTP/1.1 426 Upgrade Required' b'Failed to open a WebSocket connection: missing Connection header.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n'
+server closed False ['1000 ', '1000 ', '1000 ', '4001 enough', 'closed: received 1009 (message too big) frame with 23 bytes exceeds limit of 10 bytes; then sent 1009 (message too big) frame with 23 bytes exceeds limit of 10 bytes']
+Hello
+b'ab'
+12
+TimeoutError timed out in 0.2s
+True ('127.0.0.1', 8766) 1 True
+1000 3
+ConnectionClosedOK sent 1000 (OK); then received 1000 (OK)
+[] 1001 going
+over [1000, 1001]

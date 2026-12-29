@@ -1,0 +1,24 @@
+3
+1512
+got text
+42
+empty
+12
+/
+12
+no context
+global
+own 4 3
+own 4 7
+107
+8
+30
+40
+xab2ab
+951
+19
+12
+neg
+24
+2
+4

@@ -1,10 +1,13 @@
 """Runs the programs of this folder in the real Python and keeps what they print, for the checks of the circuit lab.
 
-circuit_tests.exe runs the same programs on a simulated Raspberry Pi, whose numpy, Pillow and OpenCV are the lab's own, and
-compares: words and whole numbers must be the same, other numbers the same to one part in 5,000.
+circuit_tests.exe runs the same programs on a simulated Raspberry Pi, whose Python, numpy, Pillow, OpenCV, Jinja2, requests
+and websockets are the lab's own, and compares: words and whole numbers must be the same, other numbers the same to one part
+in 5,000.
 
-Made with Python 3.11.9, numpy 2.4.2, Pillow 12.2.0 and OpenCV 5.0.0:  python make.py [names]
-What the lab does as OpenCV 4 does it, and OpenCV 5 in another way, is not in these programs.
+Made with Python 3.11.9, numpy 2.4.2, Pillow 12.2.0, OpenCV 5.0.0, Jinja2 3.1.6, MarkupSafe 3.0.3, requests 2.32.5 and
+websockets 17.3:  python make.py [names]
+What the lab does as OpenCV 4 does it, and OpenCV 5 in another way, is not in these programs. Those that begin with network_
+speak only with themselves (127.0.0.1).
 """
 import glob, os, subprocess, sys, tempfile
 

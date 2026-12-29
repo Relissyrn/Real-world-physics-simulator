@@ -124,6 +124,20 @@ int Sheet::add(Part p) {
     parts.push_back(std::move(p));
     return static_cast<int>(parts.size()) - 1;
 }
+// Two networks of the same name: a board joins the nearer one, and does not reach those that are in the other.
+void Sheet::ownNetwork(Part& p) const {
+    if (p.is != Is::Router) return;
+    const auto        nameOf = [](const Part& q) { return q.text.substr(0, q.text.find('\n')); };
+    const auto        taken  = [&](const std::string& s) { return std::any_of(parts.begin(), parts.end(), [&](const Part& q) { return q.is == Is::Router && nameOf(q) == s; }); };
+    const std::string name   = nameOf(p);
+    if (!taken(name)) return;
+    const size_t end  = name.find_last_not_of("0123456789");
+    std::string  base = end != std::string::npos && end + 1 < name.size() && name[end] == ' ' ? name.substr(0, end) : name.substr(0, 28);
+    int          k    = 2;
+    while (taken(base + " " + std::to_string(k))) ++k;
+    p.text.replace(0, name.size(), base + " " + std::to_string(k));
+    p.put("lan", std::min(k, 254));
+}
 bool Sheet::rename(int id, const std::string& name) {
     const std::string s = clean(name);
     const int         i = part(id), other = named(s);
@@ -1134,6 +1148,7 @@ bool Sheet::paste(const std::string& text, int dx, int dy, std::set<int>& ids, s
     ids.clear();
     for (Part p : s.parts) {
         p.at.x += dx, p.at.y += dy;
+        ownNetwork(p);
         ids.insert(parts[static_cast<size_t>(add(std::move(p)))].id);
     }
     for (const Wire& w : s.wires) {

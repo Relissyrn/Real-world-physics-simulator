@@ -19,7 +19,7 @@ BoardLook lookOf(ckt::Is is) {
         case ckt::Is::Pi5: return {0x14603A, L"BCM2712", -3.5f, 5.0f};
         case ckt::Is::Pi4: return {0x14603A, L"BCM2711", -3.5f, 5.0f};
         case ckt::Is::PiZero: return {0x14603A, L"RP3A0", -3.5f, 5.0f};
-        case ckt::Is::Pico: return {0x1A6B3E, L"RP2040", 0.6f, -6.9f};
+        case ckt::Is::Pico: case ckt::Is::PicoW: return {0x1A6B3E, L"RP2040", 0.6f, -6.9f};
         case ckt::Is::Uno: return {0x0B6672, L"ATmega328P", 1.6f, 6.2f};
         case ckt::Is::Nano: return {0x173F73, L"ATmega328P", -1.6f, 3.9f};
         case ckt::Is::EspCam: return {0x1E2227, L"ESP32", -1.7f, 1.35f};
@@ -28,6 +28,8 @@ BoardLook lookOf(ckt::Is is) {
 }
 
 }  // namespace
+
+float Lab::signY(ckt::Is board) { return lookOf(board).saysY - 0.45f; }
 
 void Lab::words(const std::wstring& s, float x, float y, FontId f, const Colour& c, int side) {
     const float w = widthOf(s, f), x0 = side < 0 ? x - w : side > 0 ? x : x - 0.5f * w;
@@ -71,6 +73,7 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
         for (int i = -3; i <= 3; ++i)
             for (float side : {-1.0f, 1.0f}) pen.line(side * half, look.chipY + 0.42f * static_cast<float>(i), side * (half + 0.22f), look.chipY + 0.42f * static_cast<float>(i), paint(0xAEB6BF, 0.8f), 1.2f);
     pen.box(-half, look.chipY - half, half, look.chipY + half, 2.0f, paint(ckt::isEsp(p.is) ? 0xA9B1BA : 0x14171B), paint(0x000000, 0.5f), 1.0f);
+    if (p.is == ckt::Is::PicoW) pen.box(-1.5f, 4.6f, 1.5f, 7.0f, 1.5f, paint(0xAEB6BF), paint(0x6E7781), 1.0f), pen.box(-1.15f, 4.95f, 1.15f, 6.65f, 1.0f, paint(0xA2AAB3), paint(0x8C959F, 0.6f), 0.6f);  // its radio
     for (float x : {k.x0 + 0.62f, k.x1 - 0.62f})
         for (float y : {k.y0 + 0.62f, k.y1 - 0.62f}) pen.disc(x, y, 0.2f, paint(0x05070A, 0.55f));
     if (tiny) {
@@ -143,8 +146,17 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
     else if (c && c->program().over()) says = L"ended";
     else if (c && c->program().line() > 0) says = wfmt(L"line %d", c->program().line());
     pen.label(says, 0.0f, look.saysY + 0.55f, 0, kFontPin, paint(tone, 0.92f));
+    // The sign of its radio, once that is on.
+    const ckt::Air&                air   = live_.air();
+    const ckt::Air::Station* const s     = on && ckt::hasRadio(p.is) ? air.find(p.id) : nullptr;
+    const bool                     in    = s && (s->is.link == ckt::Air::Link::On || !s->cell.empty()), radio = in || (s && s->tunes);
+    if (radio) {
+        const double dbm  = s->is.link == ckt::Air::Link::On ? air.dbm(p.id, s->is.cell) : -40.0;
+        const int    bars = in ? dbm > -55.0 ? 4 : dbm > -67.0 ? 3 : dbm > -78.0 ? 2 : 1 : s->is.link == ckt::Air::Link::Seeks ? 1 + static_cast<int>(std::fmod(3.0 * now_, 4.0)) : 0;
+        drawAirSign(pen.at(0.0f, look.saysY - 0.12f), 0.92f * kStep, bars, speaks(p.id) ? paint(0xD9BCFF) : paint(0xFFFFFF, 0.92f), paint(0xFFFFFF, 0.28f), 1.5f, p.turn);
+    }
     // Two lights: power, and the LED that programs can switch.
-    const float lx = b.led >= 0 ? -0.9f : 0.0f;
+    const float lx = b.led >= 0 || radio ? -0.9f : 0.0f;
     if (on) pen.light(lx, look.saysY - 0.55f, 0.5f, 0x5BE37D, 0.7);
     pen.disc(lx, look.saysY - 0.55f, 0.2f, on ? paint(0x5BE37D) : paint(0x0A0C0F, 0.7f));
     if (b.led >= 0) {
@@ -578,6 +590,7 @@ void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* on
             if (ckt::isBoard(p.is)) drawBoard(pen, p, live, alpha, tiny);
             else if (ckt::isModule(p.is)) drawModule(pen, p, live, alpha, tiny);
             else if (p.is == Is::Camera) drawCamera(pen, p, live, alpha, tiny);
+            else if (p.is == Is::Router) drawRouter(pen, p, live, alpha, tiny);
             break;
     }
     if (burnt && !ckt::isBoard(p.is)) {  // smoke has no symbol: a cross through it

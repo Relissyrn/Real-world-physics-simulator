@@ -913,11 +913,8 @@ Did mPulse(Call& c) {
     return d == Did::Done ? c.give(Value::of(static_cast<long long>(us))) : d;
 }
 // ---- Starting anew
-Did mReset(Call& c) { return c.m.reboot(c.f.clock, "(the board starts again)\n"), c.nothing(); }
-Did mRests(Call& c) {
-    if (c.n == 0) return c.raise("NotImplementedError", "a sleep needs an end here: lightsleep(milliseconds)");
-    return c.f.clock += 1e-3 * std::clamp(c.num(0, "time_ms", 0.0), 0.0, 1e12), c.nothing();
-}
+template <int Cause>
+Did mReset(Call& c) { return c.m.reboot(c.f.clock, "(the board starts again)\n", Cause), c.nothing(); }
 // A watchdog: whoever does not feed it in time is started anew. num[0]: s that it is patient.
 void guard(Call& c, const Value& dog, double seconds) {
     Gadget& g = *static_cast<Gadget*>(dog.o);
@@ -937,8 +934,7 @@ Did mFeed(Call& c) { return c.f.clock += c.m.pace.pin, guard(c, c.self, mine(c).
 
 const std::vector<Entry> kMachine = {
     {"Pin", mPin, 0, 0}, {"Signal", mSignal, 0, 0}, {"PWM", mPwm, 0, 0}, {"ADC", mAdc, 0, 0}, {"DAC", mDac, 0, 0}, {"Timer", mTimer, 0, 0}, {"time_pulse_us", mPulse, 0, 0},
-    {"reset", mReset, 0, 0}, {"soft_reset", mReset, 0, 0}, {"WDT", mDog, 0, 0}, {"freq", [](Call& c) { return c.give(Value::of(125000000)); }, 0, 0},
-    {"idle", [](Call& c) { return c.f.clock += 1e-5, c.nothing(); }, 0, 0}, {"lightsleep", mRests, 0, 0}};
+    {"reset", mReset<3>, 0, 0}, {"soft_reset", mReset<0>, 0, 0}, {"WDT", mDog, 0, 0}, {"idle", [](Call& c) { return c.f.clock += 1e-5, c.nothing(); }, 0, 0}};
 
 // ---- Threads, events, locks ---------------------------------------------------------------------------------------------------------------------------
 Did hStart(Call& c) {  // flag[0]: a daemon, flag[1]: a Timer; num[0]: its delay
@@ -1029,8 +1025,11 @@ bool wrote(const Call& c, int p) {  // the serial port drives the pins 0 and 1 w
     const Value& serial = c.m.globals[static_cast<size_t>(c.m.name("Serial"))];
     return p < 2 && serial.is(Sort::Gadget) && static_cast<Gadget*>(serial.o)->flag[1];
 }
+Did aQuiet(Call& c);
+Did aLoud(Call& c);
 Did aPort(Call& c) {
     const int r = static_cast<int>(c.pos[0].i), which = r % 3;
+    if (r == 9) return c.f.clock += 6.25e-8, c.give(Value::of(c.m.alone != 0 ? 0 : 0x80));  // SREG: may interrupts come?
     if (which == 0 && c.m.pins.seen() < c.f.clock) return Did::Again;
     int v = 0;
     for (int k = 0; k < 8; ++k)
@@ -1039,6 +1038,7 @@ Did aPort(Call& c) {
 }
 Did aSetPort(Call& c) {
     const int r = static_cast<int>(c.pos[0].i), which = r % 3, v = static_cast<int>(c.pos[1].i);
+    if (r == 9) return v & 0x80 ? aLoud(c) : aQuiet(c);
     c.f.clock += 1.25e-7;
     for (int k = 0; k < 8; ++k) {
         const int p = inPort(r / 3, k);
@@ -1144,7 +1144,12 @@ Did aPulseIn(Call& c) {
     return d == Did::Done ? c.give(Value::of(static_cast<long long>(std::max(0.0, us)))) : d;
 }
 template <int Unit>
-Did aDelay(Call& c) { return c.f.clock += static_cast<double>(std::max(0ll, c.whole(0, nullptr, 0))) * (Unit == 0 ? 1e-3 : 1e-6), c.nothing(); }
+Did aDelay(Call& c) {
+    const double n = static_cast<double>(std::max(0ll, c.whole(0, nullptr, 0)));
+    if constexpr (Unit == 0) naps(c.f, c.m.pair ? tickAfter(c.m, c.f.clock, n) : c.f.clock + n * 1e-3);
+    else c.f.clock += n * 1e-6;  // (it is busy with waiting)
+    return c.nothing();
+}
 template <int Unit>
 Did aNow(Call& c) {
     const double us = (c.f.clock - c.m.began) * 1e6;
@@ -1210,11 +1215,12 @@ bool canBeam(Call& c, double hertz, long long bits) {
     if (hertz > 0.0 && bits >= 1 && bits <= 20 && hertz * std::pow(2.0, static_cast<double>(bits)) <= 8.0e7) return true;
     return c.raise("ValueError", "this chip counts to 2^bits with 80 MHz: " + std::to_string(static_cast<long long>(std::clamp(hertz, 0.0, 1e9))) + " Hz with " + std::to_string(bits) + " bits cannot be"), false;
 }
-void beam(Call& c, const Beam& b) {
+void beam(Machine& m, const Beam& b, double at) {
     const long long full = 1ll << b.bits;
     for (int p : b.pins)
-        if (c.m.pins.pwm(p, b.hertz, b.duty >= full || (b.duty == full - 1 && full > 2) ? 1.0 : static_cast<double>(b.duty) / static_cast<double>(full), c.f.clock)) c.m.acted(c.f.clock);  // (its highest value is all the time)
+        if (m.pins.pwm(p, b.hertz, b.duty >= full || (b.duty == full - 1 && full > 2) ? 1.0 : static_cast<double>(b.duty) / static_cast<double>(full), at)) m.acted(at);  // (its highest value is all the time)
 }
+void beam(Call& c, const Beam& b) { beam(c.m, b, c.f.clock); }
 bool free(Call& c, int p) {  // takes a pin from the channel that it had
     if (!good(c, p)) return false;
     if (!c.m.pins.canOutput(p)) return c.raise("ValueError", "pin " + std::to_string(p) + " is an input only"), false;
@@ -1458,6 +1464,7 @@ Did yWrite(Call& c) {
     if (c.n > 1) {  // an array or a text, and how many of its bytes
         if (c.pos[0].is(Sort::List))
             for (const Value& v : static_cast<List*>(c.pos[0].o)->v) s += static_cast<char>(v.i);
+        else if (c.pos[0].is(Sort::Bytes)) s = static_cast<Bytes*>(c.pos[0].o)->text();
         else s = c.m.show(c.pos[0]);
         const long long n = c.pos[1].i;
         if (n < 0 || n > static_cast<long long>(s.size())) return c.raise("IndexError", "write() with " + std::to_string(n) + " bytes, and there are " + std::to_string(s.size()) + " (a real one would send other memory)");
@@ -1579,6 +1586,20 @@ Did yPatience(Call& c) { return mine(c).num[0] = c.num(0, nullptr, 1000.0), c.no
 Did yHowLong(Call& c) { return c.give(Value::of(static_cast<long long>(mine(c).num[0]))); }
 Did yRoom(Call& c) { return c.give(Value::of(c.m.pace.intBits == 16 ? 63 : 128)); }
 Did aNothing(Call& c) { return c.nothing(); }
+Did aQuiet(Call& c) {  // noInterrupts(): one that is being served comes to its end first
+    if (c.f.priority >= kUrgent) return c.nothing();
+    if (std::any_of(c.m.fibers.begin(), c.m.fibers.end(), [](const auto& g) { return g->priority >= kUrgent && g->begun && !g->done; })) return parks(c.f, kForever), Did::Again;
+    c.f.stage = 0;
+    return c.m.alone = c.f.number, c.m.aloneOn = c.f.on, c.m.aloneTimes = 1, c.nothing();
+}
+Did aLoud(Call& c) {  // interrupts()
+    if (c.m.alone == c.f.number) c.m.unmask(c.f.clock);
+    return c.nothing();
+}
+Did aGiveWay(Call& c) {  // yield(): other tasks that are as urgent may go first
+    if (c.m.shares()) c.m.cores[c.f.on].since = -1e9, c.m.asksAnew();
+    return c.nothing();
+}
 
 struct Named {
     const char* name;
@@ -1592,7 +1613,7 @@ const Named kArduino[] = {
     {"ledcChangeFrequency", aLedcHertz}, {"ledcWriteTone", aLedcTone}, {"ledcWriteNote", aLedcNote}, {"analogWriteFrequency", aPwmHertz}, {"analogWriteFreq", aPwmHertz}, {"analogWriteRange", aPwmRange},
     {"analogSetAttenuation", aAttenuation}, {"analogSetPinAttenuation", aAttenuation}, {"rand", aRand}, {"srand", aLuck}, {"esp_random", aChance}, {"PORT", aPort}, {"PORT=", aSetPort},
     {"wdt_enable", aDogs}, {"wdt_reset", aDog<true>}, {"wdt_disable", aDog<false>},
-    {"analogReadResolution", aResolution<0>}, {"analogWriteResolution", aResolution<1>}, {"noInterrupts", aNothing}, {"interrupts", aNothing}, {"yield", aNothing}, {"shiftOut", aShiftOut}, {"shiftIn", aShiftIn}, {"analogReference", aReference}};
+    {"analogReadResolution", aResolution<0>}, {"analogWriteResolution", aResolution<1>}, {"noInterrupts", aQuiet}, {"interrupts", aLoud}, {"yield", aGiveWay}, {"shiftOut", aShiftOut}, {"shiftIn", aShiftIn}, {"analogReference", aReference}};
 
 // ---- Which method belongs to what ------------------------------------------------------------------------------------------------------------------------------
 const struct {
@@ -1631,6 +1652,39 @@ bool anyOf(const std::string& s, std::initializer_list<const char*> names) {
 }
 
 }  // namespace
+// watch(pin, function, argument or None, how): attachInterruptArg()
+Did espWatch(Call& c) {
+    const int p = aPin(c, 0), how = aPin(c, 3);
+    if (!c.m.pins.exists(p)) return c.raise("ValueError", "this board has no pin " + std::to_string(p));
+    c.f.clock += c.m.pace.pin;
+    c.m.stopWatches(p);
+    Watch w;
+    if (how < 1) return c.nothing();
+    w.gpio = p, w.rising = how == 1 || how == 3, w.falling = how == 1 || how == 2, w.call = c.pos[1], w.arg = c.pos[2];
+    return c.m.addWatch(w), c.nothing();
+}
+// guard(None or what it gave, s): a watchdog that has to hear of the program again before that; below 0: it sleeps
+Did espGuard(Call& c) {
+    const double seconds = c.num(1, nullptr, 5.0);
+    const Value  dog     = c.pos[0].is(Sort::Gadget) ? c.pos[0] : Value::of(static_cast<Object*>(c.m.make<Gadget>(Thing::Dog, "WDT")));
+    if (seconds < 0.0) return c.m.stopJobs(static_cast<Gadget*>(dog.o)), c.nothing();
+    return guard(c, dog, seconds), c.give(dog);
+}
+// fade(pin or channel, from, to, ms, function or None, its argument or None): ledcFade()
+Did espFade(Call& c) {
+    const int k = aPin(c, 0);
+    Beam*     b = beamOf(c, k);
+    if (!b) return Did::Raise;
+    const Value  gadget = Value::of(static_cast<Object*>(c.m.make<Gadget>(Thing::Post, "fade")));
+    Gadget&      g      = *static_cast<Gadget*>(gadget.o);
+    if (c.n > 4) g.call[0] = c.pos[4];
+    if (c.n > 5) g.call[1] = c.pos[5];
+    Job j;
+    j.kind = Job::Fade, j.gadget = gadget, j.when = c.f.clock += c.m.pace.pin, j.step = c.m.channels ? k : 100 + k;
+    j.part[0] = j.when, j.part[1] = 1e-3 * std::max(0.0, c.num(3, nullptr, 0.0)), j.part[2] = c.num(1, nullptr, 0.0), j.part[3] = c.num(2, nullptr, 0.0);
+    b->duty = c.whole(1, nullptr, 0), beam(c, *b);
+    return c.m.addJob(j), c.give(Value::of(1));
+}
 
 const std::vector<Entry>& gpiozeroEntries() { return kGpiozero; }
 const std::vector<Entry>& gpioEntries() { return kGpio; }
@@ -1892,7 +1946,7 @@ double Machine::work(Job& j) {
             std::vector<Value> args;
             if (takes(g->call[0]) != 0) args.push_back(gadget);
             const double next = j.left > 0 && --j.left == 0 ? kForever : now + j.part[0];
-            spawn(g->call[0], std::move(args), now);
+            serve(g->call[0], std::move(args), now);
             return next;
         }
         case Job::Held: {
@@ -1905,8 +1959,18 @@ double Machine::work(Job& j) {
             spawn(g->call[2], std::move(args), now);
             return next;
         }
+        case Job::Fade: {  // the processor has nothing to do with it
+            const auto   it = beams.find(j.step);
+            const double x  = std::min(1.0, (now - j.part[0] + 1e-7) / std::max(1e-6, j.part[1]));
+            if (it == beams.end()) return kForever;
+            it->second.duty = static_cast<long long>(std::floor(j.part[2] + (j.part[3] - j.part[2]) * x + 0.5));
+            beam(*this, it->second, now);
+            if (x < 1.0) return std::min(j.part[0] + j.part[1], now + std::max(5e-3, j.part[1] / std::max(1.0, std::fabs(j.part[3] - j.part[2]))));
+            if (!g->call[0].isNone() && !g->call[0].nothing()) serve(g->call[0], g->call[1].nothing() ? std::vector<Value>() : std::vector<Value>{g->call[1]}, now);
+            return kForever;
+        }
         case Job::Dog:
-            reboot(now, "(nobody has fed the watchdog in time: the board starts again)\n");
+            reboot(now, "(nobody has fed the watchdog in time: the board starts again)\n", 6);
             return kForever;
         case Job::Blink: break;
     }

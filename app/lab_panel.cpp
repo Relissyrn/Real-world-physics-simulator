@@ -33,6 +33,9 @@ std::wstring shortName(ckt::Is is) {
         case ckt::Is::Pi4: return L"Pi 4";
         case ckt::Is::PiZero: return L"Pi Zero 2 W";
         case ckt::Is::Pico: return L"Pico";
+        case ckt::Is::PicoW: return L"Pico W";
+        case ckt::Is::EspCam: return L"ESP32-CAM";
+        case ckt::Is::Router: return L"Wi-Fi router";
         case ckt::Is::Nano: return L"Nano";
         case ckt::Is::Tft: return L"Colour LCD";
         case ckt::Is::Damp: return L"DHT22";

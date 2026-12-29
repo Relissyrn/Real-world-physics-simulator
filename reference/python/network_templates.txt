@@ -1,0 +1,37 @@
+'Hello Pi!'
+'6 1.5 3 3 8 -3 3/2'
+'three'
+'y True True True True'
+'1/2:x, 2/2:y'
+'none'
+"a=1;b=2; 1 2 |['a', 'b']"
+'1A3B5A'
+"hi n! hi n? hi n# b ['a'] |"
+UndefinedError 'zz' is undefined
+'|none|empty'
+'Hello World abc 1-2-3 6 3.14   X  | t 3 1 2 a X c 43 7 1.5'
+"21.5 C a-5 [2, 4] x, y 1 [('a', 2), ('b', 1)] a long text... 1.5 MB"
+'856<5>'
+'ab  c\n\n  de'
+'line\n\nyes\n\nend'
+'{{ x }} {{ 3'
+'[1z][12][5zin]'
+'ABC D'
+'3'
+'|y z True True True True None (1, 2) [] its'
+TemplateSyntaxError Unexpected end of template. Jinja was looking for the following tags: 'endfor' or 'else'. The innermost block that needs to be closed is 'for'.
+TemplateSyntaxError expected token 'end of print statement', got 'b'
+TemplateSyntaxError Encountered unknown tag 'foo'.
+TemplateAssertionError No filter named 'nofilter'.
+TemplateSyntaxError unexpected char "'" at 3
+TemplateSyntaxError Encountered unknown tag 'endfor'. Jinja was looking for the following tags: 'elif' or 'else' or 'endif'. The innermost block that needs to be closed is 'if'.
+'<b>'
+'[[1, 2], [3, 4], [5]] [1, 2]'
+'<1<2><3>><4>'
+<title>Page - Base</title><p>&lt;me&gt; & <i>ok</i></p><li>a</li><li>b&amp;c</li><li>3</li>|F|Page - Base
+<b>&lt;i&gt;</b><b>2</b>3
+<a>
+TemplateNotFound no.html no.html
+'<ul>\n  <li>1.0°C noon</li>\n  <li>2.5°C noon</li>\n</ul>\n{"a": "x\\u0027y", "b": [1, null, true]} &lt;x&gt; <x> {"a": "\\u003c"}'
+'x' is undefined
+<b>&lt;x&gt;</b> <b>&lt;x&gt;</b>&lt;y&gt; &lt;a&gt; &#34;&#39;&amp; <x> Markup('<b>&lt;x&gt;</b>') &lt; 1 <B>&LT;X&GT;</B> &lt;<b>&lt;x&gt;</b> <b><x></b>

@@ -1215,7 +1215,7 @@ const std::vector<Example>& examples() {
         {"talk", "Lights, displays, talks", "Raspberry Pi and Arduino", "Two computers on a serial line", serialLine},
     };
     static const bool whole = [] {
-        for (const auto* more : {&softwareExamples(), &networkExamples()}) all.insert(all.end(), more->begin(), more->end());
+        for (const auto* more : {&softwareExamples(), &networkExamples(), &wifiExamples()}) all.insert(all.end(), more->begin(), more->end());
         return true;
     }();
     return static_cast<void>(whole), all;

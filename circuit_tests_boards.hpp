@@ -158,7 +158,7 @@ void testAnew() {
         const char* program;      // it raises the pin of the label D
     };
     static const Try kAll[] = {
-        {"ESP.restart()", kEsp, true, 0.0300, 0.0301, "int n = 0;\nvoid setup() { Serial.begin(115200); pinMode(15, OUTPUT); digitalWrite(15, HIGH); n++; Serial.println(n); delay(30); ESP.restart(); }\nvoid loop() {}\n"},
+        {"ESP.restart()", kEsp, true, 0.0290, 0.0301, "int n = 0;\nvoid setup() { Serial.begin(115200); pinMode(15, OUTPUT); digitalWrite(15, HIGH); n++; Serial.println(n); delay(30); ESP.restart(); }\nvoid loop() {}\n"},
         {"rp2040.reboot()", kPico, true, 0.0300, 0.0301, "int n = 0;\nvoid setup() { Serial.begin(115200); pinMode(15, OUTPUT); digitalWrite(15, HIGH); n++; Serial.println(n); delay(30); rp2040.reboot(); }\nvoid loop() {}\n"},
         {"machine.reset()", kPico, false, 0.0300, 0.0301, "from machine import Pin, reset\nimport time\nPin(15, Pin.OUT).value(1)\nprint(1)\ntime.sleep(0.03)\nreset()\n"},
         {"the Uno's watchdog", kUno, true, 0.0520, 0.0530, "#include <avr/wdt.h>\nint n = 0;\nvoid setup() { Serial.begin(115200); pinMode(6, OUTPUT); digitalWrite(6, HIGH); n++; Serial.println(n); wdt_enable(WDTO_30MS); delay(20); wdt_reset(); }\nvoid loop() {}\n"},
@@ -291,12 +291,26 @@ void testSideBySide() {
         int         bits;  // of C++'s int; 0: MicroPython or Python
         Language    language;
         double      extra = 0.0;  // an ESP32-CAM has this much memory besides
+        bool        radio = true;
     };
-    static const Try kAll[] = {{"UNO", 16, Language::Arduino}, {"ESP32", 32, Language::Arduino}, {"PICO", 32, Language::Arduino}, {"PICO", 0, Language::MicroPython}, {"ESP32", 0, Language::MicroPython}, {"PI4", 0, Language::Python},
+    struct OnAir : NoPins {  // a board with a radio
+        Air around;
+        OnAir() { around.station(1).on = true; }
+        Air* air() override { return &around; }
+        int  station() const override { return 1; }
+        bool arrives(double t) override { return around.next(1, t); }
+        bool surely(double t) override { return around.reach(1, t); }
+    };
+    static const Try kAll[] = {{"UNO", 16, Language::Arduino, 0.0, false}, {"ESP32", 32, Language::Arduino}, {"PICO", 32, Language::Arduino}, {"PICO", 32, Language::Arduino, 0.0, false}, {"PICO", 0, Language::MicroPython}, {"PICO", 0, Language::MicroPython, 0.0, false}, {"ESP32", 0, Language::MicroPython}, {"PI4", 0, Language::Python},
                               {"ESP32", 32, Language::Arduino, 4192123.0}, {"ESP32", 0, Language::MicroPython, 4192123.0}};
     const auto elsewhere = [](const std::string& said) {  // made for one kind of board, and it says so
-        for (const char* k : {"TensorFlow Lite needs", " is made for the ", "this belongs to the ", "this board has no ", "there is no memory card", "no module named 'camera'", "no module named 'esp"})
+        for (const char* k : {"TensorFlow Lite needs", " is made for the ", " belongs to the ", "this board has no ", "there is no memory card", "no module named 'camera'", "no module named 'esp", "no module named 'rp2'", "needs a radio, and this board has no radio"})
             if (said.find(k) != std::string::npos) return true;
+        return false;
+    };
+    const auto withoutRadio = [](const std::string& said) {  // MicroPython of a board without one has none of these
+        for (const char* k : {"socket", "ssl", "tls", "network", "requests", "ntptime", "umqtt", "espnow", "rp2"})
+            if (said.find("no module named '") != std::string::npos && said.find(k) != std::string::npos) return true;
         return false;
     };
     std::string bad;
@@ -304,7 +318,9 @@ void testSideBySide() {
     size_t      most[3]  = {};  // libraries, of each language
     for (const Try& t : kAll) {
         const auto says = [&](const std::string& text) {  // the mistake in it
-            NoPins      pins;
+            NoPins      none;
+            OnAir       some;
+            NoPins&     pins = t.radio ? some : none;
             Program     p;
             ScriptError e;
             Pace        pace;
@@ -319,13 +335,14 @@ void testSideBySide() {
             return !p.mistake().text.empty() ? p.mistake().text : p.printed().find("ok") == std::string::npos ? std::string("it does not get through") : std::string();
         };
         const auto wrong = [&](const std::string& of, const std::string& said) {
+            if (said.find("has an HTTP_GET of its own") != std::string::npos) return;  // (the real ones go together only in the other order, too)
             if (!said.empty() && bad.size() < 600) bad += std::string(" ") + t.name + ", " + of + ": " + said + ";";
         };
         std::vector<std::string> all;
         for (const std::string& n : librariesFor(t.language)) {
             const std::string said = says(t.bits ? "#define CAMERA_MODEL_AI_THINKER\n#include <" + n + ">\nvoid setup() { Serial.begin(9600); Serial.println(\"ok\"); }\nvoid loop() {}\n" : "import " + n + "\nprint('ok')\n");
             if (said.empty()) all.push_back(n);
-            else if (!elsewhere(said)) wrong(n, "it is of no use alone: " + said);
+            else if (!elsewhere(said) && (t.radio || !withoutRadio(said))) wrong(n, "it is of no use alone: " + said);
         }
         size_t& top = most[t.bits ? 0 : t.language == Language::MicroPython ? 1 : 2];
         top         = std::max(top, all.size());

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <queue>
 #include <set>
 
@@ -46,7 +47,7 @@ struct Map {
     explicit Map(const Live& live) : l(live), s(live.sheet()), n(live.nets()), at(static_cast<size_t>(live.nets().count) + 1) {
         for (size_t i = 0; i < s.parts.size(); ++i) {
             const Is is = s.parts[i].is;
-            if (is == Is::Ground || is == Is::Label || is == Is::Note || is == Is::Probe) continue;
+            if (is == Is::Ground || is == Is::Label || is == Is::Note || is == Is::Probe || is == Is::Router) continue;
             for (size_t k = 0; k < n.pins[i].size(); ++k)
                 if (!n.loose[i][k]) at[static_cast<size_t>(n.pins[i][k])].push_back({static_cast<int>(i), static_cast<int>(k)});
         }
@@ -239,7 +240,7 @@ void drawing(const Map& m, Writer& w) {
         if (m.l.device(i)) any = true;
         if (isSource(p.is) || (isBoard(p.is) && p.get("usb") > 0.5) || isGate(p.is) || p.is == Is::FlipFlop) power = true;
         if (p.is == Is::Probe || p.is == Is::Voltmeter || p.is == Is::Ammeter || p.trace) seen = true;
-        if (p.is == Is::Ground || p.is == Is::Label || p.is == Is::Note || p.is == Is::Probe) continue;
+        if (p.is == Is::Ground || p.is == Is::Label || p.is == Is::Note || p.is == Is::Probe || p.is == Is::Router) continue;
         openPins(m, i, w);
         const bool two = p.kind().pins.size() == 2 && !m.loose(i, 0) && !m.loose(i, 1);
         if (two && m.net(i, 0) == m.net(i, 1) && p.is != Is::Wire) {
@@ -415,7 +416,7 @@ void running(const Map& m, Writer& w) {
             else w.add(Finding::Problem, p.id, p.name + " is off: its 5 V pin has only " + showValue(rail, "V", 3) + ".", "Something draws more than its USB cable gives. Feed large loads from a supply of their own.");
         } else if (c.restarts() > 0) {
             w.add(Finding::Warning, p.id, p.name + " has restarted " + (c.restarts() == 1 ? std::string("once") : std::to_string(c.restarts()) + " times") + ": its supply broke down.", "Motors and servos draw far more when they start. Feed them from a supply of their own, with a common ground.");
-        } else if (b.language == Language::Python && b.is != Is::Pico && c.lowest() < 4.63) {
+        } else if (b.language == Language::Python && !isPico(b.is) && c.lowest() < 4.63) {
             w.add(Finding::Warning, p.id, p.name + " had only " + showValue(c.lowest(), "V", 3) + " on its 5 V pin.", "Below 4.63 V a Raspberry Pi warns and slows down. Feed large loads from a supply of their own.");
         }
         for (size_t q = 0; q < b.pins.size(); ++q) {
@@ -510,7 +511,7 @@ void buses(const Map& m, Writer& w) {
                 if (q.part == t.part && boardAt(q)) other = pinOf(q).gpio;
             if (b.both) {
                 // (An ESP32 can have its bus at any two pins; a Pico has SDA at even numbers and SCL at odd ones, but for buses made by a program.)
-                if (b.is == Is::Pico && pinOf(t).gpio % 2 == 1 && other >= 0 && other % 2 == 0 && c.text.find("SoftI2C") == std::string::npos)
+                if (isPico(b.is) && pinOf(t).gpio % 2 == 1 && other >= 0 && other % 2 == 0 && c.text.find("SoftI2C") == std::string::npos)
                     w.add(Finding::Problem, p.id, "SDA and SCL of " + p.name + " are swapped.", "On a Pico only an even GP can be SDA, and only an odd one SCL.");
                 continue;
             }
@@ -675,6 +676,120 @@ void cameras(const Map& m, Writer& w) {
         if (scene == 2 && std::none_of(m.s.parts.begin(), m.s.parts.end(), [](const Part& q) { return q.is == Is::Pendulum; }))
             w.add(Finding::Warning, p.id, p.name + " looks for a double pendulum, and there is none.", "Put one on the sheet, or something else before the camera.");
         if (scene == 1 && !p.files.find(kPictureFile)) w.add(Finding::Note, p.id, "There is no picture before " + p.name + " yet.", "Load one, or drop it on the camera.");
+    }
+}
+
+// ---- Wi-Fi ------------------------------------------------------------------------------------------------------------------------------
+std::string within(const std::string& s) { return "\xE2\x80\x9C" + s + "\xE2\x80\x9D"; }
+// Writes something else between quotation marks into a program, wherever it stands there. False: it does not.
+bool reword(std::string& text, const std::string& was, const std::string& now) {
+    bool any = false;
+    for (const char mark : {'"', '\''})
+        for (size_t at = text.find(mark + was + mark); at != std::string::npos && !was.empty(); at = text.find(mark + was + mark, at + now.size() + 2)) text.replace(at + 1, was.size(), now), any = true;
+    return any;
+}
+void radios(const Map& m, Writer& w) {
+    const Live& l   = m.l;
+    const Air&  air = l.air();
+    const Part* router = nullptr;
+    std::map<std::string, const Part*> names;
+    for (const Part& p : m.s.parts) {
+        if (p.is != Is::Router) continue;
+        if (!router) router = &p;
+        if (p.get("on") < 0.5) continue;
+        const std::string name  = p.text.substr(0, p.text.find('\n'));
+        const auto        first = names.insert({name, &p});
+        if (first.second) continue;
+        Finding& f = w.add(Finding::Warning, p.id, first.first->second->name + " and " + p.name + " both call their network " + within(name) + ".",
+                           "A board joins the one it hears better, and does not reach the boards that are in the other.");
+        Part     q = p;
+        m.s.ownNetwork(q);
+        f.fix = Finding::Text, f.key = q.text, f.offer = "Call the second one " + within(q.text.substr(0, q.text.find('\n')));
+    }
+    for (const Part& p : m.s.parts) {
+        const Air::Station* const s = hasRadio(p.is) ? air.find(p.id) : nullptr;
+        if (!s || !s->on) continue;
+        const bool in = s->is.link == Air::Link::On;
+        if (s->homely) {  // it joins any router by itself
+            if (in || !s->talks) continue;
+            Finding* f = nullptr;
+            if (!router) {
+                f = &w.add(Finding::Warning, p.id, "The program of " + p.name + " uses the network, and there is none.", "So it can only talk with itself. A Wi-Fi router connects it with the other boards; " + p.name + " joins it by itself.");
+                f->fix = Finding::Router, f->offer = "Put a router there";
+            } else if (router->get("on") > 0.5 && p.get("metres") > 1.0 && air.dbm(p.id, router->id) < kHearing) {
+                f = &w.add(Finding::Problem, p.id, p.name + " is too far from " + router->name + ".", "It does not hear it any more.");
+                f->fix = Finding::Set, f->key = "metres", f->value = 5.0, f->offer = "Bring it nearer";
+            }
+            continue;
+        }
+        if (!in && s->wish.on && s->vain != Air::Link::Off) {
+            const std::string &name = s->wish.name, &word = s->wish.word;
+            const Air::Station* far_ = nullptr;  // one that has such a network, but cannot be heard
+            for (const auto& [id, q] : air.stations())
+                if (id != p.id && q->on && q->cell == name && air.dbm(p.id, id) < kHearing) far_ = q.get();
+            const size_t      line = router ? router->text.find('\n') : 0;
+            const std::string cell = router ? router->text.substr(0, line) : "", key = router && line != std::string::npos ? router->text.substr(line + 1) : "";
+            if (s->vain == Air::Link::WrongWord) {
+                std::string text = p.text, right = key;
+                for (const auto& [id, q] : air.stations())
+                    if (q->on && q->cell == name) right = q->word;
+                Finding& f = w.add(Finding::Problem, p.id, p.name + " has a wrong password for " + within(name) + ".", word.empty() ? "Its program gives none, and the network has one." : "Its program says " + within(word) + ".");
+                if (reword(text, word, right)) f.fix = Finding::Text, f.key = text, f.offer = "Write " + within(right) + " there";
+                else f.why += " The right one is " + within(right) + ".";
+            } else if (router && router->get("on") < 0.5 && cell == name) {
+                Finding& f = w.add(Finding::Problem, p.id, p.name + " looks for the network " + within(name) + ", and " + router->name + " is switched off.", "It joins the network as soon as that is on.");
+                f.fix = Finding::Set, f.other = router->id, f.key = "on", f.value = 1.0, f.offer = "Switch it on";
+            } else if (far_) {
+                Finding& f = w.add(Finding::Problem, p.id, p.name + " is too far from " + far_->part + ".", "It does not hear the network " + within(name) + " any more.");
+                f.fix = Finding::Set, f.key = "metres", f.value = 5.0, f.offer = "Bring it nearer";
+            } else {
+                Finding&    f    = w.add(Finding::Problem, p.id, p.name + " looks for the network " + within(name) + ", and there is none of that name.", router ? "The router " + router->name + " calls it " + within(cell) + "." : "A Wi-Fi router makes one.");
+                std::string text = p.text;
+                if (!router) f.fix = Finding::Router, f.key = name + "\n" + word, f.offer = "Put a router there";
+                else if (reword(text, name, cell)) reword(text, word, key), f.fix = Finding::Text, f.key = text, f.offer = "Write " + within(cell) + " into the program";
+                else if (air.guests(router->id).empty()) f.fix = Finding::Text, f.other = router->id, f.key = name + "\n" + word, f.offer = "Call it " + within(name);
+            }
+        }
+        if (in)
+            for (const int k : air.guests(s->is.cell))
+                if (k > p.id && air.find(k)->is.ip == s->is.ip)
+                    w.add(Finding::Problem, p.id, p.name + " and " + air.find(k)->part + " have the same address, " + addressText(s->is.ip) + ".", "Their programs insist on it. Every device needs one of its own.");
+    }
+    // What was called in vain lately, and not answered since.
+    std::set<std::pair<int, int>> done;  // who called, and at which port (0: a name)
+    const std::deque<Saying>&     all = air.said();
+    for (size_t i = all.size(); i-- > 0 && all[i].at > l.time() - 12.0;) {
+        const Saying& s   = all[i];
+        const int     who = s.kind == 'X' ? s.to : s.from;  // (the router tells one that nobody has the name)
+        if ((s.kind != 'C' && s.kind != 'R' && s.kind != 'X') || !done.insert({who, s.kind == 'X' ? 0 : s.port}).second || s.kind == 'C') continue;
+        const Air::Station *const from = air.find(who), *const to = s.kind == 'R' && s.to ? air.find(s.to) : nullptr;
+        if (!from || m.s.part(who) < 0 || from->is.link != Air::Link::On) continue;
+        if (s.kind == 'X') {
+            const bool  outside = s.bytes.find('.') != std::string::npos && (s.bytes.size() < 6 || s.bytes.compare(s.bytes.size() - 6, 6, ".local") != 0);
+            std::string there;
+            for (const int k : air.guests(from->is.cell))
+                if (k != who && !air.find(k)->local.empty()) there += (there.empty() ? "" : ", ") + air.find(k)->local + ".local (" + air.find(k)->part + ")";
+            w.add(Finding::Warning, who, from->part + " asks for " + within(s.bytes) + ", and nobody is called so.",
+                  outside ? "There is no internet behind the lab's router: its boards only reach each other." : there.empty() ? "Nobody else in this network tells a name." : "There " + std::string(there.find(',') == std::string::npos ? "is " : "are ") + there + ".");
+        } else if (!to) {
+            const std::vector<int> others = air.guests(from->is.cell);
+            if (std::any_of(others.begin(), others.end(), [&](int k) { return addressText(air.find(k)->is.ip) == s.bytes; })) continue;  // (it was not there yet)
+            std::string there;
+            for (const int k : others)
+                if (k != who) there += (there.empty() ? "" : ", ") + air.find(k)->part + " has " + addressText(air.find(k)->is.ip);
+            w.add(Finding::Warning, s.from, from->part + " calls " + s.bytes + ", and nobody has this address.", there.empty() ? "Nobody else is in this network." : there + ".");
+        } else if (to->router && s.port == 1883) {
+            Finding& f = w.add(Finding::Problem, s.from, from->part + " wants to talk MQTT, and " + to->part + " has no broker.", "A broker hands on the messages.");
+            f.fix = Finding::Set, f.other = s.to, f.key = "broker", f.value = 1.0, f.offer = "Let " + to->part + " have one";
+        } else if (!s.bytes.empty()) {
+            w.add(Finding::Problem, s.to, to->part + " answers at port " + std::to_string(s.port) + " only to itself.", from->part + " calls there and is refused. The program of " + to->part + " has to listen at 0.0.0.0, not at 127.0.0.1. With Flask: app.run(host=\"0.0.0.0\").");
+        } else {
+            const std::vector<int> doors = air.listening(s.to);
+            std::string            there;
+            for (size_t k = 0; k < doors.size() && k < 5; ++k) there += (k ? ", " : "") + std::to_string(doors[k]);
+            w.add(Finding::Warning, s.from, from->part + " calls " + to->part + " at port " + std::to_string(s.port) + ", and nobody answers there.",
+                  there.empty() ? to->part + " answers at no port." : to->part + " answers at port " + there + ".");
+        }
     }
 }
 
@@ -1093,6 +1208,20 @@ bool camera(Sheet& s, Spot at, double kind) {
     return false;
 }
 
+// A Wi-Fi router beside this part: above it if there is room, else somewhere near.
+bool router(Sheet& s, const Part& by, const std::string& words) {
+    Part       p = makePart(Is::Router);
+    if (!words.empty()) p.text = words;
+    const Rect b = s.box(by);
+    for (const Spot& c : around({static_cast<int>(std::lround(0.5 * (b.x0 + b.x1))), static_cast<int>(std::lround(b.y0)) - 8}, 60)) {
+        p.at = c;
+        if (!room(s, p, 0)) continue;
+        s.add(p), s.tidy();
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::vector<Finding> review(const Live& l) {
@@ -1103,7 +1232,7 @@ std::vector<Finding> review(const Live& l) {
     drawing(m, w);
     cameras(m, w);
     buses(m, w);
-    if (l.error().empty() || l.time() > 0.0) modules(m, w), talks(m, w);
+    if (l.error().empty() || l.time() > 0.0) modules(m, w), talks(m, w), radios(m, w);
     std::stable_sort(w.all.begin(), w.all.end(), [](const Finding& a, const Finding& b) { return a.level > b.level; });
     return std::move(w.all);
 }
@@ -1134,6 +1263,13 @@ bool mend(Sheet& s, const Finding& f, std::string& error) {
         case Finding::Turn: p.turn = (p.turn + 2) & 3, s.tidy(), done = true; break;
         case Finding::Ground: done = f.pin >= 0 && ground(s, p.pin(f.pin)); break;
         case Finding::Camera: done = f.pin >= 0 && camera(s, p.pin(f.pin), f.value); break;
+        case Finding::Router: done = router(s, p, f.key); break;
+        case Finding::Text: {
+            const int o = f.other ? s.part(f.other) : i;
+            done        = o >= 0;
+            if (done) s.parts[static_cast<size_t>(o)].text = f.key;
+            break;
+        }
         case Finding::Ribbon: {
             const int o = s.part(f.other);
             done        = f.pin >= 0 && o >= 0 && f.pin2 >= 0 && f.pin2 < static_cast<int>(s.parts[static_cast<size_t>(o)].kind().pins.size()) && lead(s, p.pin(f.pin), s.parts[static_cast<size_t>(o)].pin(f.pin2));
