@@ -144,6 +144,7 @@ Board raspberry(Is is, const char* key, const char* name, const char* brief, con
     b.pace.figure = 1.2e-9;
     b.room = 64000000;  // (as much of its SD card as this program can spare)
     b.real = {1.95e-7, 4, 4e9};
+    b.radio.maker = 0xDCA632, b.radio.voice = {12e6, 5e-4, 131072, 0.0, 3.0, false, 1000, 1000, 0.0};
     return b;
 }
 
@@ -154,12 +155,14 @@ std::vector<Board> makeBoards() {
     {
         Board b = raspberry(Is::Pi5, "pi5", "Raspberry Pi 5", "40 pins, 3.3 V, Python", kHeader);
         b.usbAmps = 5.0, b.draws = 0.8, b.real = {8.5e-8, 4, 8e9}, b.pace.figure = 4e-10;
+        b.radio.maker = 0x2CCF67, b.radio.voice.rate = 25e6, b.radio.voice.delay = 4e-4;
         all.push_back(b);
     }
     all.push_back(raspberry(Is::Pi4, "pi4", "Raspberry Pi 4", "40 pins, 3.3 V, Python", kHeader));
     {
         Board b = raspberry(Is::PiZero, "pizero", "Raspberry Pi Zero 2 W", "40 pins, 3.3 V, Python, small", kHeader);
         b.usbAmps = 2.0, b.draws = 0.35, b.rises = 1.4, b.falls = 1.1, b.pace.instruction = 5e-7, b.real = {6e-7, 4, 5e8}, b.pace.figure = 3e-9;
+        b.radio.maker = 0xB827EB, b.radio.voice.rate = 4.5e6, b.radio.voice.delay = 8e-4;
         all.push_back(b);
     }
     {
@@ -179,6 +182,13 @@ std::vector<Board> makeBoards() {
         b.hertz  = 1000.0;
         b.pace   = {1e-6, 1.5e-6, 5e-6, 32, 16, 16, 3.3, 0.0};
         b.pace.heap = 233e3, b.pace.figure = 7e-7;  // (numbers with a point are reckoned by a program there: 70 cycles)
+        all.push_back(b);
+        // The same board with a chip for Wi-Fi. Its LED hangs on that chip and has no number, only a name.
+        b.is = Is::PicoW, b.key = "picow", b.name = "Raspberry Pi Pico W", b.brief = "a Pico with Wi-Fi, MicroPython or C++";
+        b.about = "A Pico with Wi-Fi: its program joins the network of a Wi-Fi router with the module network, or WiFi.h in C++. Its LED hangs on the Wi-Fi chip: it is Pin(\"LED\") or LED_BUILTIN, not GP25. Three of its pins (GP26 to "
+                  "GP28) measure voltages from 0 to 3.3 V with 12 bits, and every pin can make a PWM signal. VSYS takes 1.8 to 5.5 V. 5 V at a pin destroy it.";
+        b.inside = {25, 63}, b.led = 63, b.pace.heap = 190e3;
+        b.radio.maker = 0x28CDC1, b.radio.voice = {6e5, 1.5e-3, 11680, 2.6, 3.0, true, 8, 8, 0.2}, b.radio.hears = 0.04, b.radio.sends = 0.2;
         all.push_back(b);
     }
     {
@@ -210,7 +220,7 @@ std::vector<Board> makeBoards() {
         Board b;
         b.is = Is::Esp32, b.key = "esp32", b.name = "ESP32 DevKit", b.brief = "240 MHz, 3.3 V, MicroPython or C++", b.letter = "ESP";
         b.about    = "Quick, with many analog inputs (12 bits, not quite straight: below 0.1 V they read 0) and two real analog outputs, D25 and D26. The pins work with 3.3 V. VP, VN, D34 and D35 can only be inputs, without pull-ups. "
-                     "(Its Wi-Fi is not simulated.)";
+                     "It has Wi-Fi: with a Wi-Fi router on the sheet it can serve web pages and talk to other boards.";
         b.language = Language::MicroPython, b.both = true, b.starter = kEspBlink, b.other = kArduinoBlink, b.room = 2000000;
         column(b, "EN VP=36 VN=39 D34=34 D35=35 D32=32 D33=33 D25/DAC=25 D26/DAC=26 D27=27 D14=14 D12=12 D13=13 GND VIN", -8, -7, 0, 0);
         column(b, "D23/MOSI=23 D22/SCL=22 TX0=1 RX0=3 D21/SDA=21 D19/MISO=19 D18/SCK=18 D5/CS=5 TX2=17 RX2=16 D4=4 D2=2 D15=15 GND 3V3", 8, -7, 0, 0);
@@ -218,11 +228,12 @@ std::vector<Board> makeBoards() {
             if (p.name == "VIN") p.foot = Foot::Five;  // (it lies behind the diode of the USB socket)
         b.led = 2, b.usbOut = 1, b.adc = {36, 39, 34, 35, 32, 33, 25, 26, 27, 14, 12, 13, 4, 2, 15}, b.dac = {25, 26}, b.inputs = {34, 35, 36, 39};
         b.rises = 1.9, b.falls = 1.4, b.ohms = 20.0, b.pull = 45e3, b.pinAmps = 0.020, b.pinMost = 0.040, b.allAmps = 1.200;
-        b.usbAmps = 0.5, b.usbVolts = 4.7, b.draws = 0.06, b.brown = 2.43, b.most5 = 12.5;
+        b.usbAmps = 0.5, b.usbVolts = 4.7, b.draws = 0.06, b.asleep = 0.009, b.brown = 2.43, b.most5 = 12.5;
         b.second = {3.3, 0.8, 0.05, 0.0, 1.15, false};
         b.hertz  = 1000.0;
         b.pace   = {6e-7, 8e-7, 6e-5, 32, 16, 12, 3.3, 0.0};
         b.pace.heap = 160e3, b.pace.figure = 1e-7;
+        b.radio.maker = 0x246F28, b.radio.voice = {1.2e6, 1.2e-3, 5744, 1.8, 3.0, true, 6, 16, 0.05}, b.radio.hears = 0.05, b.radio.sends = 0.13;
         all.push_back(b);
         // The same chip on a small board with a connector for a camera, 4 MB of memory more, and a white LED that is bright enough for pictures.
         b.is = Is::EspCam, b.key = "esp32cam", b.name = "ESP32-CAM", b.brief = "ESP32 with a connector for a camera", b.letter = "ESP";
@@ -236,7 +247,7 @@ std::vector<Board> makeBoards() {
         for (HeaderPin& p : b.pins)
             if (p.name == "VCC") p.foot = Foot::Three;  // (a bridge of solder on the board chooses: 3.3 V, as it is sold)
         b.inside = {33}, b.led = 33, b.sinks = true, b.flash = 4, b.flashAmps = 0.13, b.adc = {12, 13, 14, 15, 2, 4, 0}, b.dac = {}, b.inputs = {};
-        b.draws = 0.08, b.pace.extra = 4192123.0, b.pace.heap = 4.1e6;
+        b.draws = 0.08, b.asleep = 0.006, b.pace.extra = 4192123.0, b.pace.heap = 4.1e6;
         all.push_back(b);
     }
     return all;
@@ -348,6 +359,7 @@ public:
     Language     language = Language::Python;
     double       rate     = 0.0;
     Line         lines[64];
+    Line         meant[64];    // what the program wants of those that are held (Origin::frozen)
     int          foot[64];     // the terminal of a GPIO that something is connected to, or -1
     int          ground = 0, rail = 0;  // the terminals of the ground and of the logic's supply
     int          aref = -1;             // that of AREF, if something is connected to it
@@ -379,6 +391,13 @@ public:
     std::string      kinds;           // which ones they were when there were any
     bool             asked = false;   // the program has looked for them
     double           films  = 0.0;    // A: that they need now
+    double           wants  = 1.0;    // the share of its usual current that the processor needs
+    bool             asleep = false;  // deeply: the program is over, and begins anew as soon as something wakes it
+    Slumber          slumber;
+    Air*             around = nullptr;  // the network, if it has a radio
+    const Air::Station* known = nullptr;  // as whom it is known there
+    int              sending = 0;     // its radio is
+    bool             ended = false;   // the network has been told that the program is over
 
     // A program is translated only when its board gets power, or when somebody asks for it: whenever a circuit is
     // changed, its boards are made anew, and most of these take over the program that is running.
@@ -392,7 +411,7 @@ public:
         waits            = false;
         Pace pace        = board.pace;
         pace.instruction = rate;
-        pace.board       = board.is == Is::Nano ? "NANO" : isEsp(board.is) ? "ESP32" : board.is == Is::Pico ? "PICO" : board.is == Is::Pi5 ? "PI5" : board.is == Is::Pi4 ? "PI4" : board.is == Is::PiZero ? "PIZERO" : "UNO";
+        pace.board       = board.is == Is::Nano ? "NANO" : isEsp(board.is) ? "ESP32" : isPico(board.is) ? "PICO" : board.is == Is::Pi5 ? "PI5" : board.is == Is::Pi4 ? "PI4" : board.is == Is::PiZero ? "PIZERO" : "UNO";
         if (language == Language::Arduino && board.language != Language::Arduino) pace.instruction *= 0.05, pace.pin *= 0.2, pace.pwmBits = 8, pace.adcBits = isEsp(board.is) ? 12 : 10;  // (C++ is quicker)
         if (chip && board.fixed > 0.0) {
             bad  = {0, "its program is to run in a real Python, and that only the lab itself can start"};
@@ -405,9 +424,10 @@ public:
         if (good || !chip) asks = false;
     }
     void quiet() {  // the pins as they are without a program
-        acts.clear(), dues.clear(), said.clear(), anew = false, films = 0.0;
+        acts.clear(), dues.clear(), said.clear(), anew = asleep = false, films = 0.0, wants = 1.0;
         for (Ear& e : ears) e.quiet();
         for (int g = 0; g < 64; ++g) {
+            if (origin().frozen >> g & 1) continue;
             Line fresh;
             fresh.pull = usual(g), fresh.dead = lines[g].dead, fresh.hurt = lines[g].hurt, fresh.state = lines[g].state;
             lines[g] = fresh;
@@ -546,6 +566,48 @@ public:
     void reboot(double at) override {
         later(at, at, [this] { anew = true; });
     }
+    void slumbers(double at, const Slumber& s) override {
+        later(at, at, [this, s] {
+            quiet(), asleep = true, slumber = s;
+            for (int g = 0; g < 64; ++g)
+                if ((s.up | s.down) & ~origin().frozen & 1ull << g) lines[g].pull = s.up >> g & 1 ? Up : Down;
+            if (s.until < kNever) expect(s.until, [this] { wake(4, 0); });
+        });
+    }
+    void needs(double share, double at) override {
+        later(at, at, [this, share] { wants = share; });
+    }
+    void freeze(int g, bool on, double at) override {
+        if (beyond(g)) return;
+        later(at, at, [this, g, on, at] {
+            if (on) origin().frozen |= 1ull << g, meant[g] = lines[g];
+            else if (origin().frozen >> g & 1) origin().frozen &= ~(1ull << g), put(meant[g], g, at);
+        });
+    }
+    void wake(int what, std::uint64_t which) { anew = true, asleep = false, origin().cause = 8, origin().woke = what, origin().pins = which; }
+    // Does a pin wake it? high: what is at a GPIO now
+    template <class High>
+    void feels(High high) {
+        if (slumber.pin >= 0 && high(slumber.pin) == slumber.high) return wake(2, 1ull << slumber.pin);
+        std::uint64_t is = 0;
+        for (int g = 0; g < 64; ++g)
+            if (slumber.several >> g & 1 && high(g)) is |= 1ull << g;
+        if (slumber.several && (slumber.any ? is != 0 : is == 0)) wake(3, slumber.any ? is : slumber.several);
+    }
+    Air*    air() override { return around; }
+    int     station() const override { return part; }
+    bool    arrives(double t) override { return around && around->soonest() <= t && around->next(part, t); }
+    bool    surely(double t) override { return !around || around->reach(part, t); }
+    double  waves() const { return !known || !known->tunes ? 0.0 : board.radio.hears + (sending > 0 ? board.radio.sends : 0.0); }  // A
+    // Its program is over, and with it all that it had to say to others; all: the computer is off or begins anew, and its radio with it.
+    void    hush(double t, bool all) {
+        sending = 0, ended = true;
+        if (around) around->quiet(part, t, all);
+    }
+    void    begins(double t, bool all) {
+        hush(t, all), ended = false;
+        if (around) around->power(part, t);
+    }
     Camera* camera(int which) override { return asked = true, which >= 0 && which < static_cast<int>(cameras.size()) ? cameras[static_cast<size_t>(which)] : nullptr; }
     void    streams(double amps, double at) override {
         later(at, at, [this, amps] { films = amps; });
@@ -628,6 +690,12 @@ public:
     }
     bool follow(bool s, double v) const { return s ? v >= board.falls : v > board.rises; }
 
+    void expect(double at, std::function<void()> what) {
+        auto after = dues.begin();
+        while (after != dues.end() && after->at <= at) ++after;
+        dues.insert(after, {at, std::move(what)});
+    }
+
 private:
     Pull usual(int g) const { return g <= board.pullsUp ? Up : g <= board.pullsDown ? Down : None; }
     Line latest(int g) const {
@@ -644,11 +712,6 @@ private:
         auto after = acts.end();
         while (after != acts.begin() && std::prev(after)->at > a.at) --after;
         acts.insert(after, std::move(a));
-    }
-    void expect(double at, std::function<void()> what) {
-        auto after = dues.begin();
-        while (after != dues.end() && after->at <= at) ++after;
-        dues.insert(after, {at, std::move(what)});
     }
     bool alone(const Line& l, double t) const {  // a pin that nothing is connected to
         if (l.mode == PinLook::Pwm) {
@@ -735,7 +798,7 @@ public:
             x[k] = h.foot == Foot::Five || h.foot == Foot::Enable ? five : h.foot == Foot::Three ? three : h.foot == Foot::Reset || h.foot == Foot::Reference || h.foot == Foot::Rail ? logic : 0.0;
             if (h.gpio >= 0 && brain_->lines[h.gpio].pull == PinHost::Up) x[k] = logic;
         }
-        x[pins] = 0.0, x[pins + 1] = b_.is == Is::Pico ? five : 0.0, x[pins + 2] = five, x[pins + 3] = three;
+        x[pins] = 0.0, x[pins + 1] = isPico(b_.is) ? five : 0.0, x[pins + 2] = five, x[pins + 3] = three;
     }
 
     void load(Load& c) override {
@@ -743,7 +806,7 @@ public:
         const double earth = usb_ > 0.0 ? 1e-9 : 1e-10, leak = anchored_ ? 1.0 : 1e-9;
         c.f[G] += leak * c.v(G), c.g[s_[0][0]] += leak;
         c.q[G] += earth * c.v(G), c.c[s_[0][0]] += earth;
-        const bool pico = b_.is == Is::Pico;
+        const bool pico = isPico(b_.is);
         // USB: 5 V behind the cable's resistance; no current flows back into it, and no more than it can give.
         const int socket = pico ? 1 : 2;
         if (usb_ > 0.0) regulated(c, {usb_ * c.source, b_.usbAmps, b_.usbOhms, 0.0, 0.0, false}, -1, socket);
@@ -759,7 +822,7 @@ public:
         double g;
         for (int r : {2, 3}) {
             // What it needs itself: an Uno from 5 V, a Raspberry Pi most of it from 5 V, the others from 3.3 V.
-            const double some = b_.logic > 4.0 ? (r == 2 ? 1.0 : 0.0) : b_.fixed > 0.0 ? (r == 2 ? 0.75 : 0.3) : r == 2 ? 0.0 : 1.0, own = some * draws_ + (r == 3 ? brain_->films + flash() * b_.flashAmps : 0.0);
+            const double some = b_.logic > 4.0 ? (r == 2 ? 1.0 : 0.0) : b_.fixed > 0.0 ? (r == 2 ? 0.75 : 0.3) : r == 2 ? 0.0 : 1.0, own = some * (brain_->asleep ? std::min(b_.asleep, draws_) : draws_ - (1.0 - brain_->wants) * std::max(0.0, draws_ - b_.asleep)) + (r == 3 ? brain_->films + brain_->waves() + flash() * b_.flashAmps : 0.0);
             c.current(G + r, G, own * level(c.v(G + r, G) / 1.5, g)), c.slope(quad(r, 0), own * g / 1.5);
             const double farads = r == 2 ? (b_.fixed > 0.0 ? 2.2e-4 : 4.7e-5) : 2.2e-5;
             c.charge(G + r, G, farads * c.v(G + r, G)), c.capacity(quad(r, 0), farads);
@@ -820,6 +883,7 @@ public:
             if (f.gpio >= 0) t = std::min(t, brain_->lines[f.gpio].due);
         return brain_->dues.empty() ? t : std::min(t, brain_->dues.front().at);
     }
+    double longestStep() const override { return on_ && brain_->around ? brain_->around->longest() : kNever; }
     double slack() const override { return 1e-8; }
     double crossing(const View& v) override {
         double t = v.passes(logic_, G, on_ ? b_.brown : b_.brown + 0.15, !on_);
@@ -838,6 +902,10 @@ public:
             const int g = m.acts[done].gpio;
             if (g < 0) continue;
             const auto was = m.lines[g].drives();
+            if (m.origin().frozen >> g & 1) {
+                m.meant[g] = m.acts[done].line;
+                continue;
+            }
             m.put(m.acts[done].line, g, v.t1);
             if (m.foot[g] >= 0 && m.lines[g].drives() != was) jump = true, jumped = 2 * g + 1 + m.lines[g].high;
         }
@@ -851,10 +919,15 @@ public:
         m.view = v;
         for (int k = 0; k < 4; ++k) m.listen(k, v.t1, false);
         m.view = View{};
+        if (m.asleep) {
+            if (m.around && !m.ended) m.hush(v.t1, true);
+            m.feels([&](int g) { return m.foot[g] >= 0 ? v.v(m.foot[g], G) > (m.lines[g].state ? b_.falls : b_.rises) : m.lines[g].pull == PinHost::Up; });
+        }
         if (m.anew) {
             const std::string said = m.program.printed();
             const long long   all  = m.program.printedInAll();
             m.restart(), m.ready(), m.quiet(), m.program.goesOn(said, all);
+            m.begins(v.t1, true);
             m.program.start(v.t1 + boot_);
             jump = true;
         }
@@ -873,16 +946,25 @@ public:
             if (f.foot == Foot::Enable) enabled = v.v(f.pin, G) > (enabled_ ? 0.9 : 1.5);
         }
         if (enabled != enabled_) enabled_ = enabled, jump = true;
-        if (usb_ > 0.0) usb = given(v.v(b_.is == Is::Pico ? In : Five, G)) * usb_;
+        if (usb_ > 0.0) usb = given(v.v(isPico(b_.is) ? In : Five, G)) * usb_;
         const bool power = !burnt && logic > (on_ ? b_.brown : b_.brown + 0.15);
         if (on_ && (!power || (held && !held_))) {
             if (!power) ++fell_;
-            m.quiet();
+            if (!power) m.program.keeps();
+            if (power) m.origin() = {};
+            else m.origin().cause = 9, m.origin().woke = 0, m.origin().frozen = 0;
+            m.quiet(), m.hush(v.t1, true);
             jump = true;
         }
+        if (!power && m.origin().cause == 9 && logic < 1.0) m.origin() = {};  // (the memory that stays in a sleep forgets, too)
         if (power && !held && (!on_ || held_ || fresh_)) {
+            const bool        weak = !fresh_ && m.origin().cause == 9;  // (who watches its serial port has seen what it printed before)
+            const std::string said = weak ? m.program.printed() : std::string();
+            const long long   all  = weak ? m.program.printedInAll() : 0;
             if (!fresh_) m.restart();
             m.ready();
+            if (weak) m.program.goesOn(said, all);
+            m.begins(v.t1, !on_ || held_ || b_.fixed <= 0.0);  // (a Raspberry Pi stays in its network while its programs come and go)
             m.program.start(v.t1 + boot_);
             fresh_ = false;
         }
@@ -914,7 +996,7 @@ public:
         strain_ = over > 1.0 ? strain_ + dt / 0.02 * over * over : std::max(0.0, strain_ - dt);
         if (strain_ > 1.0 && !burnt) {
             burn(three > 4.2 ? "The computer is destroyed: " + showValue(three, "V", 2) + " on its 3.3 V supply." : "The computer is destroyed: " + showValue(five, "V", 3) + " on its 5 V supply.");
-            m.quiet();
+            m.quiet(), m.hush(v.t1, true);
             for (Line& l : m.lines) l.dead = true;
             on_ = false, jump = true;
         }
@@ -970,6 +1052,18 @@ public:
         return brain_->asked && (again(), true);
     }
 
+    void tunes(Air& air, double t) override {
+        Brain& m = *brain_;
+        m.part = part, m.around = nullptr, m.known = nullptr;
+        if (!b_.radio.maker) return;
+        Air::Station& s = air.station(part);
+        m.around = &air, m.known = &s;
+        s.clock = [this] { return clock(); };
+        s.wakes = [&m](double at) { m.program.stir(at); };
+        s.sends = [&m](double from, double until) { m.expect(from, [&m] { ++m.sending; }), m.expect(until, [&m] { m.sending -= m.sending > 0; }); };
+        if (on_ && !s.on) air.power(part, t);
+    }
+
     // ---- The program goes on
     double run(const View& v, double until) override {
         Brain& m = *brain_;
@@ -978,6 +1072,7 @@ public:
         m.view = v;
         m.program.run(until);
         m.view = View{};
+        if (!m.ended && m.program.over()) m.hush(until, false);
         return !m.acts.empty() ? m.acts.front().at : m.program.halts() ? m.program.clock() : kNever;
     }
     double clock() const override { return on_ && brain_->good ? brain_->program.clock() : kNever; }
@@ -993,7 +1088,8 @@ public:
         brain_->doors = doors, brain_->part = part;
         if (brain_->chip && b_.fixed > 0.0) brain_->restart();
     }
-    void               again() override { brain_->restart(), brain_->quiet(), fresh_ = true; }
+    void               again() override { brain_->restart(), brain_->origin() = {}, brain_->quiet(), fresh_ = true; }
+    double             asleep() const override { return brain_->asleep ? brain_->slumber.until : -1.0; }
     const ScriptError& mistake() const override { return brain_->ready(), brain_->good ? brain_->program.mistake() : brain_->bad; }
     bool               translated() const override { return brain_->ready(), brain_->good; }
     bool               asks() const override { return brain_->ready(), !brain_->good && brain_->asks; }
@@ -1101,6 +1197,14 @@ const std::vector<Board>& boards() {
     return all;
 }
 const Board& boardOf(Is is) { return boards()[static_cast<size_t>(static_cast<int>(is) - static_cast<int>(Is::Pi5))]; }
+bool         hasRadio(Is is) { return isBoard(is) && boardOf(is).radio.maker != 0; }
+int          placeInNetwork(const Part& p) {
+    const std::string letter = p.kind().letter;
+    if (!hasRadio(p.is) || p.name.compare(0, letter.size(), letter) != 0 || p.name.size() > letter.size() + 2) return 0;
+    int n = 0;
+    for (size_t k = letter.size(); k < p.name.size(); ++k) n = p.name[k] >= '0' && p.name[k] <= '9' ? 10 * n + (p.name[k] - '0') : 100;
+    return n < 1 || n > 19 ? 0 : (isPico(p.is) ? 120 : isEsp(p.is) ? 140 : 100) + n;
+}
 
 const char* const kCodeFile = "machine code";
 bool              runsOutside(const Part& p) { return (p.is == Is::Pi5 || p.is == Is::Pi4 || p.is == Is::PiZero) && p.get("chip") > 0.5; }
@@ -1164,6 +1268,7 @@ Kind boardKind(const Board& b) {
     k.fields.push_back({"ohms", "Resistance of an output", kOhm, 5.0, 500.0, b.ohms, sLog, false, "Of the transistor that joins the pin to its supply or to ground."});
     k.fields.push_back({"boot", "Time to start", "s", 1e-3, 60.0, 0.0, sLogZero, false, "From power to the first line of the program. A real Raspberry Pi takes about 20 s."});
     k.fields.push_back({"buses", "Buses", "", 0.0, 1.0, 0.0, sChoice, false, "I\xc2\xb2" "C, SPI and serial ports are simulated edge by edge. Quick: once a conversation has gone over the wires that way, and both sides have understood each other, what follows is handed over in one go: it takes just as long, but your computer has far less to do. While a probe looks closely at a wire, every edge is a real one anyway.", "Quick|Edge by edge"});
+    if (b.radio.maker) k.fields.push_back({"metres", "Distance to the router", "m", 0.1, 1000.0, 3.0, sLog, false, "The farther it is away the weaker is the Wi-Fi: beyond 100 m it gets slow, and beyond 250 m it is gone."});
     k.fields.push_back({"rate", "Instructions per second", "", 1e5, 5e7, 1.0 / b.pace.instruction, sLog, false, "How quickly the program runs. More of them need more of your computer's time."});
     return k;
 }

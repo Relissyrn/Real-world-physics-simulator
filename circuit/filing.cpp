@@ -5,6 +5,7 @@
 //  itself writes: on the card of a Raspberry Pi, in the flash of a Pico. That stays
 //  there when the program is started again, until the circuit begins anew.
 // =============================================================================
+#include "air.hpp"
 #include "machine.hpp"
 
 #include <algorithm>
@@ -70,7 +71,10 @@ bool special(const Machine& m, const std::string& path, std::string& text) {
         return text = "MemTotal:       " + std::to_string(all) + " kB\nMemFree:        " + std::to_string(all / 9 * 7) + " kB\nMemAvailable:   " + std::to_string(all / 9 * 8) + " kB\n", true;
     }
     if (path == "/etc/os-release") return text = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nID=debian\n", true;
-    if (path == "/sys/class/net/eth0/address" || path == "/sys/class/net/wlan0/address") return text = path[15] == 'e' ? "d8:3a:dd:c1:c0:a5\n" : "d8:3a:dd:c1:c0:a6\n", true;
+    if (path == "/sys/class/net/eth0/address") return text = "d8:3a:dd:c1:c0:a5\n", true;
+    Air* const air = m.pins.air();
+    if (path == "/sys/class/net/wlan0/address") return text = (air ? macText(air->macOf(m.pins.station())) : "d8:3a:dd:c1:c0:a6") + "\n", true;
+    if (path == "/sys/class/net/wlan0/operstate") return text = air && air->station(m.pins.station()).is.link == Air::Link::On ? "up\n" : "down\n", true;
     return false;
 }
 const char* const kPlaces[] = {"/sys/class/thermal/thermal_zone0/", "/sys/firmware/devicetree/base/", "/proc/device-tree/", "/etc/", "/sys/class/net/eth0/", "/sys/class/net/wlan0/", "/sys/bus/w1/devices/"};

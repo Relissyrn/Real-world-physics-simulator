@@ -1,0 +1,22 @@
+ParseResult(scheme='http', netloc='user:pw@Host.example:8080', path='/a/b', params='p', query='x=1&y=2', fragment='frag') host.example 8080 user pw http://user:pw@Host.example:8080/a/b;p?x=1&y=2#frag SplitResult(scheme='http', netloc='user:pw@Host.example:8080', path='/a/b;p', query='x=1&y=2', fragment='frag') http://user:pw@Host.example:8080/a/b;p?x=1&y=2#frag True
+ParseResult(scheme='https', netloc='a.b', path='/c', params='', query='d', fragment='') a.b None None None https://a.b/c?d SplitResult(scheme='https', netloc='a.b', path='/c', query='d', fragment='') https://a.b/c?d True
+ParseResult(scheme='', netloc='', path='/only/path', params='', query='q', fragment='') None None None None /only/path?q SplitResult(scheme='', netloc='', path='/only/path', query='q', fragment='') /only/path?q True
+ParseResult(scheme='mqtt', netloc='broker:1883', path='', params='', query='', fragment='') broker 1883 None None mqtt://broker:1883 SplitResult(scheme='mqtt', netloc='broker:1883', path='', query='', fragment='') mqtt://broker:1883 True
+ParseResult(scheme='', netloc='', path='a/b', params='', query='', fragment='') None None None None a/b SplitResult(scheme='', netloc='', path='a/b', query='', fragment='') a/b True
+ParseResult(scheme='http', netloc='h', path='', params='', query='', fragment='') h None None None http://h SplitResult(scheme='http', netloc='h', path='', query='', fragment='') http://h True
+ParseResult(scheme='file', netloc='', path='/home/pi/x.txt', params='', query='', fragment='') None None None None file:///home/pi/x.txt SplitResult(scheme='file', netloc='', path='/home/pi/x.txt', query='', fragment='') file:///home/pi/x.txt True
+ParseResult(scheme='', netloc='net', path='/path', params='', query='', fragment='') net None None None //net/path SplitResult(scheme='', netloc='net', path='/path', query='', fragment='') //net/path True
+ParseResult(scheme='mailto', netloc='', path='a@b', params='', query='', fragment='') None None None None mailto:a@b SplitResult(scheme='mailto', netloc='', path='a@b', query='', fragment='') mailto:a@b True
+'http://a/b/c/g' 'http://a/b/c/g/' 'http://a/x' 'http://a/x' 'http://a/x?y' 'http://a/b?z=1' 'http://a/b#f' 'http://c/d' 'http://a/x' 'http://a/' 'http://z/y' 'x' 'http://a/b/c' 
+a%20b/c%26d%3De%3F%C3%BC~ a%2Fb a+b%2Fc%2Bd a b/cü%zz%4 a b+ %00%FF x+y
+a=1&b=x+y&c=%C3%BC%26 a=1&a=2 a=%5B1%2C+2%5D
+{'a': ['1', '3'], 'b': ['2']} [('a', '1'), ('b', ' x y')] {'a': [''], 'b': ['1']}
+&lt;a href=&#x27;x&#x27;&gt;&quot;&amp;&quot;&lt;/a&gt; <b> &amp; AB °C &nosuch; & x
+192.168.1.10 IPv4Address('192.168.1.10') 192.168.1.15 True 3232235786 True False True [IPv4Address('192.168.1.1'), IPv4Address('192.168.1.2'), IPv4Address('192.168.1.3'), IPv4Address('192.168.1.4'), IPv4Address('192.168.1.5'), IPv4Address('192.168.1.6')] 255.255.255.248 192.168.1.7 8 192.168.1.1 192.168.1.7 b'\xc0\xa8\x01\n' False True
+ValueError: '300.1.1.1' does not appear to be an IPv4 or IPv6 address
+ValueError: '1.2.3' does not appear to be an IPv4 or IPv6 address
+ValueError: 'a.b.c.d' does not appear to be an IPv4 or IPv6 address
+192.168.1.5/24 has host bits set
+192.168.1.0/24 [IPv4Network('10.0.0.0/31'), IPv4Network('10.0.0.2/31')]
+200 <HTTPStatus.NOT_FOUND: 404> True Not Found 201 201
+('image/png', None) ('text/html', None) (None, None)

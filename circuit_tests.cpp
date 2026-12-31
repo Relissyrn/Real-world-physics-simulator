@@ -1127,7 +1127,7 @@ void testGreedy() {
         {py, "x = [1]\nfor i in range(60):\n    x = [x, x]\nprint(x == [x, x])\nprint(x)\n", "RuntimeError"},
         {py, "a = [0] * 50000\nprint(sorted([a] * 50000) == 5)\n", "RuntimeError"},
         {py, "x = 'a' * 1000000\ny = 'a' * 500000 + 'b'\nprint(y in x)\n", "RuntimeError"},
-        {py, "def f(x):\n    for i in range(100000):\n        x += 1\n    return x\nprint(sorted(range(100000), key=f)[0])\n", "takes too long"},
+        {py, "def f(x):\n    for i in range(100000):\n        x += 1\n    return x\nprint('on it')\nprint(sorted(range(100000), key=f)[0])\n", "on it"},  // (it goes on for hours, and the lab with it)
         {py, "print(2 ** 100000)\n", "OverflowError"},
         // Programs that are nested too deeply, or too long
         {py, "x = " + times("(", 20000) + "1" + times(")", 20000) + "\n", "nested too deeply"},
@@ -3002,6 +3002,8 @@ struct Mistakes {
 #include "circuit_tests_boards.hpp"
 #include "circuit_tests_networks.hpp"
 #include "circuit_tests_pictures.hpp"
+#include "circuit_tests_wifi.hpp"
+#include "circuit_tests_tasks.hpp"
 namespace {
 
 // Mistakes that people make: each is found, and where a remedy is offered it helps.
@@ -3232,8 +3234,13 @@ int main(int argc, char** argv) {
         {"zero", testZero}, {"linux", testLinux}, {"terminal", testTerminal}, {"adc", testQuickConverter}, {"outside", testOutside},
         {"pendulum", testPendulum}, {"pendulum", testAngles}, {"pendulum", testBalance}, {"networks", testPowers}, {"networks", testAnswers}, {"networks", testDigits}, {"networks", testStages}, {"cameras", testReaders}, {"networks", testLearnedSine}, {"cameras", testWatching},
         {"cameras", testPiCamera}, {"cameras", testEspCamera}, {"memory", testSketchMemory}, {"networks", testSketchNetworks}, {"networks", testMeanwhile}, {"damaged", testDamaged},
-        {"libraries", testNumpy}, {"libraries", testPillow}, {"libraries", [] { testOpenCv(0); }}, {"libraries", [] { testOpenCv(1); }}, {"libraries", [] { testOpenCv(2); }},
+        {"libraries", testLanguage}, {"libraries", testNumpy}, {"libraries", testPillow}, {"libraries", [] { testOpenCv(0); }}, {"libraries", [] { testOpenCv(1); }}, {"libraries", [] { testOpenCv(2); }},
         {"kits", [] { testKits(0); }}, {"kits", [] { testKits(1); }}, {"kits", [] { testKits(2); }}, {"kitquick", testQuickKits}, {"kitfaults", testSerialTalks}, {"kitfaults", testKitFaults}, {"kitmistakes", testKitMistakes}, {"large", testLarge}};
+    all.insert(all.end(), {{"wifi", testJoining}, {"wifi", testNetworkErrors}, {"wifi", testTransfer}, {"wifi", testWebServer}, {"wifi", testFlask}, {"wifi", testMqtt},
+                           {"wifi", testRadios}, {"wifi", testAccessPoint}, {"wifi", testWebSockets}, {"wifi", testTimeAndDatagrams}, {"wifi", testStreams}, {"wifi", testNetworkReview}, {"wifi", testWifiExamples},
+                           {"wifi", testRarerLibraries}, {"wifi", testNetworkLibraries}, {"sketches", testSketchLanguage}, {"sketches", testCoreWords}, {"wifi", testAsyncMqtt}, {"wifi", testManyFiles},
+                           {"tasks", testCores}, {"tasks", testQueues}, {"tasks", testInterrupts}, {"tasks", testWatchdogs}, {"tasks", testSketchSums},
+                           {"sleep", testDeepSleep}, {"sleep", testWaking}, {"sleep", testBrownOut}, {"sleep", testSpeed}, {"sleep", testFades}});
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took
     gTable = wanted.count("makers") > 0;

@@ -454,6 +454,7 @@ struct Pattern : Gadget {
     std::vector<int> points;  // ... as numbers
     Pattern() : Gadget(Thing::Pattern, "Pattern") {}
     size_t bytes() const override { return points.capacity() * sizeof(int); }
+    void   empties() override { Gadget::empties(), text = Value(); }
 };
 bool textIn(const Value& v, std::string& s, bool& bytes) {
     bytes = v.is(Sort::Bytes);
@@ -512,8 +513,9 @@ U32 right(U32 x, int n) { return x >> n | x << (32 - n); }
 U64 right(U64 x, int n) { return x >> n | x << (64 - n); }
 
 // The text, a 1, noughts, and how many bits it had (in an eighth of a block): a whole number of blocks.
-std::string padded(std::string s, size_t block, bool big) {
-    const U64 bits = static_cast<U64>(s.size()) * 8;
+// ('before': so many bytes of it have already been worked in.)
+std::string padded(std::string s, size_t block, bool big, U64 before) {
+    const U64 bits = (before + static_cast<U64>(s.size())) * 8;
     s += '\x80';
     while (s.size() % block != block - block / 8) s += '\0';
     s.append(block / 8 - 8, '\0');
@@ -573,10 +575,11 @@ U64 behind(int prime, int root) {
         if (const U64 more = part | U64{1} << bit; !above(whole, more)) part = more;
     return part;
 }
+// What the hash functions do with the block that begins at 'at': it goes into their state h.
 template <class T>
-std::string sha2(const std::string& text, std::array<T, 8> h, size_t words) {
+void sha2(std::array<T, 8>& h, const std::string& s, size_t at) {
     constexpr bool   wide   = sizeof(T) == 8;
-    constexpr size_t rounds = wide ? 80 : 64, block = 16 * sizeof(T);
+    constexpr size_t rounds = wide ? 80 : 64;
     static const std::array<T, 80> k = [] {
         std::array<T, 80> all{};
         for (size_t i = 0; i < rounds; ++i) all[i] = static_cast<T>(behind(primes()[i], 3) >> (64 - 8 * sizeof(T)));
@@ -584,80 +587,92 @@ std::string sha2(const std::string& text, std::array<T, 8> h, size_t words) {
     }();
     static constexpr int r[2][12] = {{7, 18, 3, 17, 19, 10, 6, 11, 25, 2, 13, 22}, {1, 8, 7, 19, 61, 6, 14, 18, 41, 28, 34, 39}};
     const int* const     q        = r[wide ? 1 : 0];
-    const std::string    s        = padded(text, block, true);
-    for (size_t at = 0; at + block <= s.size(); at += block) {
-        std::array<T, 80> w{};
-        for (size_t i = 0; i < 16; ++i) w[i] = wordAt<T>(s, at + i * sizeof(T), true);
-        for (size_t i = 16; i < rounds; ++i)
-            w[i] = static_cast<T>(w[i - 16] + (right(w[i - 15], q[0]) ^ right(w[i - 15], q[1]) ^ w[i - 15] >> q[2]) + w[i - 7] + (right(w[i - 2], q[3]) ^ right(w[i - 2], q[4]) ^ w[i - 2] >> q[5]));
-        std::array<T, 8> v = h;
-        for (size_t i = 0; i < rounds; ++i) {
-            const T a = static_cast<T>(v[7] + (right(v[4], q[6]) ^ right(v[4], q[7]) ^ right(v[4], q[8])) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i]);
-            const T b = static_cast<T>((right(v[0], q[9]) ^ right(v[0], q[10]) ^ right(v[0], q[11])) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2])));
-            v = {static_cast<T>(a + b), v[0], v[1], v[2], static_cast<T>(v[3] + a), v[4], v[5], v[6]};
-        }
-        for (size_t i = 0; i < 8; ++i) h[i] = static_cast<T>(h[i] + v[i]);
+    std::array<T, 80>    w{};
+    for (size_t i = 0; i < 16; ++i) w[i] = wordAt<T>(s, at + i * sizeof(T), true);
+    for (size_t i = 16; i < rounds; ++i)
+        w[i] = static_cast<T>(w[i - 16] + (right(w[i - 15], q[0]) ^ right(w[i - 15], q[1]) ^ w[i - 15] >> q[2]) + w[i - 7] + (right(w[i - 2], q[3]) ^ right(w[i - 2], q[4]) ^ w[i - 2] >> q[5]));
+    std::array<T, 8> v = h;
+    for (size_t i = 0; i < rounds; ++i) {
+        const T a = static_cast<T>(v[7] + (right(v[4], q[6]) ^ right(v[4], q[7]) ^ right(v[4], q[8])) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i]);
+        const T b = static_cast<T>((right(v[0], q[9]) ^ right(v[0], q[10]) ^ right(v[0], q[11])) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2])));
+        v = {static_cast<T>(a + b), v[0], v[1], v[2], static_cast<T>(v[3] + a), v[4], v[5], v[6]};
     }
-    return written(h.data(), words, true);
+    for (size_t i = 0; i < 8; ++i) h[i] = static_cast<T>(h[i] + v[i]);
 }
 std::array<U64, 8> firstOf(size_t from) {
     std::array<U64, 8> h{};
     for (size_t i = 0; i < 8; ++i) h[i] = behind(primes()[from + i], 2);
     return h;
 }
-std::string sha1(const std::string& text) {
-    std::array<U32, 5> h = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
-    const std::string  s = padded(text, 64, true);
-    for (size_t at = 0; at < s.size(); at += 64) {
-        std::array<U32, 80> w{};
-        for (size_t i = 0; i < 80; ++i) w[i] = i < 16 ? wordAt<U32>(s, at + 4 * i, true) : left(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-        std::array<U32, 5> v = h;
-        for (size_t i = 0; i < 80; ++i) {
-            const U32 f = i < 20 ? (v[1] & v[2]) | (~v[1] & v[3]) : i < 40 || i >= 60 ? v[1] ^ v[2] ^ v[3] : (v[1] & v[2]) | (v[1] & v[3]) | (v[2] & v[3]);
-            const U32 k = i < 20 ? 0x5A827999u : i < 40 ? 0x6ED9EBA1u : i < 60 ? 0x8F1BBCDCu : 0xCA62C1D6u;
-            v = {left(v[0], 5) + f + v[4] + k + w[i], v[0], left(v[1], 30), v[2], v[3]};
-        }
-        for (size_t i = 0; i < 5; ++i) h[i] += v[i];
+void sha1(std::array<U32, 5>& h, const std::string& s, size_t at) {
+    std::array<U32, 80> w{};
+    for (size_t i = 0; i < 80; ++i) w[i] = i < 16 ? wordAt<U32>(s, at + 4 * i, true) : left(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    std::array<U32, 5> v = h;
+    for (size_t i = 0; i < 80; ++i) {
+        const U32 f = i < 20 ? (v[1] & v[2]) | (~v[1] & v[3]) : i < 40 || i >= 60 ? v[1] ^ v[2] ^ v[3] : (v[1] & v[2]) | (v[1] & v[3]) | (v[2] & v[3]);
+        const U32 k = i < 20 ? 0x5A827999u : i < 40 ? 0x6ED9EBA1u : i < 60 ? 0x8F1BBCDCu : 0xCA62C1D6u;
+        v = {left(v[0], 5) + f + v[4] + k + w[i], v[0], left(v[1], 30), v[2], v[3]};
     }
-    return written(h.data(), 5, true);
+    for (size_t i = 0; i < 5; ++i) h[i] += v[i];
 }
-std::string md5(const std::string& text) {
-    static constexpr int kTurn[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}};
-    std::array<U32, 4>   h = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u};
-    const std::string    s = padded(text, 64, false);
-    for (size_t at = 0; at < s.size(); at += 64) {
-        std::array<U32, 4> v = h;
-        for (U32 i = 0; i < 64; ++i) {
-            const U32 f = i < 16 ? (v[1] & v[2]) | (~v[1] & v[3]) : i < 32 ? (v[3] & v[1]) | (~v[3] & v[2]) : i < 48 ? v[1] ^ v[2] ^ v[3] : v[2] ^ (v[1] | ~v[3]);
-            const U32 g = i < 16 ? i : i < 32 ? (5 * i + 1) % 16 : i < 48 ? (3 * i + 5) % 16 : 7 * i % 16;
-            const U32 k = static_cast<U32>(std::floor(std::fabs(std::sin(static_cast<double>(i) + 1.0)) * 4294967296.0));
-            const U32 x = v[0] + f + k + wordAt<U32>(s, at + 4 * g, false);
-            v = {v[3], v[1] + left(x, kTurn[i / 16][i % 4]), v[1], v[2]};
+void md5(std::array<U32, 4>& h, const std::string& s, size_t at) {
+    static constexpr int              kTurn[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}};
+    static const std::array<U32, 64> k           = [] {
+        std::array<U32, 64> all{};
+        for (size_t i = 0; i < 64; ++i) all[i] = static_cast<U32>(std::floor(std::fabs(std::sin(static_cast<double>(i) + 1.0)) * 4294967296.0));
+        return all;
+    }();
+    static constexpr size_t kFirst[4] = {0, 1, 5, 0}, kNext[4] = {1, 5, 3, 7};  // (which word is next)
+    U32 a = h[0], b = h[1], c = h[2], d = h[3];
+    for (size_t part = 0; part < 4; ++part)
+        for (size_t i = 0; i < 16; ++i) {  // (in plain steps: Visual Studio's optimizer has made something wrong of a shorter form)
+            const U32 f = part == 0 ? d ^ (b & (c ^ d)) : part == 1 ? c ^ (d & (b ^ c)) : part == 2 ? b ^ c ^ d : c ^ (b | ~d);
+            const U32 x = a + f + k[16 * part + i] + wordAt<U32>(s, at + 4 * ((kFirst[part] + kNext[part] * i) % 16), false);
+            a = d, d = c, c = b, b += left(x, kTurn[part][i % 4]);
         }
-        for (size_t i = 0; i < 4; ++i) h[i] += v[i];
-    }
-    return written(h.data(), 4, false);
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d;
 }
-Did pDigest(Call& c) {  // which one, bytes
-    std::string s;
-    bool        bytes = false;
-    if (c.n < 2 || !c.pos[0].is(Sort::Str) || !textIn(c.pos[1], s, bytes) || !bytes) return c.raise("TypeError", "object supporting the buffer API required");
-    const std::string& what = static_cast<Str*>(c.pos[0].o)->s;
-    c.m.toil(40 * (s.size() + 64));
+// The state (written as bytes; none: the one that it begins with) after the whole blocks of s.
+template <class T, size_t N, class Stir>
+std::string stirred(const std::string& state, std::array<T, N> h, const std::string& s, bool big, Stir stir) {
+    if (!state.empty())
+        for (size_t i = 0; i < N; ++i) h[i] = wordAt<T>(state, i * sizeof(T), big);
+    for (size_t at = 0; at + 16 * sizeof(T) <= s.size(); at += 16 * sizeof(T)) stir(h, s, at);
+    return written(h.data(), N, big);
+}
+std::string stirred(const std::string& what, const std::string& state, const std::string& s) {
     static const std::array<U64, 8> first = firstOf(0), second = firstOf(8);  // (SHA-256 and SHA-224 begin with halves of these)
-    if (what == "sha512") return c.give(c.m.data(sha2<U64>(s, first, 8)));
-    if (what == "sha384") return c.give(c.m.data(sha2<U64>(s, second, 6)));
-    if (what == "sha256" || what == "sha224") {
-        std::array<U32, 8> h{};
-        for (size_t i = 0; i < 8; ++i) h[i] = static_cast<U32>(what == "sha256" ? first[i] >> 32 : second[i]);
-        return c.give(c.m.data(sha2<U32>(s, h, what == "sha256" ? 8 : 7)));
+    if (what == "md5") return stirred(state, std::array<U32, 4>{0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u}, s, false, md5);
+    if (what == "sha1") return stirred(state, std::array<U32, 5>{0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u}, s, true, sha1);
+    if (what == "sha512" || what == "sha384") return stirred(state, what == "sha512" ? first : second, s, true, sha2<U64>);
+    std::array<U32, 8> h{};
+    for (size_t i = 0; i < 8; ++i) h[i] = static_cast<U32>(what == "sha256" ? first[i] >> 32 : second[i]);
+    return stirred(state, h, s, true, sha2<U32>);
+}
+Did digested(Call& c, bool ends) {  // which one, bytes[, the state before them, how many bytes went into it]
+    static constexpr struct {
+        const char* name;
+        size_t      size, state, block;
+    } kAll[] = {{"md5", 16, 16, 64}, {"sha1", 20, 20, 64}, {"sha224", 28, 32, 64}, {"sha256", 32, 32, 64}, {"sha384", 48, 64, 128}, {"sha512", 64, 64, 128}};
+    std::string s, state;
+    bool        bytes = false, both = true;
+    if (c.n < 2 || !c.pos[0].is(Sort::Str) || !textIn(c.pos[1], s, bytes) || !bytes || (c.n > 2 && (!textIn(c.pos[2], state, both) || !both)))
+        return c.raise("TypeError", "object supporting the buffer API required");
+    const std::string& what   = static_cast<Str*>(c.pos[0].o)->s;
+    const long long    before = c.whole(3, nullptr, 0);
+    for (const auto& k : kAll) {
+        if (what != k.name) continue;
+        if ((!state.empty() && state.size() != k.state) || before < 0 || before % static_cast<long long>(k.block) != 0) return c.raise("ValueError", "this is no state of " + what);
+        c.m.toil(40 * (s.size() + (ends ? 64 : 0)));
+        if (!ends) return c.give(c.m.data(stirred(what, state, s)));
+        return c.give(c.m.data(stirred(what, state, padded(std::move(s), k.block, what != "md5", static_cast<U64>(before))).substr(0, k.size)));
     }
-    if (what == "sha1") return c.give(c.m.data(sha1(s)));
-    if (what == "md5") return c.give(c.m.data(md5(s)));
     return c.raise("ValueError", "unsupported hash type " + what);
 }
+Did pDigest(Call& c) { return digested(c, true); }
+Did pStir(Call& c) { return digested(c, false); }  // (whole blocks: the state after them)
 
-const std::vector<Entry> kPatterns = {{"compile", pCompile, 0, 0}, {"find", pFind, 0, 0}, {"digest", pDigest, 0, 0}};
+const std::vector<Entry> kPatterns = {{"compile", pCompile, 0, 0}, {"find", pFind, 0, 0}, {"digest", pDigest, 0, 0}, {"stir", pStir, 0, 0}};
 
 }  // namespace
 

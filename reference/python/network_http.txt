@@ -1,0 +1,49 @@
+('127.0.0.1', 8123) 8123
+200 OK application/json BaseHTTP {'path': '/json', 'query': {'a': ['1'], 'b': ['x y']}, 'agent': 'Python-urllib/', 'none': None} True
+http://127.0.0.1:8123/json?again=1 b'{"path": "/json", "query": {"again": ["1"]}, "agent": "Python-urllib/", "none": null}'
+201 b'got v=5 as application/x-www-form-urlencoded'
+201 b'got {} as application/json'
+HTTP Error 404: Nothing <here> 404 Nothing <here> <HTTPError 404: 'Nothing <here>'> True
+ConnectionRefusedError
+TimeoutError timed out
+200 OK 10 [('Transfer-Encoding', 'chunked')] b'one two\n' 250
+501 Unsupported method ('PUT')
+<Response [200]> True 200 http://127.0.0.1:8123/json?q=a+b&n=1&n=2 {'path': '/json', 'query': {'q': ['a b'], 'n': ['1', '2']}, 'agent': 'python-request', 'none': None} application/json utf-8 True
+http://127.0.0.1:8123/json?again=1 [<Response [302]>] {'again': ['1']}
+201 Created got {"a": [1, null, true]} as application/json
+got a=1&b=x+y as application/x-www-form-urlencoded True
+True True
+<Response [404]> False
+404 Client Error: Nothing <here> for url: http://127.0.0.1:8123/bad 404
+ConnectionError HTTPConnectionPool(host='127.0.0.1', port=8124): Max retries False
+ReadTimeout HTTPConnectionPool(host='127.0.0.1', port=8123): Read timed  False
+MissingSchema Invalid URL 'noscheme': No scheme supplied. Perhaps you mean True
+InvalidSchema No connection adapters were found for 'ftp://x/' True
+b'one two\nthre' [7, 250]
+Basic dTpw
+over
+False
+23
+"GET /bad HTTP/1.1" 404 -
+"GET /bad HTTP/1.1" 404 -
+"GET /chunk HTTP/1.1" 200 -
+"GET /chunk HTTP/1.1" 200 -
+"GET /chunk HTTP/1.1" 200 -
+"GET /json?a=1&b=x%20y HTTP/1.1" 200 -
+"GET /json?again=1 HTTP/1.1" 200 -
+"GET /json?again=1 HTTP/1.1" 200 -
+"GET /json?q=a+b&n=1&n=2 HTTP/1.1" 200 -
+"GET /moved HTTP/1.1" 302 -
+"GET /moved HTTP/1.1" 302 -
+"GET /slow HTTP/1.1" 200 -
+"GET /slow HTTP/1.1" 200 -
+"GET /z HTTP/1.1" 200 -
+"POST /p HTTP/1.1" 201 -
+"POST /p HTTP/1.1" 201 -
+"POST /p HTTP/1.1" 201 -
+"POST /x HTTP/1.1" 201 -
+"POST /y HTTP/1.1" 201 -
+"PUT / HTTP/1.1" 501 -
+code 404, message Nothing <here>
+code 404, message Nothing <here>
+code 501, message Unsupported method ('PUT')

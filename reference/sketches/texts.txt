@@ -1,0 +1,23 @@
+<html>
+ "quoted" \n %STATE%</html>
+a"b
+34
+x|
+123
+t123
+123
+t-5-2.5-x-100000-ff
+10754
+one
+two
+three
+value
+4
+value
+/on HTTP
+a=5, b=6!
+9
+60
+heap
+a
+bb

@@ -123,6 +123,50 @@ Did bSplit(Call& c) {
     }
     return c.give(c.m.list(std::move(v)));
 }
+Did bSplitRight(Call& c) {
+    std::string sep;
+    if (c.n < 1 || c.pos[0].isNone()) return bSplit(c);
+    if (!part(c, 0, sep)) return Did::Raise;
+    if (sep.empty()) return c.raise("ValueError", "empty separator");
+    const std::string  s    = mine(c).text();
+    long long          most = c.whole(1, "maxsplit", -1);
+    std::vector<Value> v;
+    size_t             end = s.size();
+    for (size_t at; most-- != 0 && end >= sep.size() && (at = s.rfind(sep, end - sep.size())) != std::string::npos; end = at) v.push_back(c.m.data(s.substr(at + sep.size(), end - at - sep.size()), like(mine(c))));
+    v.push_back(c.m.data(s.substr(0, end), like(mine(c))));
+    std::reverse(v.begin(), v.end());
+    return c.m.toil(s.size()), c.give(c.m.list(std::move(v)));
+}
+Did bLines(Call& c) {
+    const std::string  s    = mine(c).text();
+    const bool         keep = c.yes(0, "keepends", false);
+    std::vector<Value> v;
+    for (size_t from = 0; from < s.size();) {
+        size_t       end  = std::min(s.find_first_of("\r\n", from), s.size());
+        const size_t next = end < s.size() ? end + (s[end] == '\r' && end + 1 < s.size() && s[end + 1] == '\n' ? 2 : 1) : end;
+        v.push_back(c.m.data(s.substr(from, (keep ? next : end) - from), like(mine(c)))), from = next;
+    }
+    return c.m.toil(s.size()), c.give(c.m.list(std::move(v)));
+}
+template <bool Last>
+Did bPartition(Call& c) {
+    std::string by;
+    if (!part(c, 0, by)) return Did::Raise;
+    if (by.empty()) return c.raise("ValueError", "empty separator");
+    const std::string s    = mine(c).text();
+    const size_t      at   = Last ? s.rfind(by) : c.m.search(s, by, 0);
+    const auto        some = [&c](const std::string& x) { return c.m.data(x, like(mine(c))); };
+    if (at == std::string::npos) return c.give(c.m.list({some(Last ? "" : s), some(""), some(Last ? s : "")}, Sort::Tuple));
+    return c.give(c.m.list({some(s.substr(0, at)), some(by), some(s.substr(at + by.size()))}, Sort::Tuple));
+}
+template <bool End>
+Did bRemove(Call& c) {
+    std::string t;
+    if (!part(c, 0, t)) return Did::Raise;
+    const std::string s  = mine(c).text();
+    const bool        is = t.size() <= s.size() && s.compare(End ? s.size() - t.size() : 0, t.size(), t) == 0;
+    return c.give(c.m.data(!is ? s : End ? s.substr(0, s.size() - t.size()) : s.substr(t.size()), like(mine(c))));
+}
 Did bJoin(Call& c) {
     std::vector<Value> v;
     if (c.n != 1) return needs(c, "join() needs a list of bytes");
@@ -161,6 +205,73 @@ template <bool Digits>
 Did bIs(Call& c) {
     const std::string s = mine(c).text();
     return c.give(Value::of(!s.empty() && std::all_of(s.begin(), s.end(), [](char k) { return Digits ? k >= '0' && k <= '9' : (k | 32) >= 'a' && (k | 32) <= 'z'; })));
+}
+// The rest of what a text can do: of a row of bytes only the letters of ASCII are letters.
+bool isUp(char k) { return k >= 'A' && k <= 'Z'; }
+bool isLow(char k) { return k >= 'a' && k <= 'z'; }
+template <int What>  // 0: isalnum, 1: isascii, 2: islower, 3: isupper, 4: isspace, 5: istitle
+Did bIsMore(Call& c) {
+    const std::string s  = mine(c).text();
+    bool              ok = What == 1 || !s.empty(), word = false, any = What == 0 || What == 1 || What == 4;
+    for (const char k : s) {
+        const bool up = isUp(k), low = isLow(k);
+        switch (What) {
+            case 0: ok = ok && (up || low || (k >= '0' && k <= '9')); break;
+            case 1: ok = ok && static_cast<unsigned char>(k) < 128; break;
+            case 2: ok = ok && !up, any = any || low; break;
+            case 3: ok = ok && !low, any = any || up; break;
+            case 4: ok = ok && ((k >= '\t' && k <= '\r') || k == ' '); break;
+            default: ok = ok && (!up || !word) && (!low || word), word = up || low, any = any || word;
+        }
+    }
+    return c.give(Value::of(ok && any));
+}
+template <int What>  // 0: capitalize, 1: title, 2: swapcase
+Did bCaseMore(Call& c) {
+    std::string s    = mine(c).text();
+    bool        word = false;
+    for (char& k : s) {
+        const bool up = isUp(k), low = isLow(k);
+        if (What == 2 ? up || low : word ? up : low) k = static_cast<char>(k ^ 32);
+        word = What == 0 || up || low;
+    }
+    return c.give(c.m.data(std::move(s), like(mine(c))));
+}
+template <int Side>  // -1: ljust, 0: center, 1: rjust, 2: zfill
+Did bJust(Call& c) {
+    std::string     s = mine(c).text(), with(1, Side == 2 ? '0' : ' ');
+    const long long wide = c.whole(0, nullptr, 0), lacks = wide - static_cast<long long>(s.size());
+    if (c.n > 1 && Side != 2 && !part(c, 1, with)) return Did::Raise;
+    if (with.size() != 1) return needs(c, "the filling must be a single byte");
+    if (lacks <= 0) return c.give(c.m.data(std::move(s), like(mine(c))));
+    if (lacks > static_cast<long long>(kLongestData)) return c.raise("MemoryError", "these are too many bytes");
+    const auto   all  = static_cast<size_t>(lacks);
+    const size_t left = Side == -1 ? 0 : Side == 0 ? all / 2 + (all & static_cast<size_t>(wide) & 1) : all;
+    const size_t at   = Side == 2 && !s.empty() && (s[0] == '-' || s[0] == '+') ? 1 : 0;  // (behind the sign)
+    s.insert(at, left, with[0]), s.append(all - left, with[0]);
+    c.m.toil(s.size());
+    return c.give(c.m.data(std::move(s), like(mine(c))));
+}
+Did bExpandTabs(Call& c) {
+    const long long by = c.whole(0, "tabsize", 8);
+    std::string     r;
+    long long       at = 0;
+    for (const char k : mine(c).text()) {
+        for (long long n = k == '\t' && by > 0 ? by - at % by : 0; n > 0; --n) r += ' ', ++at;
+        if (k != '\t') r += k, at = k == '\n' || k == '\r' ? 0 : at + 1;
+        if (r.size() > kLongestData) return c.raise("MemoryError", "these are too many bytes");
+    }
+    return c.give(c.m.data(std::move(r), like(mine(c))));
+}
+Did bTranslate(Call& c) {  // by what bytes.maketrans() gives; what 'delete' names goes
+    std::string  by, without, r;
+    const Value* gone = c.get(1, "delete");
+    if (c.n < 1 || (!c.pos[0].isNone() && !part(c, 0, by)) || (gone && !bytesIn(c, *gone, without, "delete"))) return c.n < 1 ? needs(c, "translate() needs a table of 256 bytes") : Did::Raise;
+    if (!c.pos[0].isNone() && by.size() != 256) return c.raise("ValueError", "translation table must be 256 characters long");
+    for (const char k : mine(c).text())
+        if (without.find(k) == std::string::npos) r += by.empty() ? k : by[static_cast<unsigned char>(k)];
+    c.m.toil(r.size());
+    return c.give(c.m.data(std::move(r), like(mine(c))));
 }
 Did bToList(Call& c) {
     std::vector<Value> v;
@@ -222,8 +333,12 @@ struct Named {
 const Named kMethods[] = {
     {"decode", bDecode, 3}, {"hex", bHex, 0}, {"find", bFind<false, false>, 3}, {"index", bFind<true, false>, 3}, {"rfind", bFind<false, true>, 3}, {"rindex", bFind<true, true>, 3}, {"count", bCount, 3},
     {"startswith", bStarts<false>, 3}, {"endswith", bStarts<true>, 3}, {"strip", bStrip<0>, 3}, {"lstrip", bStrip<-1>, 3}, {"rstrip", bStrip<1>, 3}, {"split", bSplit, 3}, {"join", bJoin, 3},
+    {"rsplit", bSplitRight, 3}, {"splitlines", bLines, 3}, {"partition", bPartition<false>, 3}, {"rpartition", bPartition<true>, 3}, {"removeprefix", bRemove<false>, 3}, {"removesuffix", bRemove<true>, 3},
     {"replace", bReplace, 3}, {"upper", bCase<true>, 3}, {"lower", bCase<false>, 3}, {"isdigit", bIs<true>, 3}, {"isalpha", bIs<false>, 3}, {"append", aAppend, 1}, {"extend", aExtend, 1},
-    {"insert", aInsert, 1}, {"pop", aPop, 1}, {"remove", aRemove, 1}, {"clear", aClear, 1}, {"reverse", aReverse, 1}, {"copy", bCopy, 1}, {"tolist", bToList, 2}, {"tobytes", bToBytes, 2}};
+    {"insert", aInsert, 1}, {"pop", aPop, 1}, {"remove", aRemove, 1}, {"clear", aClear, 1}, {"reverse", aReverse, 1}, {"copy", bCopy, 1}, {"tolist", bToList, 2}, {"tobytes", bToBytes, 2},
+    {"isalnum", bIsMore<0>, 3}, {"isascii", bIsMore<1>, 3}, {"islower", bIsMore<2>, 3}, {"isupper", bIsMore<3>, 3}, {"isspace", bIsMore<4>, 3}, {"istitle", bIsMore<5>, 3},
+    {"capitalize", bCaseMore<0>, 3}, {"title", bCaseMore<1>, 3}, {"swapcase", bCaseMore<2>, 3}, {"ljust", bJust<-1>, 3}, {"center", bJust<0>, 3}, {"rjust", bJust<1>, 3},
+    {"zfill", bJust<2>, 3}, {"expandtabs", bExpandTabs, 3}, {"translate", bTranslate, 3}};
 
 // ---- Numbers --------------------------------------------------------------------------------------------------------------------
 // b"big" or "little"; false: neither, and the exception is on its way.
@@ -274,6 +389,41 @@ Did nBitCount(Call& c) {
     int                n = 0;
     for (; x; x &= x - 1) ++n;
     return c.give(Value::of(n));
+}
+Did nItself(Call& c) { return c.give(c.self.whole() ? Value::of(c.self.i) : c.self); }
+Did nRatio(Call& c) {  // as_integer_ratio(): 0.75 is 3 / 4
+    if (c.self.whole()) return c.give(c.m.list({Value::of(c.self.i), Value::of(1)}, Sort::Tuple));
+    const double x = c.self.real();
+    if (!std::isfinite(x)) return c.raise(std::isnan(x) ? "ValueError" : "OverflowError", std::isnan(x) ? "cannot convert NaN to integer ratio" : "cannot convert Infinity to integer ratio");
+    int    power = 0;
+    double part  = std::frexp(x, &power);
+    while (part != std::floor(part)) part *= 2.0, --power;
+    if (power < -62 || std::fabs(std::ldexp(part, std::max(power, 0))) > 9.2e18) return c.raise("OverflowError", "whole numbers end at 9.2e18 here");
+    return c.give(c.m.list({Value::of(static_cast<long long>(std::ldexp(part, std::max(power, 0)))), Value::of(1ll << std::max(-power, 0))}, Sort::Tuple));
+}
+Did nHex(Call& c) {  // (0.1).hex() is '0x1.999999999999ap-4'
+    const double x = std::fabs(c.self.real());
+    std::string  s = std::signbit(c.self.real()) ? "-" : "";
+    if (!std::isfinite(x)) return c.give(c.m.str(std::isnan(x) ? "nan" : s + "inf"));
+    int           power = 0;
+    double        part  = x == 0.0 ? 0.0 : std::frexp(x, &power) * 2.0;
+    if (x != 0.0 && --power < -1022) part = std::ldexp(part, power + 1022), power = -1022;
+    char b[48];
+    std::snprintf(b, sizeof b, "0x%d.", static_cast<int>(part)), s += b, part -= std::floor(part);
+    for (int k = 0; k < (x == 0.0 ? 1 : 13); ++k) part *= 16.0, s += "0123456789abcdef"[static_cast<int>(part)], part -= std::floor(part);
+    std::snprintf(b, sizeof b, "p%+d", power);
+    return c.give(c.m.str(s + b));
+}
+Did nFromHex(Call& c) {
+    if (c.n != 1 || !isText(&c.pos[0])) return needs(c, "fromhex() needs a text");
+    std::string s = text(c.pos[0]);
+    while (!s.empty() && std::strchr(" \t\r\n", s.back())) s.pop_back();
+    const size_t from = std::min(s.size(), s.find_first_not_of(" \t\r\n")), sign = from < s.size() && (s[from] == '-' || s[from] == '+') ? from + 1 : from;
+    if (s.compare(sign, 2, "0x") != 0 && s.compare(sign, 2, "0X") != 0 && sign < s.size() && std::isxdigit(static_cast<unsigned char>(s[sign]))) s.insert(sign, "0x");
+    char*        end = nullptr;
+    const double x   = std::strtod(s.c_str() + from, &end);
+    if (from >= s.size() || end != s.c_str() + s.size()) return c.raise("ValueError", "invalid hexadecimal floating-point string");
+    return c.give(Value::of(x));
 }
 Did nIsInteger(Call& c) { return c.give(Value::of(std::isfinite(c.self.real()) && c.self.real() == std::floor(c.self.real()))); }
 
@@ -574,12 +724,19 @@ NativeFn bytesMethod(const Value& v, const std::string& name) {
         for (const Named& k : kMethods)
             if (name == k.name && (k.of == 0 || (k.of == 1 && kind == Bytes::Array) || (k.of == 2 && kind == Bytes::View) || (k.of == 3 && kind != Bytes::View))) return k.fn;
     }
+    if (v.number() && (name == "conjugate" || name == "as_integer_ratio" || name == "is_integer")) return name == "conjugate" ? nItself : name == "is_integer" ? nIsInteger : nRatio;
     if (v.whole()) return name == "to_bytes" ? nToBytes : name == "bit_length" ? nBitLength : name == "bit_count" ? nBitCount : nullptr;
-    if (v.t == Value::tFloat && name == "is_integer") return nIsInteger;
-    return nullptr;
+    return v.t == Value::tFloat && name == "hex" ? nHex : nullptr;
+}
+bool numberPart(const Value& v, const std::string& name, Value& out) {
+    const bool whole = v.whole();
+    if (name == "real" || (whole && name == "numerator")) return out = whole ? Value::of(v.i) : v, true;
+    if (name == "imag") return out = whole ? Value::of(0) : Value::of(0.0), true;
+    return whole && name == "denominator" ? out = Value::of(1), true : false;
 }
 NativeFn bytesFunction(const Native& of, const std::string& name) {
     if (std::strcmp(of.name, "int") == 0 && name == "from_bytes") return nFromBytes;
+    if (std::strcmp(of.name, "float") == 0 && name == "fromhex") return nFromHex;
     if (std::strncmp(of.name, "byte", 4) == 0 && name == "fromhex") return std::strcmp(of.name, "bytes") == 0 ? bFromHex<Bytes::Fixed> : bFromHex<Bytes::Array>;
     return nullptr;
 }

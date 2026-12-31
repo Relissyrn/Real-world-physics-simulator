@@ -9,28 +9,59 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 namespace ckt {
 
 // ---- Errors of the system ------------------------------------------------------------------------------------------------------------------
+namespace {
+struct SystemError {
+    const char *name;
+    int         number, esp;    // on Linux and a Pico; on an ESP32
+    const char *cls, *text;     // what they are in Python
+};
+const SystemError kSystem[] = {
+    {"EPERM", 1, 1, "PermissionError", "Operation not permitted"}, {"ENOENT", 2, 2, "FileNotFoundError", "No such file or directory"}, {"EIO", 5, 5, "OSError", "Input/output error"},
+    {"EBADF", 9, 9, "OSError", "Bad file descriptor"}, {"EAGAIN", 11, 11, "BlockingIOError", "Resource temporarily unavailable"}, {"ENOMEM", 12, 12, "OSError", "Cannot allocate memory"},
+    {"EACCES", 13, 13, "PermissionError", "Permission denied"}, {"EBUSY", 16, 16, "OSError", "Device or resource busy"}, {"EEXIST", 17, 17, "FileExistsError", "File exists"},
+    {"ENODEV", 19, 19, "OSError", "No such device"}, {"EISDIR", 21, 21, "IsADirectoryError", "Is a directory"}, {"EINVAL", 22, 22, "OSError", "Invalid argument"},
+    {"ENFILE", 23, 23, "OSError", "Too many open files in system"}, {"EMFILE", 24, 24, "OSError", "Too many open files"}, {"ENOSPC", 28, 28, "OSError", "No space left on device"},
+    {"EPIPE", 32, 32, "BrokenPipeError", "Broken pipe"}, {"EDESTADDRREQ", 89, 121, "OSError", "Destination address required"}, {"EMSGSIZE", 90, 122, "OSError", "Message too long"},
+    {"EADDRINUSE", 98, 112, "OSError", "Address already in use"}, {"EADDRNOTAVAIL", 99, 125, "OSError", "Cannot assign requested address"}, {"ENETUNREACH", 101, 114, "OSError", "Network is unreachable"},
+    {"ECONNABORTED", 103, 113, "ConnectionAbortedError", "Software caused connection abort"}, {"ECONNRESET", 104, 104, "ConnectionResetError", "Connection reset by peer"},
+    {"EISCONN", 106, 127, "OSError", "Transport endpoint is already connected"}, {"ENOTCONN", 107, 128, "OSError", "Transport endpoint is not connected"},
+    {"ETIMEDOUT", 110, 116, "TimeoutError", "Connection timed out"}, {"ECONNREFUSED", 111, 111, "ConnectionRefusedError", "Connection refused"}, {"EHOSTUNREACH", 113, 118, "OSError", "No route to host"},
+    {"EALREADY", 114, 120, "BlockingIOError", "Operation already in progress"}, {"EINPROGRESS", 115, 119, "BlockingIOError", "Operation now in progress"},
+    {"ESTALE", 116, 0, "OSError", "Stale file handle"}, {"EREMOTEIO", 121, 0, "OSError", "Remote I/O error"}};
+bool ofEsp(const Machine& m) { return m.language != Language::Python && std::strcmp(m.pace.board, "ESP32") == 0; }
+}  // namespace
+
+int errorNumber(const Machine& m, const std::string& name) {
+    for (const SystemError& k : kSystem)
+        if (name == k.name) return ofEsp(m) ? k.esp : k.number;
+    return 0;
+}
+const char* errorName(const Machine& m, int number) {
+    for (const SystemError& k : kSystem)
+        if (number == (ofEsp(m) ? k.esp : k.number)) return k.name;
+    return nullptr;
+}
+void errorCodes(Machine& m, Dict& all) {
+    for (const SystemError& k : kSystem)
+        if (const int n = ofEsp(m) ? k.esp : k.number) m.store(all, Value::of(n), m.str(k.name));
+}
 Did osError(Call& c, int number) {
-    static const struct {
-        int         number;
-        const char *cls, *text, *name;
-    } kAll[] = {{2, "FileNotFoundError", "No such file or directory", "ENOENT"}, {5, "OSError", "Input/output error", "EIO"}, {9, "OSError", "Bad file descriptor", "EBADF"},
-                {16, "OSError", "Device or resource busy", "EBUSY"}, {19, "OSError", "No such device", "ENODEV"}, {22, "OSError", "Invalid argument", "EINVAL"},
-                {110, "TimeoutError", "Connection timed out", "ETIMEDOUT"}, {116, "OSError", "Stale file handle", "ETIMEDOUT"}, {121, "OSError", "Remote I/O error", ""}};
-    const bool micro = c.m.language != Language::Python;
-    c.m.thrown_      = c.m.exception("OSError", "");
+    c.m.thrown_ = c.m.exception("OSError", "");
     std::vector<Value> args{Value::of(number)};
-    for (const auto& k : kAll) {
-        if (k.number != number || micro) continue;
+    for (const SystemError& k : kSystem) {
+        if (k.number != number || c.m.language != Language::Python) continue;
         c.m.thrown_ = c.m.exception(k.cls, "");
         args.push_back(c.m.str(k.text));
     }
     static_cast<Instance*>(c.m.thrown_.o)->attrs.back().second = c.m.list(std::move(args), Sort::Tuple);
     return Did::Raise;
 }
+Did systemError(Call& c, const char* name) { return osError(c, errorNumber(c.m, name)); }
 
 namespace {
 
@@ -297,17 +328,29 @@ Did wI2c(Call& c) {
     return Did::Done;
 }
 // ---- Single pins
+// digitalWrite() has to know what a library has made of a pin.
+void nowIs(Machine& m, int gpio, bool out, bool high) {
+    if (m.language != Language::Arduino) return;
+    const auto note = [gpio](std::vector<int>& all, bool in) {
+        all.erase(std::remove(all.begin(), all.end(), gpio), all.end());
+        if (in) all.push_back(gpio);
+    };
+    note(m.outs, out), note(m.ins, high);
+}
 Did wOutput(Call& c) {  // pin, level
     int g;
     if (!pinAt(c, g)) return Did::Raise;
     c.f.clock += c.m.pace.pin;
-    if (c.m.pins.output(g, c.yes(1, nullptr, false), c.f.clock)) c.m.acted(c.f.clock);
+    const bool high = c.yes(1, nullptr, false);
+    nowIs(c.m, g, true, high);
+    if (c.m.pins.output(g, high, c.f.clock)) c.m.acted(c.f.clock);
     return c.nothing();
 }
 Did wInput(Call& c) {  // pin, pull: 0 none, 1 up, 2 down
     int g;
     if (!pinAt(c, g)) return Did::Raise;
     const long long pull = c.whole(1, nullptr, 0);
+    nowIs(c.m, g, false, pull == 1 && c.m.pace.intBits == 16);
     c.f.clock += c.m.pace.pin;
     if (c.m.pins.input(g, pull == 1 ? PinHost::Up : pull == 2 ? PinHost::Down : PinHost::None, c.f.clock)) c.m.acted(c.f.clock);
     return c.nothing();
@@ -360,11 +403,15 @@ Did wStore(Call& c) {  // what stays without electricity: from where, and how ma
 Did wCore(Call& c) { return c.f.core = static_cast<int>(c.whole(0, nullptr, c.f.core)), c.give(Value::of(c.f.core)); }
 Did wEnds(Call& c) { return c.f.done = true, c.f.stage = 0, Did::Again; }
 Did wAnew(Call& c) { return c.m.reboot(c.f.clock, "(the board starts again)\n"), c.nothing(); }
+Did wNumber(Call& c) {  // of a pin, which may be a machine.Pin
+    int g;
+    return pinAt(c, g) ? c.give(Value::of(g)) : Did::Raise;
+}
 Did wExtra(Call& c) { return c.give(Value::of(static_cast<long long>(c.m.pace.extra))); }  // bytes of the memory that an ESP32-CAM has besides its own
 
 const std::vector<Entry> kWires = {{"i2c", wI2c, 0, 0}, {"uart", wUart, 0, 0}, {"spi", wSpi, 0, 0}, {"lights", wLights, 0, 0}, {"dips", wDips, 0, 0}, {"reset", wReset, 0, 0}, {"tell", wTell, 0, 0}, {"hear", wHear, 0, 0}, {"drain", wDrain, 0, 0}, {"error", wError, 0, 0},
                                     {"output", wOutput, 0, 0}, {"input", wInput, 0, 0}, {"level", wLevel, 0, 0}, {"nobody", wNobody, 0, 0}, {"pwm", wPwm, 0, 0}, {"board", wBoard, 0, 0}, {"text", wText, 0, 0}, {"store", wStore, 0, 0},
-                                   {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0}, {"extra", wExtra, 0, 0},
+                                   {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0}, {"extra", wExtra, 0, 0}, {"number", wNumber, 0, 0},
                                    {"PI", nullptr, OfPi, 'i'}, {"PICO", nullptr, OfPico, 'i'}, {"ESP", nullptr, OfEsp, 'i'}, {"SOFT", nullptr, OfSoft, 'i'}, {"SKETCH", nullptr, OfSketch, 'i'}};
 const std::vector<Entry> kMachinePorts = {{"I2C", mI2c<false>, 0, 0}, {"SoftI2C", mI2c<true>, 0, 0}, {"UART", mUart, 0, 0}, {"SPI", mSpi, 0, 0}, {"SoftSPI", mSoftSpi, 0, 0}, {"bitstream", mBitstream, 0, 0}};
 

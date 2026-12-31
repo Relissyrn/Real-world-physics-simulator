@@ -49,6 +49,7 @@ struct Slot : Gadget {  // a tensor, as microlite hands it out
     bool  out = false;
     int   at  = 0;      // which of the inputs or outputs
     Slot() : Gadget(Thing::Tensor, "tensor") {}
+    void empties() override { Gadget::empties(), whose = Value(); }
 };
 Loaded& netOf(const Call& c) { return *static_cast<Loaded*>(c.self.o); }
 

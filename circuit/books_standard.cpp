@@ -13,7 +13,7 @@ namespace {
 
 constexpr int           kPi = Book::Pi, kMicro = Book::Micro, kBoth = Book::Pi | Book::Micro;
 const std::vector<Book> kBooks = {
-    {"_lazy", kBoth, R"py(
+    {"_lazy", kBoth | Book::Sketch, R"py(
 def enumerate(it, start=0):
     for x in it:
         yield start, x
@@ -41,9 +41,14 @@ def _calls(fn, end):
         if x == end:
             return
         yield x
+def _new(cls, *args, **named):
+    x = cls.__new__(cls, *args, **named)
+    if isinstance(x, cls):
+        x.__init__(*args, **named)
+    return x
 )py", nullptr},
     {"asyncio", kBoth, R"py(
-import time, _core
+import time, _core, _net
 from _threading import Event as _Bell
 class CancelledError(BaseException): pass
 class InvalidStateError(Exception): pass
@@ -193,7 +198,7 @@ class Task(Future):
 class Loop:
     def __init__(self):
         self._ready, self._timers, self._bell = [], [], _Bell()
-        self._stop, self._main, self._runs = False, None, False
+        self._stop, self._main, self._runs, self._ends, self._kept = False, None, False, [], {}
     def time(self):
         return time.monotonic()
     def is_running(self):
@@ -227,6 +232,8 @@ class Loop:
                 now = time.monotonic_ns()
                 while timers and timers[0]._when <= now:
                     self._ready.append(timers.pop(0))
+            if self._ends:
+                self._look(0 if self._ready or (timers and timers[0]._off) else (timers[0]._when - now) / 1e9 if timers else None)
             if self._ready:
                 ready, self._ready = self._ready, []
                 for h in ready:
@@ -234,10 +241,23 @@ class Loop:
                         h._fn(*h._args)
             elif timers and timers[0]._off:
                 timers.pop(0)
-            else:
+            elif not self._ends:
                 self._bell.wait((timers[0]._when - now) / 1e9 if timers else None)
                 self._bell.clear()
         self._stop = self._runs = False
+    # Conversations in the network: a future that is done as soon as something can be read (1) or written (2) there
+    def _on(self, k, mask):
+        f = Future()
+        self._ends.append((k, mask, f))
+        return f
+    def _look(self, seconds):
+        ends = self._ends = [e for e in self._ends if not e[2]._state]
+        if ends:
+            got = _net.wait([(k, mask) for k, mask, f in ends], seconds, self._bell)
+            self._bell.clear()
+            for i in range(len(got)):
+                if got[i]:
+                    ends[i][2].set_result(got[i])
     def run_until_complete(self, what):
         before, main = self._main, ensure_future(what)
         self._main = main
@@ -627,9 +647,368 @@ class TaskGroup:
         await sleep(0)
         if self._bad is not None:
             raise self._bad
+)py" R"py(
+# ---- Conversations in the network
+_big = _core.big()
+class IncompleteReadError(EOFError):
+    def __init__(self, partial, expected):
+        super().__init__("%d bytes read on a total of %s expected bytes" % (len(partial), "undefined" if expected is None else expected))
+        self.partial, self.expected = partial, expected
+class LimitOverrunError(Exception): pass
+class Stream:
+    def __init__(self, s, e=None):
+        self.s, self.e, self._k, self._buf, self._out, self._shut, self._pump = s, e or {}, getattr(s, "_k", None), b"", [], False, None
+        if self._k is not None:
+            s.setblocking(False)
+        self.transport = self
+    def _broken(self):
+        _net.fails("ECONNRESET")
+    async def _get(self, n, how):  # as soon as there is something; how 2: no more than a line
+        if self._k is None:  # a serial port
+            while not self.s.any():
+                await sleep_ms(1)
+            return self.s.readline() if how == 2 else self.s.read(self.s.any() if n < 0 else min(n, self.s.any()))
+        while True:
+            r = _net.get(self._k, n, 0, how)
+            if r is None:
+                await _loop._on(self._k, 1)
+            elif type(r) is int:
+                self._broken()
+            else:
+                return r
+    async def read(self, n=-1):
+        all = []
+        if self._buf and n:
+            r = self._buf if n < 0 else self._buf[:n]
+            self._buf = self._buf[len(r):]
+            if n > 0:
+                return r
+            all.append(r)
+        if n >= 0:
+            return await self._get(n, 0) if n else b""
+        while True:
+            r = await self._get(-1, 0)
+            if not r:
+                return b"".join(all)
+            all.append(r)
+    async def readinto(self, buf):
+        r = await self.read(len(buf))
+        memoryview(buf)[:len(r)] = r
+        return len(r)
+    async def readexactly(self, n):
+        r = b""
+        while len(r) < n:
+            x = await self.read(n - len(r))
+            if not x:
+                raise IncompleteReadError(r, n) if _big else EOFError()
+            r += x
+        return r
+    async def readline(self):
+        r, self._buf = self._buf, b""
+        if b"\n" in r:
+            i = r.index(b"\n") + 1
+            self._buf = r[i:]
+            return r[:i]
+        while r[-1:] != b"\n":
+            x = await self._get(-1, 2)
+            if not x:
+                break
+            r += x
+        return r
+    async def readuntil(self, separator=b"\n"):
+        r, self._buf = self._buf, b""
+        while True:
+            i = r.find(separator)
+            if i >= 0:
+                i += len(separator)
+                self._buf = r[i:]
+                return r[:i]
+            x = await self._get(-1, 0)
+            if not x:
+                raise IncompleteReadError(r, None)
+            r += x
+    def at_eof(self):
+        return not self._buf and self._k is not None and _net.over(self._k)
+    def __aiter__(self):
+        return self
+    async def __anext__(self):
+        r = await self.readline()
+        if not r:
+            raise StopAsyncIteration
+        return r
+    def write(self, data):
+        if self._k is None:
+            return self.s.write(data)
+        if isinstance(data, str):
+            if _big:
+                raise TypeError("data argument must be a bytes-like object, not 'str'")
+            data = data.encode()
+        data = bytes(data)
+        if not self._out:
+            n = _net.put(self._k, data, 0, False)
+            if n < 0:
+                return None if _big else self._broken()
+            data = data[n:]
+        if data:
+            self._out.append(data)
+            if _big and self._pump is None:
+                self._pump = create_task(self._rest())
+    def writelines(self, all):
+        for x in all:
+            self.write(x)
+    async def _rest(self):
+        try:
+            await self.drain()
+        except OSError:
+            pass
+        self._pump = None
+    async def drain(self):
+        if not self._out:
+            return await sleep(0)
+        while self._out:
+            n = _net.put(self._k, self._out[0], 0, False)
+            if n < 0:
+                self._out = []
+                self._broken()
+            if n < len(self._out[0]):
+                self._out[0] = self._out[0][n:]
+                await _loop._on(self._k, 2)
+            else:
+                self._out.pop(0)
+    def close(self):
+        if _big and not self._shut:  # (with MicroPython wait_closed() does it)
+            self._shut = True
+            if self._out:
+                self._end = create_task(self._last())
+            else:
+                self.s.close()
+    async def _last(self):
+        await self._rest()
+        self.s.close()
+    async def wait_closed(self):
+        if not _big:
+            self.s.close()
+        elif self._shut and self._out:
+            await self._end
+    def abort(self):
+        self._out, self._shut = [], True
+        self.s.close()
+    def is_closing(self):
+        return self._shut
+    def can_write_eof(self):
+        return True
+    def write_eof(self):
+        _net.shut(self._k)
+    def get_extra_info(self, name, default=None):
+        if not _big:
+            return self.e[name]
+        return self.s.getpeername() if name == "peername" else self.s.getsockname() if name == "sockname" else self.s if name == "socket" else default
+    aclose = wait_closed
+    async def awrite(self, data, off=0, sz=-1):
+        self.write(data[off:off + sz] if off or sz != -1 else data)
+        await self.drain()
+    awritestr = awrite
+StreamReader = StreamWriter = Stream
+
+async def _reach(host, port, more):  # a socket that is on
+    import socket
+    ip = await to_thread(socket.gethostbyname, host) if _big and not host.replace(".", "").isdigit() else socket.getaddrinfo(host, port)[0][-1][0]
+    s = socket.socket()
+    try:
+        if more.get("local_addr"):
+            s.bind(more["local_addr"])
+        if not _net.call(s._k, ip, port):
+            _net.fails("ENETUNREACH" if _big else "EHOSTUNREACH")
+        while _net.way(s._k) == 0:
+            await _loop._on(s._k, 2)
+        w = _net.way(s._k)
+        if w != 1 and _big:
+            raise (ConnectionRefusedError if w == 2 else OSError)(111 if w == 2 else 113, "Connect call failed %r" % ((ip, port),))
+        if w != 1:
+            _net.fails("ECONNRESET" if w == 2 else "ECONNABORTED")
+    except BaseException:
+        s.close()
+        raise
+    return s
+async def open_connection(host=None, port=None, ssl=None, **more):
+    s = await _reach(host, port, more)
+    x = Stream(s, {"peername": (host, port)})
+    return x, x
+class Server:
+    def __init__(self, s, made):  # made(end): what is done with a caller
+        self.sockets, self._made, self._open = (s,), made, True
+        self.task = create_task(self._serve(s))
+    async def _serve(self, s):
+        import socket
+        while True:
+            k = _net.accept(s._k, 0)
+            if k is None:
+                await _loop._on(s._k, 1)
+                continue
+            r = self._made(Stream(socket.socket(2, 1, 0, k), {"peername": _net.far(k)}))
+            if _core.kind(r) in ("coroutine", "generator"):
+                create_task(r)
+    def close(self):
+        if self._open:
+            self._open = False
+            self.task.cancel()
+            self.sockets[0].close()
+            self.sockets = ()
+    def is_serving(self):
+        return self._open
+    async def start_serving(self):
+        pass
+    async def serve_forever(self):
+        try:
+            await self.task
+        finally:
+            self.close()
+    async def wait_closed(self):
+        if self._open or not _big:
+            try:
+                await self.task
+            except CancelledError:
+                pass
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, kind, e, where):
+        self.close()
+def _door(host, port, backlog):
+    import socket
+    s = socket.socket()
+    try:
+        s.bind((host if host and host != "::" else "0.0.0.0", port or 0))
+        s.listen(backlog or (100 if _big else 5))
+    except OSError:
+        s.close()
+        raise
+    s.setblocking(False)
+    return s
+async def start_server(cb, host=None, port=None, backlog=None, ssl=None, **more):
+    return Server(_door(host, port, backlog), lambda x: cb(x, x))
+
+# ---- The same with protocols, as only the big Python has it
+class BaseProtocol:
+    def connection_made(self, transport): pass
+    def connection_lost(self, exc): pass
+    def pause_writing(self): pass
+    def resume_writing(self): pass
+class Protocol(BaseProtocol):
+    def data_received(self, data): pass
+    def eof_received(self): pass
+class DatagramProtocol(BaseProtocol):
+    def datagram_received(self, data, addr): pass
+    def error_received(self, exc): pass
+BaseTransport = Transport = DatagramTransport = Stream
+async def _speak(x, p):
+    e = None
+    try:
+        while not x._shut:
+            r = await x._get(65536, 0)
+            if not r:
+                p.eof_received()
+                break
+            p.data_received(r)
+    except OSError as wrong:
+        e = wrong
+    x.close()
+    p.connection_lost(e)
+class _Post:  # of datagrams
+    def __init__(self, s, p):
+        self._s, self._p, self._shut = s, p, False
+    def sendto(self, data, addr=None):
+        self._s.send(data) if addr is None else self._s.sendto(data, addr)
+    def close(self):
+        if not self._shut:
+            self._shut = True
+            self._s.close()
+            _loop.call_soon(self._p.connection_lost, None)
+    abort = close
+    def is_closing(self):
+        return self._shut
+    def get_extra_info(self, name, default=None):
+        return self._s.getsockname() if name == "sockname" else self._s if name == "socket" else default
+    async def _listen(self):
+        while not self._shut:
+            p = _net.take(self._s._k, 0)
+            if p is None:
+                await _loop._on(self._s._k, 1)
+            else:
+                self._p.datagram_received(p[0], (p[1], p[2]))
+def _begin(x, factory):
+    p = factory()
+    p.connection_made(x)
+    return p
+async def _create_server(self, factory, host=None, port=None, backlog=100, **more):
+    return Server(_door(host, port, backlog), lambda x: _speak(x, _begin(x, factory)))
+async def _create_connection(self, factory, host=None, port=None, **more):
+    x = Stream(await _reach(host, port, more))
+    p = _begin(x, factory)
+    create_task(_speak(x, p))
+    return x, p
+async def _create_datagram_endpoint(self, factory, local_addr=None, remote_addr=None, allow_broadcast=None, sock=None, **more):
+    import socket
+    s = sock or socket.socket(2, 2)
+    s.setblocking(False)
+    if allow_broadcast:
+        s.setsockopt(1, 6, 1)
+    if local_addr:
+        s.bind(local_addr)
+    if remote_addr:
+        s.connect(remote_addr)
+    p = factory()
+    x = _Post(s, p)
+    p.connection_made(x)
+    create_task(x._listen())
+    return x, p
+async def _sock_accept(self, s):
+    while not _net.waits(s._k):
+        await self._on(s._k, 1)
+    c = s.accept()
+    c[0].setblocking(False)
+    return c
+async def _sock_recv(self, s, n):
+    while not s._waits():
+        await self._on(s._k, 1)
+    return s.recv(n)
+async def _sock_recvfrom(self, s, n):
+    while not s._waits():
+        await self._on(s._k, 1)
+    return s.recvfrom(n)
+async def _sock_sendall(self, s, data):
+    x = Stream(s)
+    x._out.append(bytes(data))
+    await x.drain()
+async def _sock_connect(self, s, address):
+    e = s._call(address)
+    if e == "EINPROGRESS":
+        await self._on(s._k, 2)
+        e = s._call(address)
+    if e and e != "EISCONN":
+        _net.fails(e)
+async def _getaddrinfo(self, host, port, **more):
+    import socket
+    return await to_thread(socket.getaddrinfo, host, port)
+def _watch(self, x, mask, fn, args):
+    k = x if type(x) is int else x.fileno()
+    def again(f):
+        if self._kept.get((k, mask)) is again and f._state == 1:
+            fn(*args)
+            if self._kept.get((k, mask)) is again:
+                self._on(k, mask).add_done_callback(again)
+    self._kept[(k, mask)] = again
+    self._on(k, mask).add_done_callback(again)
+def _unwatch(self, x, mask):
+    return self._kept.pop((x if type(x) is int else x.fileno(), mask), None) is not None
+if _big:
+    Loop.create_server, Loop.create_connection, Loop.create_datagram_endpoint = _create_server, _create_connection, _create_datagram_endpoint
+    Loop.sock_accept, Loop.sock_recv, Loop.sock_recvfrom, Loop.sock_sendall, Loop.sock_connect, Loop.getaddrinfo = _sock_accept, _sock_recv, _sock_recvfrom, _sock_sendall, _sock_connect, _getaddrinfo
+    Loop.add_reader, Loop.remove_reader = lambda self, x, fn, *args: _watch(self, x, 1, fn, args), lambda self, x: _unwatch(self, x, 1)
+    Loop.add_writer, Loop.remove_writer = lambda self, x, fn, *args: _watch(self, x, 2, fn, args), lambda self, x: _unwatch(self, x, 2)
 )py", nullptr},
     {"uasyncio", kMicro, R"py(
 from asyncio import *
+from asyncio import Stream, StreamReader, StreamWriter, Server, open_connection, start_server
 from asyncio import sleep, sleep_ms, run, create_task, gather, wait_for, wait_for_ms, Event, Lock, ThreadSafeFlag, current_task, get_event_loop, new_event_loop
 from asyncio import CancelledError, TimeoutError, Task, Loop
 )py", nullptr},
@@ -693,6 +1072,113 @@ def namedtuple(typename, field_names, rename=False, defaults=None, module=None):
     made._fields = tuple(field_names)
     made._field_defaults = dict(zip(made._fields[len(made._fields) - len(defaults):], defaults)) if defaults else {}
     return _core.named(made, typename)
+class ChainMap:
+    def __init__(self, *maps):
+        self.maps = list(maps) or [{}]
+    def __getitem__(self, k):
+        for d in self.maps:
+            if k in d:
+                return d[k]
+        return self.__missing__(k)
+    def __missing__(self, k):
+        raise KeyError(k)
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+    def _all(self):
+        d = {}
+        for m in reversed(self.maps):
+            d.update(m)
+        return d
+    def __len__(self): return len(self._all())
+    def __iter__(self): return iter(self._all())
+    def __contains__(self, k): return any([k in d for d in self.maps])
+    def __bool__(self): return any([bool(d) for d in self.maps])
+    def __eq__(self, other): return self._all() == (other._all() if isinstance(other, ChainMap) else other)
+    def __repr__(self): return "%s(%s)" % (self.__class__.__name__, ", ".join([repr(d) for d in self.maps]))
+    def keys(self): return self._all().keys()
+    def values(self): return self._all().values()
+    def items(self): return self._all().items()
+    def new_child(self, m=None, **named): return self.__class__(dict(m or {}, **named), *self.maps)
+    @property
+    def parents(self): return self.__class__(*self.maps[1:])
+    def copy(self): return self.__class__(dict(self.maps[0]), *self.maps[1:])
+    def __setitem__(self, k, v): self.maps[0][k] = v
+    def __delitem__(self, k): del self.maps[0][k]
+    def pop(self, k, *args): return self.maps[0].pop(k, *args)
+    def clear(self): self.maps[0].clear()
+    def update(self, *of, **named): self.maps[0].update(*of, **named)
+class UserDict:
+    def __init__(self, of=None, **named):
+        self.data = {}
+        if of is not None:
+            self.update(of)
+        if named:
+            self.update(named)
+    def __getitem__(self, k):
+        if k in self.data:
+            return self.data[k]
+        if hasattr(self.__class__, "__missing__"):
+            return self.__class__.__missing__(self, k)
+        raise KeyError(k)
+    def get(self, k, default=None): return self[k] if k in self else default
+    def __setitem__(self, k, v): self.data[k] = v
+    def __delitem__(self, k): del self.data[k]
+    def __len__(self): return len(self.data)
+    def __iter__(self): return iter(self.data)
+    def __contains__(self, k): return k in self.data
+    def __eq__(self, other): return self.data == (other.data if isinstance(other, UserDict) else other)
+    def __repr__(self): return repr(self.data)
+    def keys(self): return self.data.keys()
+    def values(self): return self.data.values()
+    def items(self): return self.data.items()
+    def update(self, of=(), **named):
+        for k, v in (of.items() if hasattr(of, "items") else of):
+            self[k] = v
+        for k in named:
+            self[k] = named[k]
+    def pop(self, k, *args):
+        if k in self:
+            v = self[k]
+            del self[k]
+            return v
+        if args:
+            return args[0]
+        raise KeyError(k)
+    def setdefault(self, k, default=None):
+        try: return self[k]
+        except KeyError: self[k] = default
+        return default
+    def clear(self): self.data.clear()
+    def copy(self): return self.__class__(self.data)
+class UserList:
+    def __init__(self, of=None): self.data = [] if of is None else list(of)
+    def __getitem__(self, i): return self.__class__(self.data[i]) if isinstance(i, slice) else self.data[i]
+    def __setitem__(self, i, v): self.data[i] = v
+    def __delitem__(self, i): del self.data[i]
+    def __len__(self): return len(self.data)
+    def __iter__(self): return iter(self.data)
+    def __contains__(self, x): return x in self.data
+    def __eq__(self, other): return self.data == (other.data if isinstance(other, UserList) else other)
+    def __lt__(self, other): return self.data < (other.data if isinstance(other, UserList) else other)
+    def __repr__(self): return repr(self.data)
+    def __add__(self, other): return self.__class__(self.data + list(other))
+    def __radd__(self, other): return self.__class__(list(other) + self.data)
+    def __iadd__(self, other):
+        self.data += list(other)
+        return self
+    def __mul__(self, n): return self.__class__(self.data * n)
+    __rmul__ = __mul__
+    def append(self, x): self.data.append(x)
+    def insert(self, i, x): self.data.insert(i, x)
+    def pop(self, i=-1): return self.data.pop(i)
+    def remove(self, x): self.data.remove(x)
+    def clear(self): self.data.clear()
+    def copy(self): return self.__class__(self)
+    def count(self, x): return self.data.count(x)
+    def index(self, x, *args): return self.data.index(x, *args)
+    def reverse(self): self.data.reverse()
+    def sort(self, key=None, reverse=False): self.data.sort(key=key, reverse=reverse)
+    def extend(self, other): self.data.extend(list(other))
 class Counter:
     def __init__(self, of=None, **named):
         self._d = {}
@@ -904,7 +1390,7 @@ def tee(it, n=2):
     all = list(it)
     return tuple([iter(all) for i in range(n)])
 )py", nullptr},
-    {"functools", kBoth, R"py(
+    {"functools", kMicro, R"py(
 class partial:
     def __init__(self, func, *args, **keywords):
         self.func, self.args, self.keywords = func, args, keywords
@@ -1299,6 +1785,9 @@ def deepcopy(x, memo=None):
         return r
     if isinstance(x, (tuple, set)):
         return type(x)([deepcopy(y, memo) for y in x])
+    if hasattr(x, "__deepcopy__"):
+        r = memo[id(x)] = x.__deepcopy__(memo)
+        return r
     r = memo[id(x)] = copy(x)
     if r is not x:
         for name, y in _core.attrs(x):
@@ -1318,73 +1807,7 @@ printable = digits + ascii_letters + punctuation + whitespace
 def capwords(s, sep=None):
     return (sep or " ").join([w.capitalize() for w in s.split(sep)])
 )py", nullptr},
-    {"typing", kBoth, R"py(
-class _Kind:
-    def __getitem__(self, k):
-        return self
-    def __or__(self, k):
-        return self
-    def __call__(self, *a, **k):
-        return self
-Any = Union = Optional = List = Dict = Tuple = Set = FrozenSet = Callable = Iterable = Iterator = Generator = Sequence = Mapping = Type = Literal = Final = ClassVar = _Kind()
-Awaitable = Coroutine = AsyncIterator = Deque = DefaultDict = Text = TypeVar = Protocol = Self = NoReturn = Annotated = _Kind()
-TYPE_CHECKING = False
-def cast(kind, x):
-    return x
-def overload(fn):
-    return fn
-)py", nullptr},
     {"__future__", kBoth, "annotations = division = print_function = unicode_literals = absolute_import = generator_stop = None\n", nullptr},
-    {"operator", kPi, R"py(
-add, sub, mul, truediv, floordiv, mod = lambda a, b: a + b, lambda a, b: a - b, lambda a, b: a * b, lambda a, b: a / b, lambda a, b: a // b, lambda a, b: a % b
-and_, or_, xor, neg, not_ = lambda a, b: a & b, lambda a, b: a | b, lambda a, b: a ^ b, lambda a: -a, lambda a: not a
-eq, ne, lt, le, gt, ge = lambda a, b: a == b, lambda a, b: a != b, lambda a, b: a < b, lambda a, b: a <= b, lambda a, b: a > b, lambda a, b: a >= b
-def itemgetter(*k):
-    return (lambda x: x[k[0]]) if len(k) == 1 else lambda x: tuple([x[i] for i in k])
-def attrgetter(*k):
-    return (lambda x: getattr(x, k[0])) if len(k) == 1 else lambda x: tuple([getattr(x, i) for i in k])
-def methodcaller(name, *args, **named):
-    return lambda x: getattr(x, name)(*args, **named)
-)py", nullptr},
-    {"contextlib", kPi, R"py(
-class _Managed:
-    def __init__(self, go):
-        self._go = go
-    def __enter__(self):
-        return next(self._go)
-    def __exit__(self, kind, e, where):
-        if e is None:
-            next(self._go, None)
-            return False
-        try:
-            self._go.throw(e)
-        except StopIteration:
-            return True
-        raise RuntimeError("generator didn't stop after throw()")
-def contextmanager(fn):
-    return lambda *args, **named: _Managed(fn(*args, **named))
-class suppress:
-    def __init__(self, *kinds):
-        self._kinds = kinds
-    def __enter__(self):
-        return self
-    def __exit__(self, kind, e, where):
-        return e is not None and isinstance(e, self._kinds)
-class closing:
-    def __init__(self, x):
-        self._x = x
-    def __enter__(self):
-        return self._x
-    def __exit__(self, kind, e, where):
-        self._x.close()
-class nullcontext:
-    def __init__(self, x=None):
-        self._x = x
-    def __enter__(self):
-        return self._x
-    def __exit__(self, kind, e, where):
-        return False
-)py", nullptr},
     {"dataclasses", kPi, R"py(
 import _core
 class _Missing: pass
@@ -1392,6 +1815,7 @@ MISSING = _Missing()
 class Field:
     def __init__(self, default, factory, init, repr, compare):
         self.default, self.default_factory, self.init, self.repr, self.compare, self.name = default, factory, init, repr, compare, None
+    type = property(lambda self: self._of.__annotations__[self.name])
 def field(default=MISSING, default_factory=MISSING, init=True, repr=True, compare=True, hash=None, metadata=None, kw_only=False):
     return Field(default, default_factory, init, repr, compare)
 class FrozenInstanceError(AttributeError): pass
@@ -1400,13 +1824,16 @@ def _of(cls):
     for c in reversed(_core.bases(cls)[1:]):
         r.update(dict(_core.attrs(c)).get("__dataclass_fields__", {}))
     own = dict(_core.attrs(cls))
-    for n in own.get("__annotations__", ()):
+    for n in _core.hints(cls):
         f = own.get(n, MISSING)
         if not isinstance(f, Field):
             f = Field(f, MISSING, True, True, True)
-        f.name = n
+        f.name, f._of = n, cls
         r[n] = f
     return list(r.values())
+class FrozenInstanceError(AttributeError): pass
+def _fixed(self, name, value=MISSING):
+    raise FrozenInstanceError("cannot %s field %r" % ("delete" if value is MISSING else "assign to", name))
 def dataclass(cls=None, init=True, repr=True, eq=True, order=False, unsafe_hash=False, frozen=False, slots=False, kw_only=False):
     if cls is None:
         return lambda c: dataclass(c, init, repr, eq, order, unsafe_hash, frozen)
@@ -1443,12 +1870,15 @@ def dataclass(cls=None, init=True, repr=True, eq=True, order=False, unsafe_hash=
     if repr and "__repr__" not in own:
         cls.__repr__ = lambda self: self.__class__.__name__ + "(" + ", ".join(["%s=%r" % (f.name, getattr(self, f.name)) for f in all if f.repr]) + ")"
     if eq and "__eq__" not in own:
-        cls.__eq__ = lambda self, other: isinstance(other, cls) and row(self) == row(other)
+        cls.__eq__ = lambda self, other: row(self) == row(other) if type(other) is type(self) else NotImplemented
     if order:
-        cls.__lt__, cls.__le__ = lambda self, other: row(self) < row(other), lambda self, other: row(self) <= row(other)
-        cls.__gt__, cls.__ge__ = lambda self, other: row(self) > row(other), lambda self, other: row(self) >= row(other)
+        cls.__lt__ = lambda self, other: row(self) < row(other) if type(other) is type(self) else NotImplemented
+        cls.__le__ = lambda self, other: row(self) <= row(other) if type(other) is type(self) else NotImplemented
+        cls.__gt__ = lambda self, other: row(self) > row(other) if type(other) is type(self) else NotImplemented
+        cls.__ge__ = lambda self, other: row(self) >= row(other) if type(other) is type(self) else NotImplemented
     if frozen:
         cls.__hash__ = lambda self: hash(tuple(row(self)))
+        cls.__setattr__, cls.__delattr__ = _fixed, _fixed
     cls.__dataclass_fields__ = {f.name: f for f in all}
     for f in all:
         if f.name in own and f.default is MISSING:
@@ -1567,16 +1997,6 @@ class IntFlag(IntEnum):
 Flag = IntFlag
 def unique(cls):
     return cls
-)py", nullptr},
-    {"abc", kPi, "class ABC: pass\nABCMeta = ABC\ndef abstractmethod(fn):\n    return fn\nabstractproperty = property\n", nullptr},
-    {"types", kPi, R"py(
-import _core
-class SimpleNamespace:
-    def __init__(self, **named):
-        for k in named:
-            setattr(self, k, named[k])
-    def __repr__(self):
-        return "namespace(" + ", ".join(["%s=%r" % x for x in _core.attrs(self)]) + ")"
 )py", nullptr},
     {"argparse", kPi, R"py(
 from types import SimpleNamespace as Namespace

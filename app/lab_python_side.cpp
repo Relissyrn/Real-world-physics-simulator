@@ -278,7 +278,7 @@ def _give(x, lent=None):
     for base in (bool, int, float, str, bytes):
         if isinstance(x, base):
             return base(x)
-    if isinstance(x, Function):
+    if isinstance(x, Function) or (isinstance(x, BaseException) and getattr(x, "_id", None) is not None):
         return (..., THING, x._id)
     if t.__module__.startswith("PIL."):
         return _picture(x)
@@ -289,6 +289,10 @@ def _give(x, lent=None):
         return (..., KIND, kind.rstrip("_"), t is not type)
     if isinstance(x, os.PathLike):
         return os.fspath(x).replace("\\", "/")
+    if t is types.GeneratorType:  # the lab asks for one after the other
+        x = _ask(HELP, "_Row", (_give(_one_by_one(x)),))
+        _recent.append(x)
+        return (..., THING, x._id)
     if callable(getattr(x, "write", None)) and t is not type:  # a file, or whatever is like one
         x = _ask(HELP, "_Far", (_give(x.write),))
         _recent.append(x)
@@ -298,6 +302,13 @@ def _give(x, lent=None):
         _functions[n] = x
         return (..., FUNCTION, n, _takes(x), str(getattr(x, "__name__", t.__name__)))
     raise TypeError("the lab cannot take a value of the type " + t.__name__)
+
+
+def _one_by_one(row):
+    def one():
+        for x in row:
+            return (x,)
+    return one
 
 
 _recent = deque(maxlen=8)
@@ -376,10 +387,14 @@ def _marked(v):
         import numpy
         x = getattr(numpy, "bool_" if v[2] == "bool" else v[2])
         return numpy.dtype(x) if v[3] else x
-    cls, args = v[2], _take(v[3])
+    cls, args, its, number = v[2], _take(v[3]), v[4], v[5]
+    if number in _raised:  # one of the program's own comes back
+        return _raised.pop(number)
     if type(cls) is str:
         return struct.error(*args) if cls == "struct.error" else getattr(builtins, cls, RuntimeError)(*args)
-    return _marked(cls)(*args)
+    e = _marked(its)
+    e.args = args
+    return e
 
 
 def _thing(id, sort, name, of):
@@ -387,7 +402,7 @@ def _thing(id, sort, name, of):
         if id not in _classes:
             base = Thing if of is None else getattr(builtins, of, Exception) if type(of) is str else _marked(of)
             if issubclass(base, BaseException):
-                _classes[id] = type(name, (base,), {"_of": id, "__module__": "the lab"})
+                _classes[id] = type(name, (base,), {"_of": id, "_id": None, "__module__": "the lab", "__getattr__": _fault_has, "__str__": _fault_says})
             else:
                 _classes[id] = Kind(name, (base,), {"_of": id, "_made": True, "__module__": "the lab"})
         return _classes[id]
@@ -412,7 +427,7 @@ def _thing(id, sort, name, of):
                     k = _named[name] = Kind(name, (Thing,), {"_made": True, "__module__": "the lab"})
             else:
                 k = _marked(of) if type(of) is tuple else Thing
-            x = object.__new__(k)
+            x = k.__new__(k) if issubclass(k, BaseException) else object.__new__(k)
         _adopt(x, id)
         if name == "Image" and sort == "object" and "PIL" not in Finder.names:  # one of the lab's Pillow becomes one of the real
             from PIL import Image
@@ -420,6 +435,39 @@ def _thing(id, sort, name, of):
     else:
         _counts[id] += 1
     return x
+
+
+def _fault_has(self, name):  # an exception of the lab's: what else it knows
+    if self._id is None or name[:1] == "_":
+)py",
+R"py(        raise AttributeError("'%s' object has no attribute '%s'" % (type(self).__name__, name))
+    v = _ask(GET, (..., THING, self._id), name)
+    return types.MethodType(_method(name), self) if v is METHOD_OF_IT else v
+
+
+def _fault_says(self):
+    return Exception.__str__(self) if self._id is None else _help("str", self)
+
+
+_raised = {}  # what functions of the program have raised while the lab had called them. It may come back
+
+
+def _failed(e):  # what the lab is told of it: its class (or it itself, if it is the lab's), what it was given, its number, how it looks
+    n, k = _number(), type(e)
+    _raised[n] = e
+    if len(_raised) > 32:
+        del _raised[next(iter(_raised))]
+    if getattr(e, "_id", None) is not None:
+        k = (..., THING, e._id)
+    elif getattr(k, "_of", None) is not None:
+        k = (..., THING, k._of)
+    else:
+        k = next(b.__name__ for b in k.__mro__ if b.__module__ == "builtins")
+    try:
+        args = tuple([_give(x) for x in e.args])
+    except Exception:
+        args = (str(e),)
+    return k, args, n, _words(e)
 
 
 def _adopt(x, id):
@@ -452,8 +500,7 @@ class Kind(type):  # of the lab's classes
     def __getattr__(cls, name):
         if name.startswith("__") or type.__getattribute__(cls, "_of") is None:
             raise AttributeError("type object '%s' has no attribute '%s'" % (cls.__name__, name))
-)py",
-R"py(        return _ask(GET, (..., THING, cls._of), name)
+        return _ask(GET, (..., THING, cls._of), name)
 
 
 class Thing(metaclass=Kind):  # something that is in the lab
@@ -700,20 +747,413 @@ class Canvas:  # luma's, for the real Pillow
         return False
 
 
+def _mentions(package):  # does one of the program's files import it?
+    import re
+    for name in os.listdir(_folder):
+        if name.endswith(".py") and os.path.join(_folder, name) != __file__:
+            with open(os.path.join(_folder, name), encoding="utf-8", errors="replace") as f:
+                if re.search(r"^[ \t]*(from|import)[ \t]+%s\b" % package, f.read(), re.M):
+                    return True
+    return False
+
+
 def _libraries(names):
-    names = set(names) - {"datetime"} - set(getattr(sys, "stdlib_module_names", ()))
-    for package in ("numpy", "PIL", "cv2", "onnxruntime", "tflite_runtime", "ai_edge_litert", "pynmea2"):  # (the real ones are better, if they are there)
-        if importlib.util.find_spec(package) is not None:
-            names = {n for n in names if n.split(".")[0] != package}
+    speaking = "requests urllib3 werkzeug flask flask_cors websockets websocket rel paho ntplib".split()  # (these need the lab's network, if they are the lab's)
+    gone = set(getattr(sys, "stdlib_module_names", ())) | {"datetime"}
+    for package in "numpy PIL cv2 onnxruntime tflite_runtime ai_edge_litert pynmea2 jinja2 markupsafe".split() + speaking:
+        if importlib.util.find_spec(package) is not None or (package in speaking and not _air):  # the real ones are better, if they are there
+            gone.add(package)
+    if "flask" not in gone and _mentions("flask"):  # the lab's Flask goes together with the lab's werkzeug: they share their classes
+        gone -= {"werkzeug", "jinja2", "markupsafe"}
+    names = {n for n in names if n.partition(".")[0] not in gone}
     for n in list(names):  # luma.core.render needs luma.core, and that luma
         while "." in n:
             n = n.rpartition(".")[0]
             names.add(n)
     Finder.names = frozenset(names)
-    after = {"asyncio": _asyncio, "cv2": _cv2, "PIL.Image": _pil, "subprocess": _subprocess, "glob": _glob, "onnxruntime": _onnx, "tflite_runtime.interpreter": _lite,
+    after = {"asyncio": _asyncio, "traceback": _traceback, "cv2": _cv2, "PIL.Image": _pil, "subprocess": _subprocess, "glob": _glob, "onnxruntime": _onnx, "tflite_runtime.interpreter": _lite,
              "ai_edge_litert.interpreter": _lite}
+    if _air:
+        after["socket"], after["ssl"], after["urllib.request"] = _socket, _veil, _urllib
     Finder.after = {n: change for n, change in after.items() if n not in names}
     sys.meta_path.insert(0, Finder)
+
+
+# ---- The network ---------------------------------------------------------------------------------------------------------------------------
+# With a router on the sheet this Raspberry Pi is in the lab's network, and not in this computer's. Python's own module socket stays as it is:
+# below it lies _socket, and here is one whose sockets are in the lab (its module _net: circuit/air_python.cpp), with a select() for them. So all
+# that speaks through them does it there: requests, http.server, asyncio, and whatever else is installed.
+_air, _radios, _left, _twins = False, {}, [], {}
+
+
+def _radio(name, *args):  # calls a function of the lab's _net. A signal that somebody handles does not end it.
+    while _left:  # (sockets that nobody has closed)
+        _hang_up(_left.pop())
+    f = _radios.get(name)
+    if f is None:
+        f = _radios[name] = _in_lab("_net", name)
+    while True:
+        s = _me()
+        used = _used(s)
+        a = _trip(s, _dumps((CALL, s.id, s.base + (used - s.mark) * _slow, used, _line() if s.id == 0 else 0, (..., THING, f._id), None, args, None), 2))
+        s.base = a[2]
+        s.mark = _used(s)
+        value = a[4] if a[3] else _take(a[4])
+        if a[1]:
+            return value
+        if type(value) is not KeyboardInterrupt:
+            raise value
+        _stopped()
+
+
+def _hang_up(k):
+    if _twins.get(k, 1) > 1:
+        _twins[k] -= 1
+    else:
+        _twins.pop(k, None)
+        _radio("close", k)
+
+
+def _of_linux():  # the numbers of its errors: programs for a Raspberry Pi know these
+    import errno
+    for name, n in dict(EWOULDBLOCK=11, ENOTSOCK=88, EDESTADDRREQ=89, EMSGSIZE=90, EPROTOTYPE=91, ENOPROTOOPT=92, EPROTONOSUPPORT=93, EOPNOTSUPP=95, EAFNOSUPPORT=97,
+                        EADDRINUSE=98, EADDRNOTAVAIL=99, ENETDOWN=100, ENETUNREACH=101, ENETRESET=102, ECONNABORTED=103, ECONNRESET=104, ENOBUFS=105, EISCONN=106,
+                        ENOTCONN=107, ESHUTDOWN=108, ETIMEDOUT=110, ECONNREFUSED=111, EHOSTDOWN=112, EHOSTUNREACH=113, EALREADY=114, EINPROGRESS=115).items():
+        setattr(errno, name, n)
+        errno.errorcode[n] = name
+
+
+def _wrong(n, text):  # the error of this number, as Linux would raise it
+    kind = {11: BlockingIOError, 114: BlockingIOError, 115: BlockingIOError, 32: BrokenPipeError, 103: ConnectionAbortedError, 104: ConnectionResetError,
+            110: TimeoutError, 111: ConnectionRefusedError}.get(n, OSError)
+    return kind(n, text)
+
+
+def _sockets():
+    import _socket as real
+    m = types.ModuleType("_socket")
+    m.__dict__.update({k: v for k, v in real.__dict__.items() if k[:2] != "__"})
+    m.EAI_NONAME, m.EAI_AGAIN, m.EAI_FAMILY, m.SO_REUSEPORT, m.MSG_DONTWAIT, m.MSG_NOSIGNAL, m.has_ipv6 = -2, -3, -6, 15, 64, 16384, False
+    standard = [None]
+
+    def find(host):  # the address of a name
+        if isinstance(host, (bytes, bytearray)):
+            host = host.decode()
+        if not host:
+            return "0.0.0.0"
+        if host == "<broadcast>":
+            return "255.255.255.255"
+        if host.count(".") == 3 and host.replace(".", "").isdigit():
+            return real.inet_ntoa(real.inet_aton(host))
+        a = _radio("find", host, None)
+        if a:
+            return a
+        raise real.gaierror(-3, "Temporary failure in name resolution") if _radio("about")[0] == "0.0.0.0" else real.gaierror(-2, "Name or service not known")
+
+    def to(address, who):
+        if type(address) is not tuple or len(address) != 2:
+)py",
+R"py(            raise TypeError("%s(): AF_INET address must be tuple, not %s" % (who, type(address).__name__) if type(address) is not tuple else "AF_INET address must be a pair (host, port)")
+        if not isinstance(address[1], int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % type(address[1]).__name__)
+        if not 0 <= address[1] < 65536:
+            raise OverflowError("%s(): port must be 0-65535." % who)
+        return find(address[0]), int(address[1])
+
+    class Socket:
+        __slots__ = ("_fd", "_kind", "_time", "_all", "_ended", "_calls", "_set", "family", "type", "proto")
+
+        def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
+            self._fd, self._time, self._all, self._ended, self._calls, self._set = -1, standard[0], False, False, False, {}
+            family, self._kind = 2 if family == -1 else int(family), 1 if type == -1 else int(type)
+            for slot, v in ((Socket.family, family), (Socket.type, self._kind), (Socket.proto, 0 if proto == -1 else int(proto))):
+                slot.__set__(self, v)  # (the class above this one has properties of the same names)
+            if family != 2 or self._kind not in (1, 2):
+                raise _wrong(97, "Address family not supported by protocol (the lab's network has AF_INET with SOCK_STREAM and SOCK_DGRAM)")
+            self._fd = _radio("open", self._kind == 1) if fileno is None else int(fileno)
+            if self._fd < 0:
+                raise _wrong(24, "Too many open files") if fileno is None else ValueError("negative file descriptor")
+
+        def __del__(self):
+            if getattr(self, "_fd", -1) >= 0:
+                _left.append(self._fd)
+
+        def fileno(self):
+            return self._fd
+
+        def detach(self):
+            k, self._fd = self._fd, -1
+            return k
+
+        def close(self):
+            if self._fd >= 0:
+                _hang_up(self.detach())
+
+        @property
+        def timeout(self):
+            return self._time
+
+        def gettimeout(self):
+            return self._time
+
+        def settimeout(self, t):
+            if t is not None and t < 0:
+                raise ValueError("Timeout value out of range")
+            self._time = None if t is None else float(t)
+
+        def setblocking(self, on):
+            self._time = None if on else 0.0
+
+        def getblocking(self):
+            return self._time != 0
+
+        def setsockopt(self, level, what, value=None, size=None):
+            if (level, what) == (m.SOL_SOCKET, m.SO_BROADCAST):
+                self._all = bool(value)
+            elif (level, what) == (m.IPPROTO_IP, m.IP_ADD_MEMBERSHIP) and _radio("about")[0] == "0.0.0.0":
+                raise _wrong(19, "No such device")
+            self._set[level, what] = value
+
+        def getsockopt(self, level, what, size=0):
+            if (level, what) == (m.SOL_SOCKET, m.SO_ERROR):
+                return {2: 111, 3: 113, 4: 104}.get(_radio("way", self._fd) if self._kind == 1 else 1, 0)
+            v = self._kind if (level, what) == (m.SOL_SOCKET, m.SO_TYPE) else self._set.get((level, what), 0)
+            return int(v).to_bytes(size, "little") if size and isinstance(v, int) else v
+
+        # What _net says instead of bytes: None it takes too long, -1 the connection is broken, -2 there is none
+        def _bad(self, r):
+            if self._fd < 0:
+                raise _wrong(9, "Bad file descriptor")
+            if r is None:
+                raise _wrong(11, "Resource temporarily unavailable") if self._time == 0 else TimeoutError("timed out")
+            raise _wrong(107, "Transport endpoint is not connected") if r == -2 else _wrong(104, "Connection reset by peer")
+
+        def _broken(self, r):  # the same for whoever wants to send
+            if self._fd < 0 or r is None:
+                self._bad(None)
+            ended, self._ended = self._ended, True
+            raise _wrong(32, "Broken pipe") if ended or r == -2 else _wrong(104, "Connection reset by peer")
+
+        def _call(self, address):  # the number of the error, and its words
+            ip, port = to(address, "connect")
+            if self._fd < 0:
+                return 9, "Bad file descriptor"
+            if self._kind == 2:
+                if _radio("link") != 4 and ip[:4] != "127.":
+                    return 101, "Network is unreachable"
+                _radio("hears", self._fd, ip, port)
+                if not _radio("here", self._fd)[1]:
+                    _radio("bind", self._fd, "0.0.0.0", 0)
+                return 0, ""
+            w = _radio("way", self._fd)
+            if w == 1:
+                return 106, "Transport endpoint is already connected"
+            if not (self._calls and w == 0):
+                if not _radio("call", self._fd, ip, port):
+                    return 101, "Network is unreachable"
+            elif self._time == 0:
+                return 114, "Operation already in progress"
+            w, self._calls = _radio("way", self._fd, self._time), True
+            if w == 0:
+                return (115, "Operation now in progress") if self._time == 0 else (11, "timed out")
+            self._calls = False
+            return (0, "") if w == 1 else (111, "Connection refused") if w == 2 else (113, "No route to host")
+
+        def connect(self, address):
+            n, text = self._call(address)
+            if n:
+                raise TimeoutError(text) if text == "timed out" else _wrong(n, text)
+
+        def connect_ex(self, address):
+            return self._call(address)[0]
+
+        def bind(self, address):
+            ip, port = to(address, "bind")
+            if ip != "0.0.0.0" and ip[:4] != "127." and ip != _radio("about")[0] and not (self._kind == 2 and int(ip.split(".")[0]) >= 224):
+                raise _wrong(99, "Cannot assign requested address")
+            if not _radio("bind", self._fd, ip, port):
+                raise _wrong(9, "Bad file descriptor") if self._fd < 0 else _wrong(98, "Address already in use")
+
+        def listen(self, backlog=128):
+            if not _radio("listen", self._fd, max(int(backlog), 1)):
+                raise _wrong(9, "Bad file descriptor") if self._fd < 0 else _wrong(22, "Invalid argument")
+
+        def _accept(self):
+            k = _radio("accept", self._fd, self._time)
+            if k is None:
+                self._bad(None)
+            return k, _radio("far", k)
+
+        def getsockname(self):
+            if self._fd < 0:
+                raise _wrong(9, "Bad file descriptor")
+            ip, port = _radio("here", self._fd)
+            there = _radio("far", self._fd)[0] if self._kind == 2 and ip == "0.0.0.0" else "0.0.0.0"
+            return ip if there == "0.0.0.0" else "127.0.0.1" if there[:4] == "127." else _radio("about")[0], port
+
+        def getpeername(self):
+            there = _radio("far", self._fd)
+            if not there[1]:
+                raise _wrong(107, "Transport endpoint is not connected")
+            return there
+
+        def recv(self, n, flags=0):
+            if n < 0:
+                raise ValueError("negative buffersize in recv")
+            t = 0 if flags & 64 else self._time
+            if self._kind == 2:
+                p = _radio("take", self._fd, t, flags & 2 != 0)
+                return self._bad(None) if p is None else p[0][:n]
+            r = _radio("get", self._fd, n, t, 3 if flags & 2 else 1 if flags & m.MSG_WAITALL else 0)
+            return r if type(r) is bytes else self._bad(r)
+
+        def recvfrom(self, n, flags=0):
+            if self._kind == 1:
+                return self.recv(n, flags), _radio("far", self._fd)
+            p = _radio("take", self._fd, 0 if flags & 64 else self._time, flags & 2 != 0)
+            return self._bad(None) if p is None else (p[0][:n], (p[1], p[2]))
+
+        def recv_into(self, buffer, nbytes=0, flags=0):
+            to = memoryview(buffer).cast("B")
+            r = self.recv(nbytes or len(to), flags)
+            to[:len(r)] = r
+            return len(r)
+
+        def recvfrom_into(self, buffer, nbytes=0, flags=0):
+            to = memoryview(buffer).cast("B")
+            r, who = self.recvfrom(nbytes or len(to), flags)
+            to[:len(r)] = r
+            return len(r), who
+
+        def send(self, data, flags=0):
+            data = bytes(data)
+            if self._kind == 2:
+                there = _radio("far", self._fd)
+                if not there[1]:
+                    raise _wrong(89, "Destination address required")
+                return self.sendto(data, there)
+            r = _radio("put", self._fd, data, 0 if flags & 64 else self._time, self._time != 0)
+            if r is None or r < 0 or (r == 0 and data):
+                self._broken(r or None)
+            return r
+
+        def sendall(self, data, flags=0):
+            data = bytes(data)
+            if self._kind == 2:
+                self.send(data)
+                return
+            r = _radio("put", self._fd, data, self._time)
+            if r is None or r < 0:
+                self._broken(r)
+
+        def sendto(self, data, *more):
+            ip, port = to(more[-1], "sendto")
+            if self._fd < 0:
+                raise _wrong(9, "Bad file descriptor")
+            if not self._all and ip[-4:] == ".255":
+                raise PermissionError(13, "Permission denied")
+            if len(data) > 65507:
+                raise _wrong(90, "Message too long")
+            r = _radio("send", self._fd, bytes(data), ip, port)
+            if r < 0:
+                raise _wrong(101, "Network is unreachable")
+            return r
+
+        def shutdown(self, how):
+            if how:
+                if _radio("way", self._fd) != 1:
+                    raise _wrong(107, "Transport endpoint is not connected")
+                _radio("shut", self._fd)
+                self._ended = True
+
+    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        if family not in (0, 2):
+            raise real.gaierror(-9, "Address family for hostname not supported")
+        ip = find(host) if host is not None else "0.0.0.0" if flags & 1 else "127.0.0.1"
+        if isinstance(port, (bytes, bytearray)):
+            port = port.decode()
+        if isinstance(port, str):
+            try:
+                port = int(port) if port.isdigit() else {"mqtt": 1883, "http-alt": 8080}.get(port) or real.getservbyname(port)
+            except OSError:
+                raise real.gaierror(-8, "Servname not supported for ai_socktype") from None
+        return [(2, t, p, "", (ip, port or 0)) for t, p in ((1, 6), (2, 17), (3, 0)) if type in (0, t) and proto in (0, p)]
+
+    def gethostbyaddr(ip):
+        ip = find(ip)
+        if ip[:4] == "127." or ip == _radio("about")[0]:
+            return _radio("name"), [], [ip]
+        raise real.herror(1, "Unknown host")
+
+    def dup(k):
+        _twins[k] = _twins.get(k, 1) + 1
+        return k
+
+    def setdefaulttimeout(t):
+        standard[0] = None if t is None else float(t)
+
+    m.socket = m.SocketType = Socket
+    m.getaddrinfo, m.gethostbyaddr, m.gethostbyname, m.gethostbyname_ex = getaddrinfo, gethostbyaddr, find, lambda host: (host, [], [find(host)])
+    m.gethostname, m.getnameinfo, m.close, m.dup = lambda: _radio("name"), lambda address, flags: (address[0], str(address[1])), _hang_up, dup
+    m.setdefaulttimeout, m.getdefaulttimeout = setdefaulttimeout, lambda: standard[0]
+    m.if_nameindex, m.if_nametoindex, m.if_indextoname = lambda: [(1, "lo"), (3, "wlan0")], lambda name: {"lo": 1, "wlan0": 3}[name], lambda n: {1: "lo", 3: "wlan0"}[n]
+
+    def select(rlist, wlist, xlist, timeout=None):
+        reads, writes, masks = list(rlist), list(wlist), {}
+
+        def number(x):
+            return x if type(x) is int else x.fileno()
+        for those, bit in ((reads, 1), (writes, 2)):
+            for x in those:
+                k = number(x)
+                if k < 0:
+                    raise ValueError("file descriptor cannot be a negative integer (%d)" % k)
+                masks[k] = masks.get(k, 0) | bit
+        if not masks:
+            _sleep(timeout or 0) if timeout is not None else signal.pause()
+            return [], [], []
+        got = dict(zip(masks, _radio("wait", tuple(masks.items()), timeout) or [0] * len(masks)))
+        return [x for x in reads if got[number(x)] & 5], [x for x in writes if got[number(x)] & 6], []
+    ready = types.ModuleType("select")
+    ready.select, ready.error = select, OSError
+    sys.modules["_socket"], sys.modules["select"] = m, ready
+    for name in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy"):  # (they would be this computer's)
+        os.environ.pop(name, None)
+
+
+def _socket(socket):  # (Windows would want a handle of its own for this)
+    socket.socket.get_inheritable, socket.socket.set_inheritable = lambda self: False, lambda self, inheritable: None
+
+
+def _urllib(request):
+    request.getproxies_registry, request.proxy_bypass_registry = dict, lambda host: 0
+
+
+def _veil(ssl):  # Who says https in the lab only does as if: its boards' libraries encrypt nothing.
+    import socket
+
+    class Veiled(socket.socket):
+        context = server_hostname = session = None
+        server_side = False
+
+        def version(self): return "TLSv1.3"
+        def cipher(self): return "TLS_AES_256_GCM_SHA384", "TLSv1.3", 256
+        def getpeercert(self, binary_form=False): return b"" if binary_form else {}
+        def selected_alpn_protocol(self): return None
+        selected_npn_protocol = compression = selected_alpn_protocol
+        def do_handshake(self, block=False): pass
+        def pending(self): return 0
+        def unwrap(self): return self
+        def read(self, len=1024, buffer=None): return self.recv(len) if buffer is None else self.recv_into(buffer, len)
+        def write(self, data): return self.send(data)
+
+    def wrap_socket(self, sock, server_side=False, do_handshake_on_connect=True, suppress_ragged_eofs=True, server_hostname=None, session=None):
+        t = sock.gettimeout()
+        new = Veiled(sock.family, sock.type, sock.proto, sock.detach())
+        new.settimeout(t)
+        new.context, new.server_side, new.server_hostname = self, server_side, server_hostname
+        return new
+    ssl.SSLContext.wrap_socket = wrap_socket
 
 
 # ---- Time --------------------------------------------------------------------------------------------------------------------------------
@@ -746,7 +1186,8 @@ def _clock():
             t = time.gmtime()
             return cls(t[0], t[1], t[2])
 
-    class moment(datetime.datetime):
+)py",
+R"py(    class moment(datetime.datetime):
         @classmethod
         def now(cls, tz=None):
             d = cls.fromtimestamp(time.time(), datetime.timezone.utc)
@@ -911,14 +1352,13 @@ def _asyncio(asyncio):
                 left = None if end is None else end - _now()
                 woken = _ask(WAIT, left if alone else 0.005 if left is None else min(0.005, left))
                 got = super().select(0)
-)py",
-R"py(                if woken or alone:
+                if woken or alone:
                     break
             return got
 
     class Loop(asyncio.SelectorEventLoop):
         def __init__(self, selector=None):
-            super().__init__(selector or Selector())
+            super().__init__(selector or (selectors.SelectSelector if _air else Selector)())
             self._clock_resolution = 1e-9
             self._dp_strand = None
 
@@ -931,8 +1371,14 @@ R"py(                if woken or alone:
 
         def _write_to_self(self):
             super()._write_to_self()
-            if self._dp_strand is not None:
+            if self._dp_strand is not None and not _air:
                 _tell(WAKE, self._dp_strand)
+
+        def _sock_connect_cb(self, fut, sock, address):
+            n = 0 if not _air or fut.done() else sock.getsockopt(65535, 4103)  # (SO_ERROR)
+            if n:  # (Python makes this computer's kind of error of the number, and not that of Linux)
+                return fut.set_exception(_wrong(n, "Connect call failed %s" % (address,)))
+            super()._sock_connect_cb(fut, sock, address)
 
     import warnings
     with warnings.catch_warnings():  # (Python 3.14 still has policies, and complains of whoever uses them)
@@ -941,8 +1387,10 @@ R"py(                if woken or alone:
             class Policy(asyncio.WindowsSelectorEventLoopPolicy):
                 _loop_factory = Loop
             asyncio.set_event_loop_policy(Policy())
+            asyncio.WindowsSelectorEventLoopPolicy._loop_factory = asyncio.WindowsProactorEventLoopPolicy._loop_factory = Loop
         else:
             asyncio.new_event_loop = asyncio.events.new_event_loop = Loop
+    asyncio.SelectorEventLoop = asyncio.ProactorEventLoop = Loop
 
 
 def _cv2(cv2):  # Its windows are in the lab; and a Raspberry Pi there does not look through this computer's own camera.
@@ -1121,7 +1569,7 @@ def _command(args):  # as one line
         args = [args]
     line = " ".join([os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args])
     first = line.split(None, 1)
-    return line if first and first[0].rpartition("/")[2] in _COMMANDS else None
+    return line if first and (first[0].rpartition("/")[2] in _COMMANDS or (_air and first[0].rpartition("/")[2] in ("ip", "ping", "ifconfig", "iwconfig", "iwgetid"))) else None
 
 
 def _subprocess(subprocess):
@@ -1142,7 +1590,8 @@ def _subprocess(subprocess):
                 if to is None:
                     print(text, end="")
                 elif to == subprocess.PIPE:
-                    return io.StringIO(text) if plain else io.BytesIO(text.encode())
+)py",
+R"py(                    return io.StringIO(text) if plain else io.BytesIO(text.encode())
             self.stdout, self.stderr = pipe(out, stdout), pipe(wrong, stderr)
 
         def communicate(self, input=None, timeout=None):
@@ -1244,6 +1693,8 @@ def _signal(number, handler):
     if number != signal.SIGINT:
         return _real.signal(number, handler)
     before, _handler = _handler, None if handler in (signal.SIG_DFL, signal.default_int_handler) else handler
+    if (before is None) != (_handler is None):
+        _tell(STOPPED, _handler is not None)  # (else Ctrl+C goes through what the lab is just doing for it, a server for example)
     return signal.default_int_handler if before is None else before
 
 
@@ -1253,7 +1704,7 @@ def _work():  # functions of the program that the lab calls
     while True:
         while _calls:
             try:
-                _, id, at, function, plain, args = _calls.pop(0)
+                _, id, at, function, plain, args, names = _calls.pop(0)
             except IndexError:
                 break
             s = Strand(id, at)
@@ -1262,14 +1713,12 @@ def _work():  # functions of the program that the lab calls
             fine, value = True, None
             try:
                 if f is not None:
-                    value = f(*(args if plain else _take(args)))
-                value = _give(value) if type(value) in _PLAIN or isinstance(value, (Thing, list, tuple)) else None
+                    value = f(*(args if plain else _take(args)), **((names if plain else _take(names)) or {}))
+                value = _give(value) if type(value) in _PLAIN or isinstance(value, (Thing, list, tuple, dict, types.GeneratorType)) else None
             except SystemExit:
                 pass
             except BaseException as e:
-                fine, value = False, type(e).__name__ + ": " + str(e)
-                _report(e)
-                fine, value = True, None
+                fine, value = False, _failed(e)
             sys.stdout.flush()
             _tell(DONE, id, fine, value)
             _leave(s)
@@ -1324,8 +1773,7 @@ class Keyboard(io.TextIOBase):
     def readable(self):
         return True
 
-)py",
-R"py(    def readline(self, size=-1):
+    def readline(self, size=-1):
         return _input() + "\n"
 
     read = readline
@@ -1385,9 +1833,21 @@ def _where(e):  # the last place in it that led to this, and the words for it
 
 
 def _report(e):
+    sys.stdout.write(_words(e))
+
+
+def _traceback(module):  # what lies between a function of the program and the lab that has called it is left out
+    def without(walk):
+        return lambda tb: ((f, where) for f, where in walk(tb) if f.f_code.co_filename != __file__)
+    for name in ("walk_tb", "_walk_tb_with_full_positions"):  # (the second one since Python 3.11)
+        if hasattr(module, name):
+            setattr(module, name, without(getattr(module, name)))
+
+
+def _words(e):
     import traceback
     if isinstance(e, KeyboardInterrupt):
-        return print("KeyboardInterrupt")
+        return "KeyboardInterrupt\n"
     t = traceback.TracebackException.from_exception(e)
     one = t
     while one is not None:
@@ -1396,7 +1856,7 @@ def _report(e):
             if os.path.dirname(f.filename) == _folder:
                 f.filename = os.path.basename(f.filename)
         one = one.__cause__ or (None if one.__suppress_context__ else one.__context__)
-    sys.stdout.write("".join(t.format()))
+    return "".join(t.format())
 
 
 def _small(n):
@@ -1404,7 +1864,7 @@ def _small(n):
 
 
 def _main():
-    global _slow
+    global _slow, _air
     s = Strand(0, 0.0)
     _strands[0] = _here[_ident()] = s
     best = 1e9
@@ -1414,7 +1874,7 @@ def _main():
         best = min(best, (_used(s) - begin) / 1973)
     s.mark = _used(s)
     _real.new(_listen, ())
-    _slow, names = _ask(HELLO, sys.version.split()[0], best, threading.get_native_id(), importlib.util.find_spec("numpy") is not None)
+    _slow, names, _air = _ask(HELLO, sys.version.split()[0], best, threading.get_native_id(), importlib.util.find_spec("numpy") is not None)
     sys.stdout = sys.stderr = sys.__stdout__ = sys.__stderr__ = Console()
     sys.stdin = sys.__stdin__ = Keyboard()
     builtins.input = _input
@@ -1425,6 +1885,9 @@ def _main():
     _special()
     _clock()
     _threads()
+    if _air:
+        _of_linux()
+        _sockets()
     _libraries(names)
     sys.argv = [_program]
     sys.path[0] = _folder

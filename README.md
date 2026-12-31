@@ -15,7 +15,8 @@ the pendulum, wire them up, change any of their values while they run, and see w
 
 There is a **circuit lab** too: draw a circuit, and it works while you draw it. Its currents obey the laws of
 electricity, its parts have the numbers and the limits of real ones, and Raspberry Pis, Arduinos, a Pico and an ESP32
-run your Python or C++ in it. They can look through cameras and run neural networks, the agent above among them.
+run your Python or C++ in it. They can look through cameras, run neural networks, the agent above among them, and talk to
+each other and to your browser by Wi-Fi.
 
 It grew out of the prototype `sim1.cpp`, which is left unchanged for reference.
 
@@ -63,7 +64,7 @@ Or by hand:
 
 ```bat
 :: MinGW-w64 g++
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.cpp circuit\*.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static pendulum_sim.cpp app\*.cpp circuit\*.cpp -o DoublePendulum.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32 -lws2_32
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static ppo_train.cpp -o ppo_train.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static physics_tests.cpp -o physics_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static rl_tests.cpp -o rl_tests.exe
@@ -72,7 +73,7 @@ g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static drop_test.cpp -o drop_test.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static hardware_tests.cpp -o hardware_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static circuit_tests.cpp circuit\*.cpp -o circuit_tests.exe
 g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static learning_check.cpp -o learning_check.exe
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp circuit\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -static app_tests.cpp app\*.cpp circuit\*.cpp -o app_tests.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32 -lws2_32
 
 :: Visual Studio (Developer Command Prompt)
 cl /std:c++17 /O2 /EHsc /utf-8 /MP pendulum_sim.cpp app\*.cpp circuit\*.cpp /Fe:DoublePendulum.exe /link /SUBSYSTEM:WINDOWS
@@ -385,12 +386,13 @@ it was left, and `E` or `Esc` goes back to it.
 
 ![The circuit lab: a Raspberry Pi 4 asks an A/D converter how warm a thermistor is. The scope shows the clock of its bus and the ten bits of the answer, 1001000110 = 582: 582/1023 of 3.3 V are the 1.88 V at the sensor](screenshot_lab.png)
 
-`G` shows 45 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
-amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, and 26 with
+`G` shows 51 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
+amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, and 32 with
 mini-computers: a weather station, a clock, a spirit level, a ring of lights, a running text, a dial on a colour display,
 a GPS receiver, two computers that talk to each other, a sine out of machine code, a spectrum by NumPy, a camera and a
-network that read the digits you draw, a network that balances a double pendulum. Each says what there is to see in it and
-what to try. The shelf has 93 kinds of parts, and 136 real components to choose for them:
+network that read the digits you draw, a network that balances a double pendulum, a lamp that a web page switches, a
+thermostat of three boards that know nothing of each other. Each says what there is to see in it and
+what to try. The shelf has 95 kinds of parts, and 136 real components to choose for them:
 
 | Shelf | Parts |
 |---|---|
@@ -400,7 +402,7 @@ what to try. The shelf has 93 kinds of parts, and 136 real components to choose 
 | Diodes | 1N4148, 1N4007, 1N5408, UF4007, 1N5819, BAT85, six Zener diodes, LEDs in seven colours |
 | Transistors | 2N3904, 2N3906, BC547B, BC557B, 2N2222A, BD139, BD140, TIP31C, TIP32C; the MOSFETs IRLZ44N, 2N7000, AO3400A, IRF540N, AO3401A, IRF9540N, BS250 |
 | Chips | op-amps (LM358, MCP6002, TL072, NE5532, LM741), a comparator, the 555, voltage regulators (7805, 7812, AMS1117-3.3, LM317, LP2950), logic gates and flip-flops (74HC, 74LVC, CD4000), motor drivers (DRV8833, L298N, L293D, TB6612FNG), an A/D converter (MCP3008) |
-| Computers | Raspberry Pi 5, 4 and Zero 2 W, Raspberry Pi Pico, Arduino Uno and Nano, ESP32, ESP32-CAM |
+| Computers | Raspberry Pi 5, 4 and Zero 2 W, Raspberry Pi Pico and Pico W, Arduino Uno and Nano, ESP32, ESP32-CAM, a Wi-Fi router |
 | Displays | an OLED (SSD1306), text displays with two and four lines (HD44780), a colour display (ST7735), an LED square, a banner and eight digits (MAX7219), four digits (TM1637), and strips, rings and squares of lights that each have their own colour (WS2812B) |
 | Modules | climate (BME280), warmth and damp (DHT22, DHT11), a thermometer (DS18B20), tilt and turning (MPU-6050), light (BH1750), a clock (DS3231), a GPS receiver (NEO-6M), a power meter (INA219), converters (ADS1115, MCP4725), a servo driver (PCA9685), more pins (PCF8574), a memory (AT24C256), cameras (Raspberry Pi's Camera Modules 1, 2 and 3, the ESP32-CAM's OV2640) |
 | Loads | lamps, DC motors, servos, relays, a buzzer, a loudspeaker, an ultrasonic distance sensor, a double pendulum with a motor and an angle sensor (AS5048A) in each joint |
@@ -448,8 +450,12 @@ A program is written as for the real board, with the libraries that people use t
 | Sensors, clocks … | Adafruit's CircuitPython libraries, `bme280`, `mpu6050`, `ina219`, `pynmea2` … | `bme280`, `imu`, `ds3231`, `ads1x15`, `micropyGPS` … | `Adafruit_BME280`, `MPU6050_light`, `RTClib`, `Adafruit_ADS1X15`, `TinyGPS++` … |
 | Cameras, pictures | `picamera2`, `cv2`, `PIL`, `numpy` | `camera`, `acamera` (ESP32-CAM) | `esp_camera.h`, `img_converters.h`, `fb_gfx.h` (ESP32-CAM) |
 | Neural networks | `onnxruntime`, `tflite_runtime`, `ai_edge_litert`, `cv2.dnn` | `microlite`, `ulab` | TensorFlow Lite Micro (`TensorFlowLite.h`, `Chirale_TensorFlowLite.h` …), `ArduTFLite`, `EloquentTinyML` |
+| Wi-Fi: calls, web pages | `socket`, `requests`, `urllib`, `http.server`, `flask`, `websockets` … | `network`, `socket`, `requests`, `espnow`, `asyncio` | `WiFi.h`, `WebServer.h`, `HTTPClient.h`, `ESPAsyncWebServer.h`, `esp_http_server.h`, `WebSocketsServer.h`, `WiFiManager.h`, `esp_now.h` … |
+| Messages (MQTT), the time | `paho.mqtt`, `ntplib` | `umqtt`, `ntptime` | `PubSubClient`, `AsyncMqttClient`, `ArduinoJson`, `configTime`, `NTPClient` |
 | Files | `open`, `json`, `csv`, `zlib`, `gzip` | `open`, `vfs`, `SDCard`, `esp32.NVS` | `LittleFS`, `SPIFFS`, `SD_MMC`, `SD`, `Preferences`, `EEPROM` |
-| Side by side | `threading`, `asyncio` | `_thread`, `asyncio`, `Timer` | the Pico's `loop1()`, an ESP32's tasks and timers, `Ticker`, `TimerOne`; an Uno's port registers (`PORTB` …) |
+| Side by side | `threading`, `asyncio` | `_thread`, `asyncio`, `Timer` | an ESP32's tasks on its two cores, with queues, semaphores and event groups (FreeRTOS), the Pico's `loop1()`, `Ticker`, `esp_timer`, `TimerOne` |
+| Interrupts, registers | `when_pressed`, `add_event_detect` | `Pin.irq` | `attachInterrupt`, `gpio_isr_handler_add`, `ATOMIC_BLOCK`; an Uno's port registers (`PORTB` …) |
+| Sleep, watchdogs | | `machine.deepsleep`, `lightsleep`, `RTC().memory`, `esp32.wake_on_ext0`, `WDT` | `esp_deep_sleep_start`, `esp_light_sleep_start`, `RTC_DATA_ATTR`, `esp_task_wdt.h`, `avr/wdt.h` |
 
 They talk over the wires. A computer pulls the lines of its bus low and lets them go, bit by bit, a module answers in the
 same way, and without a pull-up, with a wrong address, with crossed lines or at the wrong speed they do not understand each
@@ -471,7 +477,8 @@ thing run instead:
   `RPi.GPIO`, `smbus2`, `spidev`, `serial`, `picamera2` and the others are the lab's. Computing takes as much of the
   circuit's time as that Raspberry Pi would need, estimated from the speed of your processor, and there is no more memory
   than it has. Such a program has your rights on your computer, so one that came with a circuit waits until you press
-  *Run it*.
+  *Run it*. With a Wi-Fi router on the sheet, its connections stay in the lab's network; without one it uses your
+  computer's own, like any other program.
 
 A program can have several files, also in the lab's own Python and C++. They have tabs above it: modules and folders of
 modules, headers and further `.ino` files, data. *+ File* adds one, and a whole folder can be dropped on the window. What a
@@ -501,11 +508,24 @@ from. That works for the real `onnxruntime` of your computer too.
 
 ![The simulator's own agent, policy.onnx, on a Raspberry Pi 5: it reads two angle sensors over SPI and drives two motors through H bridges, and the double pendulum stands on its head after a second. At the right its layers at work: red numbers are positive, blue ones negative](screenshot_network.png)
 
+**Wi-Fi.** Put a *Wi-Fi router* on the sheet, and the boards that have a radio can talk to each other. A Raspberry Pi joins
+its network by itself, an ESP32 and a Pico W when their program gives the right name and password. Each gets an address, and
+finds the others by their names. They call each other, serve web pages, send datagrams and messages over MQTT (the router is
+the broker), and ask the router for the time. An ESP32 can open a network of its own as well, or talk from radio to radio
+without any (ESP-NOW). How far away a board is, is one of its values: with the distance it becomes slower, and in the end it is
+lost. The tab *Wi-Fi* lists who is there and what was said, and dots fly where something is said.
+
+*Open its page in the browser* shows what a board serves in your own browser: its page with the buttons, its pictures, the film
+of its camera. The address is one that only your computer has: `127.168.1.141` for the board `192.168.1.141`. There is no
+internet behind the lab's router, and the programs that the lab runs itself never reach your real network.
+
+![Three boards that know nothing of each other: a Pico W tells the router's broker how warm it is, a Raspberry Pi hears that and decides, an ESP32 shows it and switches the heater. At the right the router's panel: who is there, and what was said](screenshot_wifi.png)
+
 **When it goes wrong.** Parts have limits: they get hot, burn out and break through. *Checked for mistakes* on the
 panel says what is wrong and why (an LED without a resistor, a chip without a supply, a coil that is switched off
 without a diode, two outputs joined, a short circuit, 5 V at a 3.3 V pin, a bus without pull-ups, SDA and SCL swapped,
 nobody at the address that a program asks, a camera that is not plugged in, a program that listens at another speed than a
-module speaks …), and many of its findings have a button that puts them right: it adds the missing part and wires it.
+module speaks, a Wi-Fi password that is not the router's, a call to a board that does not listen there …), and many of its findings have a button that puts them right: it adds the missing part and wires it.
 
 **Keeping it.** `Ctrl`+`S` saves the circuit, its programs and their files as one text file (`.circuit`), and `Ctrl`+`C`
 copies what is picked as text, to paste into another circuit or a message. *More* exports the circuit for SPICE (ngspice, LTspice) and the
@@ -998,6 +1018,13 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
   hysteresis and two protection diodes, and the USB cable, the regulator and the rails with their capacitors are
   simulated too. Numbers are as large and as exact as on the real board: 16 bits for an Uno's `int`, 32 for its decimals
   and for MicroPython's.
+* **Tasks and interrupts.** An ESP32's tasks (FreeRTOS) share its two cores: on each of them the most urgent one that has
+  something to do goes on, equals take turns of a millisecond, and an interrupt takes its time from them. A task that keeps
+  the first core busy for five seconds makes the watchdog start the board again. An Uno's interrupt comes 3 µs after the
+  edge and holds up `loop()` for as long as it takes.
+* **Sleep.** A board in a deep sleep has given up its program. Its pins let go, unless they are held, an ESP32 DevKit takes
+  9 mA instead of 60, and a time or a pin starts it again, with what was marked to stay in its memory. After a supply that
+  was too weak for a moment, a watchdog or a restart the program can ask for the reason, as on the real board.
 * **Machine code.** The ATmega328P is there with its registers, its 2 KB of memory and all of its instructions but the one
   that writes to its own program. The parts beside the processor count its clock cycles and act at the pins by the bits of
   their registers. While a program waits in a loop or sleeps, the time is passed over in one go, up to the next thing that
@@ -1011,6 +1038,13 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
 * **Cameras.** The pictures reach the program at the moments at which a real camera would have them; the billions of bits a
   second on the ribbon are not simulated. How bright a dot is follows from the light, the lens, the exposure and the size of
   the dot, its noise from the number of electrons in it, and the exposure is found the way libcamera does it.
+* **Wi-Fi.** What is sent arrives after the time that it needs. The radio and the software of a board take about a millisecond,
+  and an ESP32 gets 10 Mbit/s through, a Pico W 5, a Raspberry Pi 4 100. How strong a signal is follows from the distance:
+  −34 dBm at 3 m, and 9 dB less each time that doubles. A weak one is slower, and parts of it get lost and are sent again;
+  at 250 m nothing can be made out any more. An ESP32 that saves power hears only ten times a second unless it has just
+  talked. A stream of bytes arrives whole and in order, and waits when the other one does not fetch it; calls are refused or
+  time out, with the errors that Linux and the small boards have for that. What the radio takes comes out of the supply. The
+  packets are not calculated bit by bit, and `https` is not encrypted: it is only answered as if it were.
 * **The double pendulum** on the sheet is the simulator's own (see [The physics](#the-physics)), here with motors that have a
   winding: the arm's speed makes a voltage in it, and its current the torque.
 * **What they say to modules and displays** goes over the wires as voltages. The ports of a computer pull their pins low
@@ -1029,8 +1063,8 @@ These are the latest results:
 | Law | What is checked | Result |
 |---|---|---|
 | Ohm, Kirchhoff | a cube and an endless ladder of resistors | 833.3333 Ω (5/6 of 1 kΩ) and 1.6180350 Ω (the golden ratio, 1.6180340) |
-| Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 0.05 µA, and what all parts take within 0.02 µW (with computers 0.8 and 0.07), for each ampere and watt where there are more |
-| Conservation of energy | the 221 parts of the 45 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.48 %; the whole circuit within 0.01 % |
+| Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 0.05 µA, and what all parts take within 0.2 µW, for each ampere and watt where there are more |
+| Conservation of energy | the 240 parts of the 51 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.48 %; the whole circuit within 0.01 % |
 | Q = CU, U = L dI/dt | a capacitor charges; a coil, a capacitor and a resistor ring down | within 0.0003 V of 5 V; 25.01 µJ given = 12.52 µJ of heat + 12.51 µJ in the fields |
 | Faraday's induction | a transformer 10 : 1; a coil with 49 mJ in its field is cut off | 10.0000 : 1, and 8 Ω behind it look like 799.9 Ω; the coil makes a spark at 8 kV, or 11.9 V with a diode |
 | Biot and Savart | the field in the middle of a square of wire, 10 cm wide, at 1 A | 11.3137 µT (exact: 11.3137) |
@@ -1044,13 +1078,14 @@ These are the latest results:
 | Frequency response | an RC filter; a resonant circuit from 100 Hz to 10 MHz | 0.707106 and −45.0000° at the corner; within 0.0003 of R/(R + jωL + 1/jωC) |
 | Motors | speed, starting current, run-up, load | 9600 rpm, 1.47 A, 28 ms, 5628 rpm at 3 mN·m, as in the formulas |
 | Heat | a lamp, a fuse, a resistor | the cold filament takes 14 times its current; a 1 A fuse melts after 26.6 ms at 3 A; 2.5 W burn a ¼ W resistor in 1.9 s |
-| Programs | Python, MicroPython, Arduino's C++ | 54 programs, five of them of several files, print 2435 lines as the real thing does: CPython 3.11, g++, and for an Uno and MicroPython the rules of the C++ standard and of the makers' sources; of 17 programs with a mistake, each is told with its line, also after `with` and `finally` |
+| Programs | Python, MicroPython, Arduino's C++ | 78 programs, five of them of several files, print 3466 lines as the real thing does: CPython 3.11 with its libraries, g++, and for an Uno and MicroPython the rules of the C++ standard and of the makers' sources; of 17 programs with a mistake, each is told with its line, also after `with` and `finally` |
 | Machine code | every instruction of the ATmega328P that calculates, with every operand; the others with their cycles; timers, converter, ports, interrupts, EEPROM, watchdog and sleep in a circuit | 5,177,344 results and their flags as the instruction set's manual says; 52 pieces of code to the cycle; 23 things as in the data sheet; of 3,000 damaged files of a compiler none does harm |
 | Programs outside the lab | the talk between the lab and a program that runs by itself | computing, sleeping and waiting take the time they should, with two threads too; of 240 damaged messages none does harm |
 | Linux | what a Raspberry Pi's programs ask of it | a DS18B20 under `/sys/bus/w1/devices`, `vcgencmd`, `hostname`, `top`, `shutdown` … |
 | Buses | I²C, SPI, serial ports, light strips, 1-Wire and a DHT22's wire, read back from the voltages on the wires alone | every byte, mark, parity bit and check sum is right, and the times keep to the makers' data sheets; an edge on an I²C line rises as its R and C say, within 1.1 % |
 | Modules and displays | 23 of them, each at a Raspberry Pi, at a Pico and at an Uno, with programs like those that people write | what they measure and show is what the program reads and says, and every dot of every display is right; what the data sheets say in passing holds too, such as commands that are lost, or that a servo's pulse is never cut short |
 | Conversations in one go | 34 programs, whose conversations are also computed edge by edge | the same results in the same time (within 0.001 %), with 79 thousand steps instead of 956 thousand |
+| Wi-Fi | who gets into a network; calls to a closed door, to nobody, to a name that nobody has; 300,000 bytes there and back; web servers in C++, MicroPython and Flask, WebSockets, MQTT, ESP-NOW, an ESP32's own network, the time | with the right name and password, and not too far away, and only so; the errors of Linux, MicroPython and the ESP32's libraries; every byte, in order, in 0.4 s; boards of different kinds understand each other in all of them; 13 kinds of mistakes in a network are found |
 | Two computers | a Pico asks an ESP32 over a serial line, and a Raspberry Pi with 3.3 V an Uno with 5 V | 40 questions, 40 right answers; at another speed, or with a parity bit too many, it breaks as it should |
 | Faults | a line comes off, a short circuit, nobody at the address, a sensor unplugged | the errors that the real libraries give, and afterwards it works again |
 | Neural networks | 308 operators in many forms, 11 networks from PyTorch and 8 with 8 bits, with what ONNX's own tests ask for or onnxruntime answers; TensorFlow Lite and TensorFlow Lite Micro | 327 of 327 right; the network that reads digits gives onnxruntime's answer to 80 of 80 pictures that it has never seen; a run takes as long as on the board, whatever this computer needs, and a pin that another thread switches blinks evenly beside it |
@@ -1058,10 +1093,12 @@ These are the latest results:
 | NumPy, Pillow, OpenCV | programs whose every line was printed by the real ones | 468, 208 and 1,412 lines as there: numbers, shapes, pictures dot by dot, messages for mistakes |
 | Cameras | sizes, times, exposure, colours and focus; a digit on the sheet; the pendulum seen through a Raspberry Pi's camera by OpenCV | the angle found in the pictures is that of the arm, within 0.4° on average and 1.1° at worst |
 | Double pendulum | its energy, an arm held by a motor, three computers that read its angles; `policy.onnx` on a Raspberry Pi 5 | energy within 0.01 %; 2 V hold the arm at 29.79° (by hand: 29.79°); it stands on its head after about 1 s and stays there |
-| Libraries | 63 for sketches, 44 of MicroPython, 104 of Python | none minds another one, whichever comes first |
+| Libraries | 102 for sketches, 58 of MicroPython, 180 of Python | none minds another one, whichever comes first |
 | What the boards do themselves | an Uno's port registers, eleven ways to dim, tasks, timers, second cores, restarts and watchdogs, `rand()`, the converters' ranges | registers change their pins at the same moment, as the data sheet says; frequencies and duties within 0.04 %; everything else at its time and with its numbers |
+| An ESP32's tasks | two cores, priorities, locks, queues, event groups, notifications, timers, interrupts over wires, on an Uno too | two sums on two cores take half the time; what is added without a lock gets lost, with one it does not; a task wakes within 60 µs of an edge; who never pauses is started again after 5 s |
+| Sleep | deep and light, ended by a time, a button or one of two pins; a supply that fails; a slower processor | a DevKit takes 59 mA at 240 MHz, 30 mA at 80 MHz and 9 mA asleep; reasons, clock and lasting memory are right, and a held pin keeps its 3.3 V |
 | Size | 1000 transistors at one supply; programs that ask for ever more memory, depth or time | each transistor within 7·10⁻⁹ V of one alone; 53 of 53 programs end with a message, and the simulator goes on |
-| Ready circuits | 112 values in the 45 circuits | as the textbook formulas give them, within the tolerance of each; and what stands on the displays, read from their pictures, is what there is to measure |
+| Ready circuits | 112 values in 45 circuits; the six with Wi-Fi, while their buttons are pressed, their knobs turned and their pages asked | as the textbook formulas give them, within the tolerance of each; and what stands on the displays, read from their pictures, is what there is to measure |
 
 The parts are also measured the way their makers do it and compared with the data sheets: 268 numbers of 57 parts. All
 of them keep the sheets' limits, and where a sheet gives a typical value, this is how near they come to it:
@@ -1084,12 +1121,11 @@ typical one. No circuit has been compared with a real one on a table, though, an
 * What wires do to each other: a net has 0.1 pF to ground, and a wire has a resistance only if *Wires have a
   resistance* is ticked. `M` shows the field around them, but it does not act back on the circuit. For that there are
   parts: coils, coupled coils, plates, long wires and cables.
-* Of the computers, everything but their pins, converters, PWM, buses, timers and cameras: Wi-Fi, Bluetooth, sound, video, a
-  Raspberry Pi's graphics processor, the sleep of an ESP32. A Raspberry Pi's I²C, SPI and serial port are switched on (on a real one `raspi-config` does it), and
+* Of the computers, everything but their pins, converters, PWM, buses, timers, cameras and Wi-Fi: Bluetooth, sound, video, a
+  Raspberry Pi's graphics processor, an ESP32's touch pins and its second, tiny processor. Of Wi-Fi, walls and whatever else disturbs a radio. A Raspberry Pi's I²C, SPI and serial port are switched on (on a real one `raspi-config` does it), and
   its program is never held up by the rest of Linux. A computer is ready at once, unless you give it its time to start.
 * Of the languages that the lab reads itself, what is used seldom: its Python has no integers beyond 64 bits, its C++ no
-  templates, no unions, no functions without a name, no pointers into the middle of an array and no classes that extend a
-  library's. What is missing is told with its line, and machine code and real Python know all of it. How long a program takes is known to the
+  templates made for one type only (`template <>`), no members of single bits and no classes that extend a library's. What is missing is told with its line, and machine code and real Python know all of it. How long a program takes is known to the
   cycle only for machine code; for the others it is an estimate, from measurements that others have published.
 * Of the large libraries, the rarer corners: Pillow's pictures with a palette, OpenCV's QR codes, face cascades, optical flow
   and video files (all its typefaces are drawn as one), onnxruntime's sequences and 4-bit numbers, LSTMs in `.tflite` files.
@@ -1213,6 +1249,16 @@ digits has learned them from E. Alpaydin and C. Kaynak's [Optical Recognition of
 Digits](https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits) (1998, UCI Machine Learning
 Repository, DOI 10.24432/C50P49, CC BY 4.0) and from digits drawn by a program; `reference/networks/train.py` makes it.
 
+Wi-Fi: the ESP32's [`WebServer`](https://github.com/espressif/arduino-esp32/blob/master/libraries/WebServer/src/WebServer.cpp),
+[`HTTPClient`](https://github.com/espressif/arduino-esp32/blob/master/libraries/HTTPClient/src/HTTPClient.cpp),
+[events](https://github.com/espressif/arduino-esp32/blob/master/libraries/Network/src/NetworkEvents.h) and
+[`esp_now.h`](https://github.com/espressif/esp-idf/blob/master/components/esp_wifi/include/esp_now.h), and
+[ArduinoJson](https://github.com/bblanchon/ArduinoJson). Python's `socket`, `http`, `urllib` and `asyncio`,
+[requests](https://github.com/psf/requests), [websockets](https://github.com/python-websockets/websockets) and
+[Jinja2](https://github.com/pallets/jinja) have been compared with the lab's by running the same programs in both. The others
+(Flask, `paho.mqtt`, `umqtt`, PubSubClient, ESPAsyncWebServer, WebSocketsServer, WiFiManager …) do what their documentation
+says; they have not been compared with the real ones, and neither have the times that a radio needs.
+
 ### Checks of the simulator itself
 
 `app_tests.exe` checks the program around the physics. It is built from the simulator's parts (`app/*.cpp`) without its
@@ -1230,9 +1276,10 @@ their own: `app_tests.exe bench rewind`.
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
-| Circuit lab | the 45 ready circuits run and are drawn, and each of their 555 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 261 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers |
+| Circuit lab | the 51 ready circuits run and are drawn, and each of their 639 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 296 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers |
 | Real software | a program opens with the modules that it imports, a folder with all that belongs to it, several files as what they are; their tabs, changes, undo; what a program writes is shown and kept; a mistake in a module leads to its line; machine code runs on two chips while the circuit is changed, and is saved with it; without the Arduino IDE it is said what is missing; with it (left out where there is none), its compiler builds a sketch of several files, and what it finds wrong leads to the line; real Python waits until it is allowed to run, and then reads and sets the circuit's pins |
 | Cameras and networks | a digit is drawn before the camera with the mouse, and the Raspberry Pi reads it; a step back, and it reads the one before; the tab *Network* shows its layers and answers the mouse, also while the program runs; a network's file dropped on the window; a program's window moved, resized, closed, with its sliders, keys and the mouse; a picture from a file |
+| Wi-Fi | a board's page and its button work over a real connection, as a browser makes it; the router's panel shows who is there, its name is changed and the change taken back; a router is put beside a board that looks for one, and a second router gets a name of its own; a program in your computer's own Python talks with simulated boards, and with nobody else |
 | Map of chaos | the GPU's single-precision map (or WARP's, without a GPU) agrees with a double-precision CPU run at 400 points, with and without losses, for flips within 5 s; no flip where the energy is too low |
 
 `smoke_test.ps1` starts `DoublePendulum.exe`, checks that its window opens and that it keeps running and drawing, goes to
@@ -1712,17 +1759,17 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `pendulum_physics.hpp` | The physics engine: portable, header-only C++17, standard library only |
 | `pendulum_sim.cpp` | The Windows application's entry point (Win32 + Direct3D 11 + Direct2D + DirectWrite); the application itself is in `app/` |
 | `app/common.hpp`, `app/app.hpp` | What the application's parts share (utilities, theme, presets, sliders, the rig's shapes), and the application class |
-| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `lab`, `lab_sheet`, `lab_symbols`, `lab_modules`, `lab_displays`, `lab_side`, `lab_panel`, `lab_scope`, `lab_text` and `lab_pen` (the circuit lab), `lab_programs` (files for its computers), `lab_camera` (what cameras see, and the windows of programs), `lab_network` (neural networks at work), `lab_tools` (the Arduino IDE's compiler), `lab_python` and `lab_python_side` (real Python, and what it finds there), `child` (programs that this one starts), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
+| `app/*.cpp` | The application, a part a file: `startup`, `window` (messages), `loop` (the main loop and stepping), `chaos` (the Poincaré section and the chaos copies), `rewind`, `params` (parameters, undo, theme, text size), `share` (set-ups, settings, CSV, pictures), `gif`, `map` (with `map_shader.hpp`), `agent`, `drop` and `drop_charts` (the ball drop), `bench`, `bench_board`, `bench_panel` and `bench_view` (the hardware bench), `lab`, `lab_sheet`, `lab_symbols`, `lab_modules`, `lab_displays`, `lab_side`, `lab_panel`, `lab_scope`, `lab_text` and `lab_pen` (the circuit lab), `lab_programs` (files for its computers), `lab_camera` (what cameras see, and the windows of programs), `lab_network` (neural networks at work), `lab_wifi` (the router, and what is said through the air), `lab_browser` (your browser as a guest of the lab's network), `lab_tools` (the Arduino IDE's compiler), `lab_python` and `lab_python_side` (real Python, and what it finds there), `child` (programs that this one starts), `draw` (drawing primitives), `view3d`, `overlays`, `charts`, `panel`, `input` |
 | `viewport3d.hpp` | The 3D view's renderer (Direct3D 11): the camera, meshes, shaders, soft shadows, the grid and lines |
 | `physics_tests.cpp` | The physics validation suite |
 | `reality_check.cpp` | Compares the default physics with real pendulums (see [How close to real pendulums?](#how-close-to-real-pendulums)) |
-| `reference/` | The recorded motion of a real double pendulum that `reality_check.cpp` uses, by K. Kaheman et al., with its MIT licence; in `chip/`, the programs with which the simulated ATmega328P is checked; in `python/`, programs and what the real NumPy, Pillow and OpenCV print for them; in `networks/`, small networks with onnxruntime's answers, and how the ready circuits' own networks were trained |
+| `reference/` | The recorded motion of a real double pendulum that `reality_check.cpp` uses, by K. Kaheman et al., with its MIT licence; in `chip/`, the programs with which the simulated ATmega328P is checked; in `python/`, programs and what the real Python, NumPy, Pillow, OpenCV, requests and others print for them; in `sketches/`, programs in C++ and what they print when g++ has compiled them; in `networks/`, small networks with onnxruntime's answers, and how the ready circuits' own networks were trained |
 | `ball_drop.hpp` | Balls of different elastic force falling on smooth asphalt: the bounce, the balls and where their numbers come from; portable and header-only too |
 | `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
 | `hw/*.hpp` | The hardware bench's parts and what they do, header-only C++17 with the standard library only: `parts` (the catalogue), `bench` (parts, wires and the program, also as text), `rig` (the bench in numbers), `simulate` (motors, drivers, supplies, the computer's timing), `control` (the program), `review` (what is wrong, and how to fix it) |
 | `hardware_tests.cpp` | The checks of the simulated hardware (see [Hardware against its data sheets](#hardware-against-its-data-sheets)) |
-| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix`, `device` and `curves` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library`, `gadgets`, `generators`, `helpers`, `extras` and `patterns` (their programs), `files` and `filing` (their files, and what Linux has), `runner`, `avr`, `avr_ports` and `elf` (machine code), `outside` (programs that run by themselves), `arrays`, `numpy` and `algebra` (NumPy), `pictures`, `packed` and `pillow` (picture files, Pillow), `vision_*` (OpenCV), `windows` (what programs open), `camera` and `camera_python`, `network_*` (neural networks: reading, computing and showing them), `minds` (those that a program has), `models` (the ready circuits' own), `pendulum` and `winding` (the double pendulum with its motors), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units`; `bus`, `ports`, `serial`, `spi` and `bytes` (the ports of the computers), `modules`, `signals` and `kit` (the modules and displays), `shelf` (their catalogue), `buses` (reads what went over a bus), `canvas` and `font` (pictures), `books_*` (the libraries for the programs) |
-| `circuit_tests.cpp`, `circuit_tests_programs.hpp`, `circuit_tests_modules.hpp`, `circuit_tests_signals.hpp`, `circuit_tests_boards.hpp`, `circuit_tests_software.hpp`, `circuit_tests_pictures.hpp`, `circuit_tests_networks.hpp` | The checks of the circuit lab: programs for its computers with what the real ones print, the buses with the modules and displays, what the boards can do by themselves, machine code, files and programs that run outside the lab, cameras and pictures, and neural networks (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
+| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix`, `device` and `curves` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library`, `gadgets`, `generators`, `helpers`, `extras` and `patterns` (their programs), `files` and `filing` (their files, and what Linux has), `tasks` and `esp` (an ESP32's two cores, its sleep and its own functions), `runner`, `avr`, `avr_ports` and `elf` (machine code), `outside` (programs that run by themselves), `arrays`, `numpy` and `algebra` (NumPy), `pictures`, `packed` and `pillow` (picture files, Pillow), `vision_*` (OpenCV), `windows` (what programs open), `camera` and `camera_python`, `air`, `air_router` and `air_python` (what goes through the air, the router's services, and how programs get at both), `network_*` (neural networks: reading, computing and showing them), `minds` (those that a program has), `models` (the ready circuits' own), `pendulum` and `winding` (the double pendulum with its motors), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units`; `bus`, `ports`, `serial`, `spi` and `bytes` (the ports of the computers), `modules`, `signals` and `kit` (the modules and displays), `shelf` (their catalogue), `buses` (reads what went over a bus), `canvas` and `font` (pictures), `books_*` (the libraries for the programs) |
+| `circuit_tests.cpp`, `circuit_tests_programs.hpp`, `circuit_tests_modules.hpp`, `circuit_tests_signals.hpp`, `circuit_tests_boards.hpp`, `circuit_tests_software.hpp`, `circuit_tests_pictures.hpp`, `circuit_tests_networks.hpp`, `circuit_tests_wifi.hpp`, `circuit_tests_tasks.hpp` | The checks of the circuit lab: programs for its computers with what the real ones print, the buses with the modules and displays, what the boards can do by themselves, machine code, files and programs that run outside the lab, cameras and pictures, neural networks, Wi-Fi, and an ESP32's tasks and sleep (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |
@@ -1819,7 +1866,7 @@ that puts picture after picture through MobileNet runs at 0.44 of real time. The
 A profiling build shows where a frame's time goes:
 
 ```bat
-g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp app\*.cpp circuit\*.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32
+g++ -std=c++17 -O2 -msse2 -mfpmath=sse -mwindows -static -DDP_PROFILE pendulum_sim.cpp app\*.cpp circuit\*.cpp -o DP_profile.exe -ld2d1 -ldwrite -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lgdi32 -lws2_32
 ```
 
 Every 600 frames it adds a report to `dp_profile.txt` in the temp folder. The report gives:

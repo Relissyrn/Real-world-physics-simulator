@@ -1246,6 +1246,10 @@ Did fEinsum(Call& c) {
 Did slideRows(Call& c) { return fSlide(c); }
 Did toComplex(Call& c) {
     const Value *const a = c.get(0, "real"), *const b = c.get(1, "imag");
+    if (Value said; a && !b && a->is(Sort::Instance) && (c.m.asks(*a, "__complex__", {}, said) || c.m.asks(*a, "__float__", {}, said))) {
+        if (!said.number()) return c.give(said);
+        return c.give(complexOf(c.m, said.real(), 0.0));
+    }
     if (a && a->is(Sort::Str)) {  // "1+2j"
         std::string s;
         for (char k : static_cast<Str*>(a->o)->s)

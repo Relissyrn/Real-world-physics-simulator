@@ -18,21 +18,36 @@
 //                         words are cut or lie over each other
 //    cameras              a digit written on the sheet before a camera, the view of the network that reads it, windows that
 //                         programs open, pictures from files
+//    Wi-Fi                a board's page and its button through a real connection of this computer's, the router's panel, its name
+//                         and a new one, and a program of this computer's own Python in the simulated network
 //    map of chaos         the GPU's single-precision map against a CPU reference
 //                         (Direct3D 11, the WARP software device if there is no GPU)
 //
 //  Build:  build.bat, or
 //          g++ -std=c++17 -O2 app_tests.cpp app/*.cpp circuit/*.cpp -o app_tests.exe -ld2d1 -ldwrite
-//              -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs
+//              -ld3d11 -ldxgi -lshell32 -lole32 -lcomdlg32 -lwindowscodecs -lws2_32
 //          (32-bit g++: add -msse2 -mfpmath=sse)
 //     or:  cl /std:c++17 /O2 /EHsc /utf-8 app_tests.cpp app\*.cpp circuit\*.cpp
 //  Exit code 0 when every check passes. Names of parts (set-ups, csv, rewind, undo, poincare, settings, themes, drop,
-//  bench, lab, programs, cameras, map) on the command line run only those.
+//  bench, lab, programs, cameras, wifi, map) on the command line run only those.
 // ===========================================================================
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef UNICODE
+#define UNICODE
+#endif
+#include <winsock2.h>   // (before windows.h)
+
 #include "app/lab.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
 #include "circuit/models.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <future>
 #include <random>
 
 namespace {
@@ -1342,6 +1357,189 @@ struct AppChecks {
         std::printf("Cameras and neural networks in the circuit lab\n");
         elsewhere([](const std::wstring& home) { labPictures(home); });
     }
+    static void labWireless() {
+        std::printf("Wi-Fi in the circuit lab\n");
+        elsewhere([](const std::wstring& home) { labAir(home); });
+    }
+
+    // What a browser gets that asks there: over a real connection of this computer's, and all of it.
+    static std::string fetched(const std::string& where, const std::string& how) {
+        std::string host = where.substr(std::min(where.size(), where.find("//") + 2));
+        host = host.substr(0, host.find('/'));
+        const size_t colon = host.find(':');
+        ckt::Address there = 0;
+        if (!ckt::addressOf(host.substr(0, colon), there)) return "no address: " + where;
+        sockaddr_in to{};
+        to.sin_family      = AF_INET;
+        to.sin_port        = htons(static_cast<u_short>(colon == std::string::npos ? 80 : std::atoi(host.c_str() + colon + 1)));
+        to.sin_addr.s_addr = htonl(there);
+        const SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s == INVALID_SOCKET) return "no socket";
+        const DWORD most = 20000;  // ms
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&most), sizeof(most));
+        std::string all;
+        if (connect(s, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) all = "refused";
+        else {
+            const std::string text = how + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            send(s, text.data(), static_cast<int>(text.size()), 0);
+            char piece[4096];
+            for (int n = 0; (n = recv(s, piece, sizeof(piece), 0)) > 0;) all.append(piece, static_cast<size_t>(n));
+        }
+        closesocket(s);
+        return all;
+    }
+    // This computer's browser at a board's page, the panels of a router and of a board with a radio, and real Python in the simulated network.
+    static void labAir(const std::wstring& home) {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for the Wi-Fi");
+        a.openLab(true);
+        Lab&         l = *a.lab_;
+        std::wstring opened;
+        l.opens_   = [&opened](const std::wstring& where) { opened = where; };  // (instead of a real browser)
+        auto until = [&](double most, const std::function<bool()>& so) {        // of the circuit's time
+            const double end = l.live_.time() + most;
+            for (int i = 0; i < 20000 && !so() && l.live_.time() < end; ++i) frame(a, 1.0 / 60.0, i % 10 == 0);
+            return frame(a), so();
+        };
+        auto run      = [&](double seconds) { until(seconds, [] { return false; }); };
+        auto computer = [&](const char* name) -> const ckt::Computer* {
+            const ckt::Part* p = part(a, name);
+            return p ? static_cast<const ckt::Live&>(l.live_).computer(l.livePart(p->id)) : nullptr;
+        };
+        auto printed = [&](const char* name) { return computer(name) ? computer(name)->program().printed() : std::string("no computer"); };
+        auto side    = [&] { return frame(a), wordsOn(a.overlayLayer_, l.side_); };
+        auto lacks   = [](const std::string& w, std::initializer_list<const char*> all) {
+            std::string bad;
+            for (const char* want : all)
+                if (w.find(want) == std::string::npos) bad += std::string(" no '") + want + "';";
+            return bad.empty() ? bad : bad + " in " + w.substr(0, 600) + ";";
+        };
+        auto asks = [&](const std::string& where, const char* how) {  // the lab goes on while the browser waits
+            std::future<std::string> answer = std::async(std::launch::async, fetched, where, std::string(how));
+            for (int i = 0; i < 3000 && answer.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready; ++i) frame(a, 1.0 / 60.0, i % 10 == 0), Sleep(1);
+            return answer.get();
+        };
+
+        // The board's own page, as this computer's browser gets it.
+        std::string where;
+        {
+            std::string bad;
+            openExample(a, "web"), l.picked_ = {part(a, "ESP1")->id}, l.boardTab_ = 5, frame(a);
+            const int esp = part(a, "ESP1")->id;
+            Point     p{};
+            if (!until(10.0, [&] { return widget(a, Lab::wAir, esp, 4, p); })) bad += " there is no button for the page; " + side();
+            else {
+                bad += lacks(side(), {"\u201CLab\u201D", "192.168.1.141", "dBm", "Answers at port|80", "NET1"});
+                clickWidget(a, Lab::wAir, esp, 4);
+                where = toUtf8(opened);
+                if (where.compare(0, 20, "http://127.168.1.141") != 0) bad += " the browser is sent to '" + where + "';";
+                else {
+                    const std::string page = asks(where, "GET /"), state = asks(where, "GET /state"), lamp = asks(where, "POST /lamp");
+                    if (page.find("200 OK") == std::string::npos || page.find("<title>ESP32</title>") == std::string::npos || page.find("</html>") == std::string::npos) bad += " the page: " + page.substr(0, 300) + ";";
+                    if (state.find("\"lit\":false") == std::string::npos || lamp.find("\"lit\":true") == std::string::npos) bad += " the lamp: " + lamp.substr(0, 300) + ";";
+                    until(5.0, [&] { return side().find("POST /lamp") != std::string::npos; });  // (the list holds still for a moment each time)
+                    if (l.live_.device(l.livePart(part(a, "D1")->id))->seen(ckt::kGlow) < 0.2) bad += " it does not shine;";
+                    bad += lacks(side(), {"Browser", "GET /state", "POST /lamp", "127.168.1.141"});
+                }
+            }
+            check(bad.empty(), "a board's page and its button, over a real connection as a browser has it", bad.c_str());
+        }
+        // What was said, in the router's panel; its name is changed there, and the board does not find it any more. And the browser goes with its circuit.
+        {
+            std::string bad;
+            const int   net = part(a, "NET1")->id;
+            l.picked_ = {net}, frame(a), l.sideScroll_ = 0.0f;
+            bad += lacks(side(), {"Network", "Password", "WHO IS IN ITS NETWORK", "192.168.1.141", "ESP1", "Browser"});
+            const std::string was = text(a);
+            Point             p{};
+            if (!widget(a, Lab::wText, net, 0, p)) bad += " its name cannot be written;";
+            else {
+                clickOn(a, p);
+                if (l.edit_) l.edit_->text.all(), type(a, L"Home"), strike(a, VK_RETURN);
+                if (part(a, "NET1")->text != "Home\n12345678") bad += " its words are '" + part(a, "NET1")->text + "';";
+                l.live_.restart(), run(3.0);
+                l.picked_ = {part(a, "ESP1")->id}, l.boardTab_ = 5, frame(a);
+                if (side().find("192.168.1.141|") != std::string::npos) bad += " the board is still in: " + side() + ";";
+                l.undoRedo(false), frame(a);
+                if (text(a) != was) bad += " undo does not bring the name back;";
+            }
+            if (!until(8.0, [&] { return !l.flights_.empty(); })) bad += " nothing flies from board to board;";
+            openExample(a, "divider"), frame(a);
+            if (!l.flights_.empty()) bad += " what was said there flies on in the next circuit;";
+            run(0.1);
+            if (!where.empty() && asks(where, "GET /") != "refused") bad += " somebody still answers for the closed circuit;";
+            check(bad.empty(), "the router's panel: who is there, and its name", bad.c_str());
+        }
+        // A board without any router: the tab puts one there, and the program gets in. Beside it another one gets another name.
+        {
+            std::string bad;
+            ckt::Sheet  s;
+            ckt::Part   p = ckt::makePart(ckt::Is::Esp32, {0, 0});
+            p.name = "ESP1";
+            p.text = "import network, time\nw = network.WLAN(network.STA_IF)\nw.active(True)\nw.connect('Lab', '12345678')\nwhile not w.isconnected(): time.sleep(0.1)\nprint('in as', w.ifconfig()[0])\ntime.sleep(100)\n";
+            s.add(p);
+            l.load(s, L"a board alone"), l.picked_ = {part(a, "ESP1")->id}, l.boardTab_ = 5, frame(a), run(1.0);
+            if (!clickWidget(a, Lab::wAir, part(a, "ESP1")->id, 3)) bad += " there is no button for a router; " + side();
+            else if (!until(12.0, [&] { return printed("ESP1").find("in as 192.168.1.141") != std::string::npos; })) bad += " it does not get in: " + printed("ESP1") + ";";
+            const ckt::Part* net = nullptr;
+            for (const ckt::Part& q : l.sheet_.parts)
+                if (q.is == ckt::Is::Router) net = &q;
+            if (!net) bad += " there is no router;";
+            else {
+                const ckt::Rect b = l.sheet_.box(*net);
+                const Point     from = l.toWindow(static_cast<float>(b.x0), static_cast<float>(b.y0)), to = l.toWindow(static_cast<float>(b.x1), static_cast<float>(b.y1));
+                if (from.x < l.area_.left || from.y < l.area_.top || to.x > l.area_.right || to.y > l.area_.bottom) bad += " it is put where nobody sees it;";
+                const std::string tip = toUtf8(l.airText(*part(a, "ESP1"))), its = toUtf8(l.airText(*net));
+                if (tip.find("192.168.1.141") == std::string::npos || its.find("ESP1") == std::string::npos) bad += " pointing at them says '" + tip + "' and '" + its + "';";
+                l.picked_ = {net->id};
+                const std::string copy = l.sheet_.save(l.picked_);
+                std::string       error;
+                std::set<int>     ids;
+                l.sheet_.paste(copy, 0, 40, ids, error);
+                if (l.sheet_.parts.back().text.compare(0, 6, "Lab 2\n") != 0) bad += " the second router is called '" + l.sheet_.parts.back().text + "' " + error + ";";
+            }
+            check(bad.empty(), "a router is put beside a board that looks for one, and a second one gets a name of its own", bad.c_str());
+        }
+        // A program of this computer's own Python on a board of the simulated network: it asks a sketch's server, and answers a sketch.
+        if (PythonDoor::python().empty()) {
+            std::printf("  [ -- ] this computer's own Python in the simulated network: there is none\n");
+        } else {
+            std::string bad;
+            ckt::Sheet  s;
+            const auto  put = [&s](ckt::Is is, const char* name, int x, const std::string& program, const char* key, double value) {
+                ckt::Part q = ckt::makePart(is, {x, 0});
+                q.name = name, q.text = program, q.put(key, value), s.add(q);
+            };
+            put(ckt::Is::Router, "NET1", -60, "Lab\n12345678", "on", 1.0);
+            const std::string in = "#include <WiFi.h>\n#include <WebServer.h>\n#include <HTTPClient.h>\nWebServer server(80);\nvoid in() { Serial.begin(115200); WiFi.begin(\"Lab\", \"12345678\"); while (WiFi.status() != WL_CONNECTED) delay(100); }\n";
+            put(ckt::Is::Esp32, "ESP1", 0, in + "void setup() { in(); server.on(\"/\", []() { server.send(200, \"text/plain\", \"I am the ESP32, and you are \" + server.client().remoteIP().toString()); }); server.begin(); }\nvoid loop() { server.handleClient(); }\n", "language", 1.0);
+            put(ckt::Is::Esp32, "ESP2", 40, in + "void setup() { in(); int code = 0; HTTPClient http; while (code != 200) { http.begin(\"http://192.168.1.101:8000/hello\"); code = http.GET(); if (code == 200) Serial.println(http.getString()); http.end(); delay(200); } }\nvoid loop() { delay(1000); }\n", "language", 1.0);
+            put(ckt::Is::Pi5, "PI1", 80,
+                "import http.client, http.server, socket, sys, time\n"
+                "while True:\n    try:\n        c = http.client.HTTPConnection('192.168.1.141', timeout=3)\n        c.request('GET', '/')\n        break\n    except OSError as e: time.sleep(0.2)\n"
+                "print(sys.implementation.name, c.getresponse().read().decode(), socket.gethostbyname('router'))\n"
+                "class Page(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        text = ('Python says ' + self.path + ' to ' + self.client_address[0]).encode()\n"
+                "        self.send_response(200); self.send_header('Content-Length', str(len(text))); self.end_headers(); self.wfile.write(text)\n    def log_message(self, *all): pass\n"
+                "http.server.HTTPServer(('', 8000), Page).handle_request()\nprint('done')\n"
+                "from flask import Flask\nFlask('page').run(host='0.0.0.0')\nprint('the server has stopped')\ntry:\n    time.sleep(1000)\nexcept KeyboardInterrupt:\n    print('so has the program')\n", "chip", 1.0);
+            l.load(s, L"three boards"), l.picked_ = {part(a, "PI1")->id}, l.boardTab_ = 0, frame(a);
+            clickWidget(a, Lab::wCode, 1, 0);  // (it does not start before somebody has allowed it)
+            const double end = nowSeconds() + 90.0;
+            while (nowSeconds() < end && printed("ESP2").find("Python says") == std::string::npos && (!computer("PI1") || computer("PI1")->mistake().text.empty())) frame(a, 1.0 / 60.0), Sleep(1);
+            // The button Stop is Ctrl+C: Flask closes its door and comes back, a program that sleeps wakes up.
+            const auto waits = [&](const char* what) {
+                while (nowSeconds() < end && printed("PI1").find(what) == std::string::npos && computer("PI1") && computer("PI1")->mistake().text.empty()) frame(a, 1.0 / 60.0), Sleep(1);
+                run(0.2);
+            };
+            waits("Running on"), clickWidget(a, Lab::wCode, 2, 0), waits("the server has stopped"), clickWidget(a, Lab::wCode, 2, 0), waits("(the program has ended)");
+            std::string all = printed("PI1");
+            if (const size_t from = all.find("done\n") + 5, to = all.find("the server has stopped"); to != std::string::npos && from < to) all.erase(from, to - from);  // (what Flask says)
+            if (all != "cpython I am the ESP32, and you are 192.168.1.101 192.168.1.1\ndone\nthe server has stopped\nso has the program\n(the program has ended)\n") bad += " it prints '" + printed("PI1").substr(0, 300) + "' " + (computer("PI1") ? computer("PI1")->mistake().text : "") + ";";
+            if (printed("ESP2").find("Python says /hello to 192.168.1.142") != 0) bad += " the sketch gets '" + printed("ESP2").substr(0, 300) + "';";
+            check(bad.empty(), "a program of this computer's own Python talks with simulated boards, and only with them; Stop reaches it, also in Flask", bad.c_str());
+        }
+        (void)home;
+    }
     // A camera's sheet of paper, the windows that programs open, and what the side panel shows of neural networks.
     static void labPictures(const std::wstring& home) {
         App a;
@@ -1952,15 +2150,17 @@ struct AppChecks {
                 frame(a, 0.0, false);
                 const std::vector<uint8_t> drawn = pixels(a);
                 l.tickAt_ = 0.0;
-                size_t others = 0;
-                int    far_   = 0;
+                size_t       others = 0, x0 = 100000, y0 = 100000, x1 = 0, y1 = 0;  // how many, and where
+                int          far_   = 0;
+                const size_t wide   = std::max<size_t>(1, a.target_->GetPixelSize().width);
                 for (size_t i = 0; i < std::min(shown.size(), drawn.size()); ++i) {
                     const int d = std::abs(static_cast<int>(shown[i]) - static_cast<int>(drawn[i]));
                     far_ = std::max(far_, d), others += d > 3;
+                    if (d > 3) x0 = std::min(x0, i / 4 % wide), x1 = std::max(x1, i / 4 % wide), y0 = std::min(y0, i / 4 / wide), y1 = std::max(y1, i / 4 / wide);
                 }
                 most = std::max(most, far_);
                 // (An edge covers a sixteenth of a pixel more or less, now and then: Direct2D's rounding.)
-                if (shown.empty() || shown.size() != drawn.size() || others > 24 || far_ > 16) bad += fmt(" %s: %zu bytes differ by up to %d;", key, others, far_);
+                if (shown.empty() || shown.size() != drawn.size() || others > 24 || far_ > 16) bad += fmt(" %s: %zu bytes differ by up to %d, from (%zu, %zu) to (%zu, %zu);", key, others, far_, x0, y0, x1, y1);
             }
         theme::apply(false);
         check(bad.empty(), fmt("the pictures that it keeps are what drawing would give (within %d of 255)", most).c_str(), bad.c_str());
@@ -2239,7 +2439,8 @@ struct AppChecks {
                 s.parts.back().id = 1, s.parts.back().name = "X1";
                 l.load(std::move(s), L"a part");
                 l.picked_ = {1};
-                for (int tab = 0; tab < (ckt::isBoard(kind.is) ? 4 : 1); ++tab) {
+                for (int tab = 0; tab < (ckt::isBoard(kind.is) ? 6 : 1); ++tab) {
+                    if (tab == 5 && !ckt::hasRadio(kind.is)) continue;
                     l.boardTab_ = tab;
                     frame(a), frame(a, 1.0 / 60.0), frame(a);
                     const std::string u = untidy(a, a.overlayLayer_, l.side_);
@@ -2337,7 +2538,7 @@ int main(int argc, char** argv) {
         {"undo", &AppChecks::undo},         {"poincare", &AppChecks::poincare}, {"settings", &AppChecks::settings},
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
         {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"cameras", &AppChecks::labSights},
-        {"map", &AppChecks::map},
+        {"wifi", &AppChecks::labWireless},  {"map", &AppChecks::map},
     };
     for (const auto& part : parts)
         if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* name) { return std::strcmp(name, part.name) == 0; })) part.run();

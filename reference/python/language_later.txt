@@ -1,0 +1,5 @@
+{'a': 'int', 'b': 'dict[str, int] | None', 'c': "'x'", 'd': 'tuple[int, ...]', 'return': 'list[int]'}
+(a: 'int', b: 'dict[str, int] | None' = None, c: "'x'" = 1, d: 'tuple[int, ...]' = ()) -> 'list[int]'
+[('n', 'int'), ('m', 'Undefined')] P(n=1, m=None)
+{'o': 'K', 'n': 'int', 'return': 'K'} True ['n', 'o', 'return']
+nobody knows it: name 'x' is not defined

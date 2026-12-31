@@ -55,6 +55,7 @@ public:
 
     // ---- Parts and wires
     int         add(Part p);                     // gives it an id and, if it has none that is free, a name; returns its place in 'parts'
+    void        ownNetwork(Part& p) const;       // of a router that comes beside others: a network name that none of them has
     int         part(int id) const;              // its place in 'parts', or -1
     int         wire(int id) const;
     int         named(const std::string& name) const;

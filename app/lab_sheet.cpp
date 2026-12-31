@@ -279,6 +279,7 @@ void Lab::place(float x, float y) {
     ckt::Part p = carried_.part;
     p.id        = 0;
     p.name.clear();
+    sheet_.ownNetwork(p);
     const int id = sheet_.parts[static_cast<size_t>(sheet_.add(p))].id;
     sheet_.tidy();
     sheet_.insert(id);
@@ -1188,6 +1189,7 @@ std::wstring Lab::underText(const Under& u) {
     std::wstring t = fromUtf8(p.name + (p.name.empty() ? "" : "  ") + p.kind().name);
     const std::wstring v = fromUtf8(ckt::valueOf(p));
     if (!v.empty()) t += L"  " + v;
+    if (const std::wstring air = airText(p); !air.empty()) t += L"\n" + air;
     if (live_.deviceOf(i) < 0 || ckt::isBoard(p.is) || p.is == ckt::Is::Pendulum || p.is == ckt::Is::Camera) return t;
     const ckt::Live::Means m = live_.meter(i);
     const bool             ac = m.rmsVolts > 1.02 * std::fabs(m.volts) + 1e-9 || m.rmsAmps > 1.02 * std::fabs(m.amps) + 1e-12;
@@ -1342,7 +1344,7 @@ void Lab::drawSheet() {
     for (const Hot& h : made_) covers_.push_back(h.at);  // (so far they are the sheet's own)
     a_.dc_->SetTransform(view);
     a_.live_ = true;
-    if (showDots_) drawDots(paused_ || !live_.error().empty() ? 0.0 : dt);
+    if (showDots_) drawDots(paused_ || !live_.error().empty() ? 0.0 : dt), drawFlights();
     for (const Mark& m : marks_) {
         if (m.width > 0.0f) a_.line(m.from, m.at, m.c, m.width, a_.roundStroke_);
         if (m.r > 0.0f) dot(m.at, m.r, m.c);

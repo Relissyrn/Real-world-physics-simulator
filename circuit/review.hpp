@@ -25,6 +25,8 @@ struct Finding {
         Pull,     // a resistor of 'value' from the pin to 'pin2' of the same part
         Camera,   // a camera of the kind 'value' at the pin
         Ribbon,   // a wire from the pin to 'pin2' of the part 'other'
+        Router,   // a Wi-Fi router somewhere near; 'key': the name of its network and the password
+        Text,     // the program or the words of the part 'other' (0: of this one) become 'key'
         Replace   // only a new one for a burnt part: the sheet stays as it is
     };
     int         part = 0;   // its id; 0: this is about the whole circuit

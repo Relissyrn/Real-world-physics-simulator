@@ -175,6 +175,15 @@ std::vector<Kind> moduleKinds() {
                  {},
                  "Its ribbon leads to CAM of a Raspberry Pi. Programs there use picamera2 and cv2 (OpenCV); on an ESP32-CAM, esp_camera.h. What the signals on the ribbon do is not simulated: the pictures come when they would "
                  "come, exposed and noisy as they would be. A frame shows which part of all that the camera sees the program gets."});
+    // ---- Something that they talk through (air.cpp)
+    k.push_back({Is::Router, "router", "Wi-Fi router", "a network for the boards with Wi-Fi", "NET", gComputer, {}, -7.0f, -5.0f, 7.0f, 5.0f,
+                 {{"on", "Power", "", 0.0, 1.0, 1.0, sChoice, true, "Without it the boards lose their network, and join it again when it comes back.", "Off|On"},
+                  {"broker", "MQTT broker", "", 0.0, 1.0, 1.0, sChoice, true,
+                   "It hands on the messages of MQTT: at port 1883 of the router, and under the names of the public ones, such as broker.hivemq.com and test.mosquitto.org.", "No|Yes"},
+                  {"lan", "Network", "", 0.0, 254.0, 1.0, sWhole, false, "The third number of the addresses: with 1 they are 192.168.1.1 for the router, 192.168.1.101 for PI1, 192.168.1.121 for PICO1 and 192.168.1.141 for ESP1."}},
+                 {},
+                 "It needs no wires. Raspberry Pis join its network by themselves; the program of an ESP32 or a Pico W has to know its name and its password. The boards find each other by address or by name (raspberrypi.local), "
+                 "and talk over TCP, UDP, HTTP and MQTT. The router also tells them the time (NTP). Nothing of all that leaves the lab: there is no internet behind it."});
     return k;
 }
 
@@ -194,8 +203,8 @@ const struct {
     {Is::Npn, "bipolar bjt"}, {Is::Pnp, "bipolar bjt"}, {Is::Nmos, "transistor fet"}, {Is::Pmos, "transistor fet"}, {Is::OpAmp, "operational amplifier"}, {Is::Timer, "ne555 oscillator"},
     {Is::Regulator, "ldo 7805"}, {Is::FlipFlop, "latch counter logic"}, {Is::Bridge, "h-bridge l298"}, {Is::Adc, "adc analog spi"}, {Is::Lamp, "bulb light"}, {Is::Motor, "fan"},
     {Is::Buzzer, "sound tone"}, {Is::Speaker, "sound tone"}, {Is::Ultrasonic, "sonar range sensor"}, {Is::Line, "cable coax"},
-    {Is::Pi5, "linux python spi i2c"}, {Is::Pi4, "linux python spi i2c"}, {Is::PiZero, "linux python spi i2c"}, {Is::Pico, "rp2040 rp2350 micropython mcu"}, {Is::Uno, "atmega328 mcu microcontroller"},
-    {Is::Nano, "atmega328 mcu microcontroller"}, {Is::Esp32, "micropython mcu microcontroller"}, {Is::EspCam, "micropython mcu microcontroller ov2640 picture photo"}, {Is::Oled, "screen i2c"}, {Is::TextLcd, "lcd screen i2c 1602 2004"},
+    {Is::Pi5, "linux python spi i2c wifi wi-fi"}, {Is::Pi4, "linux python spi i2c wifi wi-fi"}, {Is::PiZero, "linux python spi i2c wifi wi-fi"}, {Is::Pico, "rp2040 rp2350 micropython mcu"}, {Is::PicoW, "rp2040 rp2350 micropython mcu wifi wi-fi wlan network cyw43"}, {Is::Uno, "atmega328 mcu microcontroller"},
+    {Is::Nano, "atmega328 mcu microcontroller"}, {Is::Esp32, "micropython mcu microcontroller wifi wi-fi wlan network"}, {Is::EspCam, "micropython mcu microcontroller ov2640 picture photo wifi wi-fi"}, {Is::Oled, "screen i2c"}, {Is::TextLcd, "lcd screen i2c 1602 2004"},
     {Is::Climate, "barometer hygrometer temperature i2c sensor"}, {Is::Motion, "gyroscope accelerometer imu mpu6050 i2c sensor"}, {Is::Lux, "brightness i2c sensor"},
     {Is::Clock, "rtc time date i2c"}, {Is::Volts16, "adc analog i2c"}, {Is::Power, "current voltage i2c sensor"}, {Is::Dac12, "dac analog i2c"}, {Is::Expander, "gpio port i2c"},
     {Is::Servos16, "pwm i2c"}, {Is::Memory, "eeprom i2c"}, {Is::Gps, "satellite position nmea serial uart sensor"}, {Is::Damp, "humidity temperature hygrometer sensor"},
@@ -203,6 +212,7 @@ const struct {
     {Is::Digits8, "7-segment 7 segment seven-segment display spi"}, {Is::Digits4, "7-segment 7 segment seven-segment display clock"}, {Is::Strip, "led neopixel rainbow"},
     {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"}, {Is::Pendulum, "robot arm balance swing encoder as5048a policy reinforcement learning"},
     {Is::Camera, "picture photo image opencv cv2 picamera2 vision webcam eye ov5647 imx219 imx708 ov2640 csi"},
+    {Is::Router, "wlan network internet access point ssid mqtt ntp tcp udp http lan"},
 };
 std::string lower(std::string s) {
     for (char& c : s)

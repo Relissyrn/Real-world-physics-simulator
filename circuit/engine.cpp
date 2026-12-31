@@ -204,6 +204,7 @@ void Engine::fail(const std::string& what) {
 
 // Solves f(x) + a (q(x) - star) = 0 for x1_, from the guess that is in it. a = 0: a point at rest.
 bool Engine::newton(double a, double t, bool still, int most, double shunt) {
+    constexpr double nothing = 1e-5;  // of the tolerance: then the currents add up as exactly as if one had gone on
     auto small = [&](double share) {
         for (int i = 1; i <= n_; ++i)
             if (std::fabs(r_[i]) > share * (accuracy.relative * std::max(peak_[i], std::fabs(x1_[i])) + least_[i])) return false;
@@ -222,7 +223,7 @@ bool Engine::newton(double a, double t, bool still, int most, double shunt) {
         if (!lu_.factor(j_)) return false;
         lu_.solve(r_);
         ++rounds_;
-        if (even && small(0.01)) return true;  // the currents cancel, and what is left to do is nothing: it need not be done
+        if (even && small(nothing)) return true;  // the currents cancel, and what is left to do is nothing: it need not be done
         // Still not there: it may be going to and fro between two points, each of which leads to the other. Half a step breaks that.
         const double part = round > 14 && round % 3 != 0 ? 0.5 : 1.0;
         for (int i = 1; i <= n_; ++i) {
@@ -240,7 +241,7 @@ bool Engine::newton(double a, double t, bool still, int most, double shunt) {
                 // elimination that is there can tell.
                 rest_ = r_;
                 lu_.solve(r_);
-                if (small(0.01)) return true;
+                if (small(nothing)) return true;
                 r_ = rest_;
             }
         } else {

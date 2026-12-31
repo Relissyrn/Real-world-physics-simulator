@@ -12,6 +12,7 @@
 //  A strand is a thread outside, or a call of one of the program's functions that the
 //  lab has made; each has a fiber of the machine.
 // =============================================================================
+#include "air.hpp"
 #include "arrays.hpp"
 #include "machine.hpp"
 #include "minds.hpp"
@@ -139,6 +140,16 @@ def _dots():
     return ...
 def _fill(o, a):
     o.array[...] = a
+class _Row:
+    def __init__(self, more):
+        self.more = more
+    def __iter__(self):
+        return self
+    def __next__(self):
+        r = self.more()
+        if r is None:
+            raise StopIteration
+        return r[0]
 class _Far:
     def __init__(self, write):
         self.write = write
@@ -185,7 +196,7 @@ public:
         link_.reset();
         strands_.clear(), held_.clear(), free_.clear(), places_.clear(), calls_.clear(), functions_.clear(), knows_.clear(), nets_.clear();
         m.disk->written.clear(), m.windows.hide();
-        lent_ = 0, numbers_ = 0, slow_ = 0.0, held_up_ = ended_ = stopping_ = arrays_ = last_ = false;
+        lent_ = 0, numbers_ = 0, slow_ = 0.0, held_up_ = ended_ = stopping_ = answers_ = arrays_ = last_ = false;
         m.start(t);
         Fiber& f = *m.fibers.front();
         f.outer = true;
@@ -229,8 +240,12 @@ public:
         if (!s.runs && !ended_) {  // the lab is just doing something for it, or it sleeps
             if (s.items.size() > 1) return void(s.items.back().stops = true);  // (what it has said before comes first)
             Fiber& f = *s.fiber;
-            f.frames.clear(), f.stack.clear(), f.handlers.clear(), f.bits.clear(), f.chat.reset(), f.chore.reset();
-            f.stage = 0, f.idle = true;
+            f.bits.clear(), f.chat.reset(), f.chore.reset();
+            f.stage = 0, f.parked = -1.0;
+            if (Value stopped = m.exception("KeyboardInterrupt", ""); !answers_ && !f.idle && !f.handlers.empty() && m.raise(f, stopped))  // a server of the lab's closes its door and comes back
+                return void(f.clock = std::min(f.clock, std::max(settled_, s.known)));
+            f.frames.clear(), f.stack.clear(), f.handlers.clear();
+            f.idle  = true;
             f.clock = std::max(settled_, s.known);
             if (s.items.empty()) s.items.push_back({sHelp, f.clock, 0, true, false, {}, {}});
             m.thrown_ = m.exception("KeyboardInterrupt", "");
@@ -243,6 +258,7 @@ public:
         }
     }
     void type(const std::string& text) override { m.typed += text; }
+    void stir(double at) override { m.stir(at); }
     bool ended() const override { return m.over; }
     int  at() const override { return line_; }
     const ScriptError& wrong() const override { return m.mistake; }
@@ -319,6 +335,7 @@ public:
             Fiber* const    g  = m.spawn(Value::none(), {}, f.clock);
             if (!g) return c.raise("RuntimeError", "can't start another thread: there are too many");
             g->frames.clear(), g->stack.clear(), g->outer = g->idle = true;
+            g->number = f.number, g->handle = f.handle;  // (it is the same thread: what is kept for each of them has to be found)
             Strand s;
             s.id = id, s.fiber = g, s.known = f.clock, s.moved = link_->now();
             strands_.push_back(std::move(s));
@@ -327,7 +344,14 @@ public:
             bool        plain = true;
             with += '(', put32(with, c.n);
             for (int k = 0; k < c.n; ++k) write(with, c.pos[k], plain, 0);
-            putTuple(e, 6), putInt(e, eCall), putInt(e, id), putReal(e, f.clock), putInt(e, static_cast<long long>(static_cast<Gadget*>(c.self.o)->num[0])), e += plain ? 'T' : 'F', e += with;
+            if (c.names && !c.names->empty()) {
+                with += '{';
+                for (size_t k = 0; k < c.names->size(); ++k) putText(with, m.nameOf((*c.names)[k])), write(with, c.pos[static_cast<size_t>(c.n) + k], plain, 0);
+                with += '0';
+            } else {
+                with += 'N';
+            }
+            putTuple(e, 7), putInt(e, eCall), putInt(e, id), putReal(e, f.clock), putInt(e, static_cast<long long>(static_cast<Gadget*>(c.self.o)->num[0])), e += plain ? 'T' : 'F', e += with;
             link_->send(e, true);
             f.bits = {static_cast<int>(id)}, f.stage = 1;
         }
@@ -375,10 +399,32 @@ public:
         if (it == calls_.end()) return c.nothing();
         CallOut& r = it->second;
         r.done = true, r.fine = m.truth(c.pos[1]);
-        r.result = r.fine ? c.pos[2] : m.exception("RuntimeError", c.pos[2].is(Sort::Str) ? static_cast<Str*>(c.pos[2].o)->s : "");
+        r.result = r.fine ? c.pos[2] : raised(c.pos[2]);
         for (const auto& f : m.fibers)
             if (f.get() == r.by && !f->done && f->stage == 1) f->clock = std::max(c.f.clock, 0.0);
         return c.nothing();
+    }
+    // What such a function has raised: (its class, or it itself if it was the lab's; what it was given; its number outside; how Python there
+    // shows it). The last two it keeps, under names that no program can write.
+    Value raised(const Value& told) {
+        const List* const l = told.is(Sort::Tuple) ? static_cast<List*>(told.o) : nullptr;
+        if (!l || l->v.size() != 4 || !l->v[1].is(Sort::Tuple) || !l->v[2].whole() || !l->v[3].is(Sort::Str)) throw Broken{};
+        Value e = l->v[0];
+        if (!e.is(Sort::Instance)) {
+            const Value cls = l->v[0];
+            e = m.exception(cls.is(Sort::Str) ? static_cast<Str*>(cls.o)->s.c_str() : "Exception", "");
+            if (cls.is(Sort::Class)) static_cast<Instance*>(e.o)->cls = cls;
+            for (auto& [n, a] : static_cast<Instance*>(e.o)->attrs)
+                if (m.nameOf(n) == "args") a = l->v[1];
+        }
+        auto& all = static_cast<Instance*>(e.o)->attrs;
+        for (const auto& [name, v] : {std::pair<const char*, Value>(Machine::kAbroad, l->v[2]), std::pair<const char*, Value>(Machine::kTold, l->v[3])}) {
+            const int  id = m.name(name);
+            const auto at = std::find_if(all.begin(), all.end(), [id](const auto& a) { return a.first == id; });
+            if (at != all.end()) at->second = v;
+            else all.emplace_back(id, v);
+        }
+        return e;
     }
     Did over(Call& c) {  // file, line, what was wrong; or nothing
         const int         line = static_cast<int>(c.whole(1, nullptr, 0));
@@ -436,6 +482,11 @@ private:
     }
 
     // ---- Going on
+    // The machine has got so far. But a thread that waits for the network goes on as soon as something comes: that may be before.
+    void settle(double t) {
+        const bool waits = std::any_of(m.fibers.begin(), m.fibers.end(), [](const auto& f) { return !f->done && !f->idle && f->parked >= 0.0; });
+        settled_ = std::max(settled_, waits && !m.pins.surely(t) ? std::min(t, m.pins.seen()) : t);
+    }
     double goOn(double until) {
         const double hair = 2.0 * m.pace.instruction;  // (a thread that waits may stay so far before the end of its run: the machine counts no instruction twice)
         for (;;) {
@@ -447,12 +498,12 @@ private:
                 const double act = m.run(to);
                 if (m.over) return link_.reset(), kForever;
                 if (ended_) return finish(), kForever;
-                settled_ = std::max(settled_, std::min({to, m.clock(), due(), horizon()}));
+                settle(std::min({to, m.clock(), due(), horizon()}));
                 if (act < kForever) return act;
                 if (m.clock() < to - hair && due() >= to && horizon() >= to) return kForever;  // it has to look at the circuit first
                 if (m.clock() < to - hair || due() < next || horizon() < known) continue;    // (somebody has got an answer)
             } else {
-                settled_ = std::max(settled_, to);
+                settle(to);
             }
             if (next <= to) {
                 for (Strand& s : strands_)
@@ -543,7 +594,7 @@ private:
                     knows_.emplace_back(static_cast<Str*>(static_cast<List*>(p.o)->v[0].o)->s, static_cast<Str*>(static_cast<List*>(p.o)->v[1].o)->s);
             return;
         }
-        if (what == sStopped) return void(stopping_ = false);
+        if (what == sStopped) return void(i.with.empty() ? stopping_ = false : answers_ = m.truth(i.with[0]));
         if (what == sNets) return need(2), networks(i.with[0], i.with[1]);
         Strand* s = nullptr;
         for (Strand& t : strands_)
@@ -664,7 +715,7 @@ private:
                     for (const std::string& n : librariesFor(Language::Python)) names.push_back(m.str(n));
                     for (const char* n : {"gpiozero", "RPi", "RPi.GPIO"}) names.push_back(m.str(n));
                     native(greets);
-                    static_cast<List*>(t[1].o)->v = {Value::of(slow_), m.list(std::move(names))};
+                    static_cast<List*>(t[1].o)->v = {Value::of(slow_), m.list(std::move(names)), Value::of(inside())};
                     break;
                 }
                 case sCall:
@@ -755,7 +806,11 @@ private:
         for (const std::string& s : all) v.push_back(c.m.str(s));
         return c.give(c.m.list(std::move(v)));
     }
-    static Did      greets(Call& c) { return c.give(c.m.list({c.pos[0], c.pos[1]})); }
+    static Did      greets(Call& c) { return c.give(c.m.list({c.pos[0], c.pos[1], c.pos[2]})); }
+    bool inside() const {  // is it in the lab's network? Then it is not in this computer's
+        const Air* const air = m.pins.air();
+        return air && std::any_of(air->stations().begin(), air->stations().end(), [](const auto& s) { return s.second->router; });
+    }
     static Did      lasts(Call& c) { return of(c).last_ = true, c.nothing(); }  // the program is over: whatever is still open is written now
     static Did      raises(Call& c) { return c.raise(static_cast<Str*>(c.pos[0].o)->s.c_str(), static_cast<Str*>(c.pos[1].o)->s); }
     Strand*         strandOf(const Fiber& f) {
@@ -824,8 +879,15 @@ private:
                 for (const auto& [k, x] : static_cast<Dict*>(v.o)->v) write(to, k, plain, deep + 1), write(to, x, plain, deep + 1);
                 to += '0';
                 return;
+            case Sort::Look: {  // d.keys(): a list of them
+                std::vector<Value> all;
+                if (!m.iterate(v, all)) break;
+                to += '[', put32(to, static_cast<long long>(all.size()));
+                for (const Value& x : all) write(to, x, plain, deep + 1);
+                return;
+            }
             case Sort::Set:
-                to += '<', put32(to, static_cast<long long>(static_cast<Dict*>(v.o)->v.size()));
+                to += static_cast<Dict*>(v.o)->frozen ? '>' : '<', put32(to, static_cast<long long>(static_cast<Dict*>(v.o)->v.size()));
                 for (const auto& e : static_cast<Dict*>(v.o)->v) write(to, e.first, plain, deep + 1);
                 return;
             case Sort::Bytes: {
@@ -904,18 +966,23 @@ private:
         if (builtin(m, m.name(static_cast<Class*>(cls.o)->name), known) && known.t == Value::tObject && known.o == cls.o) putText(to, static_cast<Class*>(cls.o)->name);
         else thing(to, cls);
     }
-    void fault(std::string& to, const Value& e, bool& plain) {  // (..., kFault, its class, what it was given)
+    void fault(std::string& to, const Value& e, bool& plain) {  // (..., kFault, its class, what it was given, it itself if its class is the lab's, its number if it is from outside)
         plain = false;
-        putMark(to, kFault, 2);
-        if (!e.is(Sort::Instance)) return putText(to, "RuntimeError"), putTuple(to, 0);
-        kin(to, static_cast<Instance*>(e.o)->cls);
-        Value given;
+        putMark(to, kFault, 4);
+        if (!e.is(Sort::Instance)) return putText(to, "RuntimeError"), putTuple(to, 0), void(to += "NN");
+        const Value& cls = static_cast<Instance*>(e.o)->cls;
+        kin(to, cls);
+        Value given = m.list({}, Sort::Tuple), number;
         for (const auto& [n, a] : static_cast<Instance*>(e.o)->attrs)
             if (a.is(Sort::Tuple) && m.nameOf(n) == "args") given = a;
-        if (given.nothing()) return putTuple(to, 0);
+            else if (m.nameOf(n) == Machine::kAbroad) number = a;
         std::string with;
         write(with, given, plain, 1);
         to += with;
+        Value known;
+        if (!number.nothing() || (builtin(m, m.name(static_cast<Class*>(cls.o)->name), known) && known.t == Value::tObject && known.o == cls.o)) to += 'N';
+        else thing(to, e);
+        write(to, number, plain, 1);
     }
     void contents(std::string& to, const Value& v, bool& plain) {
         if (v.is(Sort::Bytes)) putBytes(to, static_cast<Bytes*>(v.o)->text());
@@ -995,6 +1062,7 @@ private:
                 case '<': case '>': {
                     Dict* const d    = lab.make<Dict>(Sort::Set);
                     const Value held = Value::of(static_cast<Object*>(d));
+                    d->frozen        = c == '>';
                     for (const Value& v : row(deep)) lab.store(*d, v, Value::none());
                     return held;
                 }
@@ -1028,12 +1096,11 @@ private:
                 }
                 case kFunction: {  // its number, how many arguments it takes, its name
                     if (n < 5) throw Broken{};
-                    const Value id = value(deep + 1), takes = value(deep + 1);
-                    value(deep + 1);
+                    const Value id = value(deep + 1), takes = value(deep + 1), called = value(deep + 1);
                     if (const auto it = o.functions_.find(id.i); it != o.functions_.end()) return it->second;
                     Gadget* const g    = lab.make<Gadget>(Thing::Outer, "function");
                     const Value   held = Value::of(static_cast<Object*>(g));
-                    g->num[0] = static_cast<double>(id.i), g->pins[0] = static_cast<int>(takes.i);
+                    g->num[0] = static_cast<double>(id.i), g->pins[0] = static_cast<int>(takes.i), g->call[0] = called;
                     ++o.lent_;
                     Bound* const b   = lab.make<Bound>();
                     const Value  all = Value::of(static_cast<Object*>(b));
@@ -1122,7 +1189,7 @@ private:
     long long    numbers_ = 0;
     int          lent_   = 0;            // functions of the program that the lab holds
     int          line_   = 0;
-    bool         held_up_ = false, ended_ = false, stopping_ = false;
+    bool         held_up_ = false, ended_ = false, stopping_ = false, answers_ = false;  // answers_: the program has a function of its own for Ctrl+C
     bool         arrays_  = false;       // its Python has numpy: arrays are handed over as they are
     bool         last_    = false;       // it is over: nobody writes files any more
 };

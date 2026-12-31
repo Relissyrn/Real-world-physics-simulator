@@ -417,7 +417,7 @@ Value asArray(Machine& m, const Value& v, const Number* as) {
     if (v.is(Sort::Instance)) {
         if (Value made; m.asks(v, "__array__", {}, made) && made.is(Sort::Array)) return asArray(m, made, as);
     }
-    if (v.is(Sort::Dict) || v.is(Sort::Set) || v.is(Sort::Gen) || v.is(Sort::Iter)) wrong("TypeError", std::string("an array cannot be made of a '") + m.typeName(v) + "'; make a list of it first");
+    if (v.is(Sort::Dict) || v.is(Sort::Set) || v.is(Sort::Look) || v.is(Sort::Gen) || v.is(Sort::Iter)) wrong("TypeError", std::string("an array cannot be made of a '") + m.typeName(v) + "'; make a list of it first");
     Found f;
     look(m, v, 0, f, true);
     const Number  k = as ? *as : m.single() ? (f.any && f.kind == Number::Bool ? Number::Bool : Number::F32) : f.any ? f.kind : Number::F64;

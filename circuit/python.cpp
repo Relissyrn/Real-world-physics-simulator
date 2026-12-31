@@ -227,6 +227,7 @@ struct Node {
     int                      height = 1;         // of an expression: how far its end is below it
     std::vector<Ptr>         around;             // of a function or a class: its decorators, the outermost first
     bool                     async = false;      // async def, async for, async with
+    std::vector<std::pair<std::string, std::string>> hints{};  // of a function or a class: what the names in it are said to be
 };
 // (A row such as a + b + c ... grows with every link, though nothing in it is nested.)
 Ptr measured(Ptr n) {
@@ -377,15 +378,22 @@ private:
         if (take("class")) {
             Ptr n   = node(Is::Class, l);
             n->text = name();
-            Ptr base;
+            Ptr base = node(Is::Tuple, l);
             if (take("(")) {
-                if (!at(")")) base = expression();
-                if (at(",") || at("=")) wrong("a class can only be made from one other class here");
+                while (!at(")")) {
+                    Ptr one = expression();
+                    if (take("=")) {  // (metaclass=ABCMeta: as if it came from ABC)
+                        if (one->is != Is::Name || one->text != "metaclass") wrong("only metaclass=... can stand here besides the classes that this one is made from");
+                        Ptr meta = expression();
+                        if (meta->text != "ABCMeta" && meta->text != "type") wrong("a metaclass of its own is not supported here");
+                        if (meta->text == "ABCMeta") base->kids.push_back(std::move(meta));
+                    } else if (one->is != Is::Name || one->text != "object") base->kids.push_back(std::move(one));  // (every class is an object)
+                    if (!take(",")) break;
+                }
                 need(")", "after the class that this one is made from");
-                if (base && base->is == Is::Name && base->text == "object") base.reset();  // (as every class is)
             }
             n->kids.push_back(std::move(base));
-            std::vector<std::string>* const outer = std::exchange(notes_, &n->names);
+            auto* const outer = std::exchange(notes_, &n->hints);
             n->kids.push_back(block("after the name of the class"));
             notes_ = outer;
             return to.kids.push_back(std::move(n));
@@ -457,11 +465,30 @@ private:
         need("(", "after the name of the function");
         parameters(*n, ")");
         need(")", "after the parameters");
-        if (take("->")) expression();
-        std::vector<std::string>* const outer = std::exchange(notes_, nullptr);
+        if (take("->")) hint(n->hints, "return");
+        auto* const outer = std::exchange(notes_, nullptr);
         n->kids.push_back(block("at the end of the 'def' line"));
         notes_ = outer;
         return n;
+    }
+    // What a name is said to be, as Python writes it: list[int], int | None. It is only read when somebody asks for it.
+    void hint(std::vector<std::pair<std::string, std::string>>& all, const std::string& of) {
+        const size_t from = i_;
+        expression();
+        if (m_.language != Language::Python) return;
+        std::string s;
+        bool        wordy = false;
+        for (size_t k = from; k < i_; ++k) {
+            const Token& t    = t_[k];
+            const bool   word = t.kind == Tok::Name || t.kind == Tok::Whole || t.kind == Tok::Broken || t.kind == Tok::Text;
+            if (word && (wordy || (!s.empty() && (s.back() == ')' || s.back() == ']')))) s += ' ';
+            if (t.kind == Tok::Text) s += m_.repr(m_.str(t.raw ? t.text : unescape(t.text)));
+            else if (t.text == ",") s += ", ";
+            else if (t.text == "|" || t.text == "+" || t.text == "-" || t.text == "*") s += " " + t.text + " ";
+            else s += t.text;
+            wordy = word;
+        }
+        all.emplace_back(of, s);
     }
     // Its names: those that can be given without one, that of *args, those that can only be given by name, that of **more. Before its
     // body are the values of the first kind, and then one for each of the third (or none).
@@ -484,7 +511,7 @@ private:
             n.names.push_back(name());
             for (size_t i = 0; i + 1 < n.names.size(); ++i)
                 if (n.names[i] == n.names.back()) wrong("two parameters have the name '" + n.names[i] + "'");
-            if (*end == ')' && take(":")) expression();
+            if (*end == ')' && take(":")) hint(n.hints, n.names.back());
             if (star && !row && !all) {
                 ++n.only;
                 n.kids.push_back(take("=") ? expression() : nullptr);
@@ -569,8 +596,8 @@ private:
         if (at("print") && (ahead().kind == Tok::Text || ahead().kind == Tok::Name || ahead().kind == Tok::Whole)) wrong("print needs brackets in Python 3: print(...)");
         Ptr e = expressions();
         if (take(":")) {  // x: int = 5
-            if (notes_ && e->is == Is::Name) notes_->push_back(e->text);
-            expression();
+            std::vector<std::pair<std::string, std::string>> none;
+            hint(notes_ && e->is == Is::Name ? *notes_ : none, e->text);
             if (!at("=")) return;
         }
         static const struct {
@@ -841,9 +868,14 @@ private:
                 call.names.push_back(name()), ++i_;
                 call.kids.push_back(expression());
             } else {
-                if (!call.names.empty() || !call.around.empty()) wrong("an argument without a name cannot come after one with a name");
+                if (!at("*") && (!call.names.empty() || !call.around.empty())) wrong("an argument without a name cannot come after one with a name");
                 const int l = now().line;
                 Ptr       e = element(call);
+                if (!call.names.empty()) {  // f(a=1, *more)
+                    call.kids.insert(call.kids.end() - static_cast<std::ptrdiff_t>(call.names.size()), std::move(e));
+                    if (!take(",")) break;
+                    continue;
+                }
                 if (at("for")) {  // sum(x for x in y): all of them at once, if that function wants all of them
                     static const std::set<std::string> kAll = {"sum", "any", "all", "min", "max", "sorted", "list", "tuple", "set", "dict", "bytes", "bytearray", "join", "extend", "update"};
                     const Node&                        f    = *call.kids[0];
@@ -1122,7 +1154,7 @@ private:
     int&               hidden_;
     size_t             i_     = 0;
     int                depth_ = 0, blocks_ = 0;
-    std::vector<std::string>* notes_ = nullptr;  // of the class that is being read: the names that have a type (a dataclass needs them)
+    std::vector<std::pair<std::string, std::string>>* notes_ = nullptr;  // of the class that is being read: the names that have a type (a dataclass needs them)
     static constexpr int kMostBrackets = 120, kMostBlocks = 400;  // (an elif counts as a block: it is the 'else' of the one before)
 };
 
@@ -1158,6 +1190,7 @@ public:
         c.name = space_.empty() ? "the program" : space_;
         code_ = &c, scope_ = top;
         if (gives_ && space_ != "_lazy") import("_lazy"), emit(oPop);  // enumerate() and the like for generators
+        if (const Value* const text = gives ? nullptr : explained(all)) constant(*text), emit(oSetGlobal, everywhere("__doc__"));
         if (gives) value(all);
         else statements(all), constant(Value::none());
         emit(oReturn);
@@ -1173,7 +1206,10 @@ private:
         if (!n) return;
         std::vector<std::string> names;
         switch (n->is) {
-            case Is::Name: in.used.insert(n->text); return;
+            case Is::Name:
+                in.used.insert(n->text);
+                if ((n->text == "super" || n->text == "__class__") && !around_.first.empty()) in.used.insert(around_.first), in.used.insert(around_.second);
+                return;
             case Is::Yield:
                 if (!in.outer) throw Oops{n->line, "'yield' can only stand in a function"};
                 if (in.async) throw Oops{n->line, "a 'yield' in an 'async def' is not supported here"};
@@ -1213,38 +1249,49 @@ private:
                 in.line = n->line;
                 return;
             case Is::Class: {
-                setName(n->text, in);
+                const std::string of = n->text + "." + std::to_string(++hidden_);  // (where it stands while it is being made, and for its methods)
+                setName(n->text, in), setName(of, in);
+                variables_[n] = of;
                 look(n->kids[0].get(), in);
                 for (Ptr& k : n->around) look(k.get(), in);
-                for (Ptr& k : n->kids[1]->kids) {  // its own names are its attributes, not variables
-                    if (k->is == Is::Def) {
-                        // (Better a clear word than a program that means something else here.)
-                        static const std::set<std::string> kKnown = {
-                            "__init__", "__str__", "__repr__", "__enter__", "__exit__", "__call__", "__len__", "__bool__", "__iter__", "__next__", "__contains__", "__getitem__", "__setitem__",
-                            "__delitem__", "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "__neg__", "__add__", "__sub__", "__mul__", "__truediv__", "__floordiv__", "__mod__", "__pow__",
-                            "__and__", "__or__", "__xor__", "__lshift__", "__rshift__", "__radd__", "__rsub__", "__rmul__", "__rtruediv__", "__iadd__", "__isub__", "__imul__", "__itruediv__",
-                            "__rfloordiv__", "__rmod__", "__rpow__", "__rand__", "__ror__", "__rxor__", "__rlshift__", "__rrshift__", "__ifloordiv__", "__imod__", "__ipow__", "__iand__", "__ior__",
-                            "__ixor__", "__ilshift__", "__irshift__", "__pos__", "__invert__", "__abs__", "__int__", "__float__", "__round__", "__hash__", "__bytes__", "__format__", "__reversed__",
-                            "__getattr__", "__setattr__", "__del__", "__init_subclass__", "__call_class__", "__fspath__", "__index__", "__copy__", "__deepcopy__", "__post_init__", "__array__", "__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__"};
-                        if (k->text.size() > 4 && k->text.compare(0, 2, "__") == 0 && k->text.compare(k->text.size() - 2, 2, "__") == 0 && !kKnown.count(k->text))
-                            throw Oops{k->line, "a class with a " + k->text + "() of its own is not supported here"};
-                        define(*k, in, false);
-                        m_.sets = m_.sets || k->text == "__setattr__";
-                        if (callsSuper(k.get())) k->scope->used.insert(n->text);
-                    }
-                    else if (k->is == Is::Assign) {
-                        look(k->kids.back().get(), in);
-                        for (size_t i = 0; i + 1 < k->kids.size(); ++i)
-                            if (k->kids[i]->is == Is::Attr || k->kids[i]->is == Is::Item || k->kids[i]->is == Is::Slice) look(k->kids[i].get(), in);
-                    }
-                    else if (k->is != Is::Expr && k->is != Is::Pass) throw Oops{k->line, "in a class there can only be functions and values here"};
-                }
+                // Its own names are its attributes, not variables.
+                const std::set<std::string> known = in.set;
+                const std::string           was   = std::exchange(within_, of);
+                look(n->kids[1].get(), in);
+                within_ = was;
+                for (auto it = in.set.begin(); it != in.set.end();) it = it->find('.') == std::string::npos && !known.count(*it) ? in.set.erase(it) : std::next(it);
                 return;
             }
-            case Is::Def: case Is::Lambda: define(*n, in, n->is == Is::Def); return;
+            case Is::Def:
+                if (!within_.empty()) {
+                    // (Better a clear word than a program that means something else here.)
+                    static const std::set<std::string> kKnown = {
+                        "__init__", "__str__", "__repr__", "__enter__", "__exit__", "__call__", "__len__", "__bool__", "__iter__", "__next__", "__contains__", "__getitem__",
+                        "__setitem__", "__delitem__", "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "__neg__", "__add__", "__sub__", "__mul__", "__truediv__",
+                        "__floordiv__", "__mod__", "__pow__", "__and__", "__or__", "__xor__", "__lshift__", "__rshift__", "__radd__", "__rsub__", "__rmul__", "__rtruediv__", "__iadd__",
+                        "__isub__", "__imul__", "__itruediv__", "__rfloordiv__", "__rmod__", "__rpow__", "__rand__", "__ror__", "__rxor__", "__rlshift__", "__rrshift__",
+                        "__ifloordiv__", "__imod__", "__ipow__", "__iand__", "__ior__", "__ixor__", "__ilshift__", "__irshift__", "__pos__", "__invert__", "__abs__", "__int__",
+                        "__float__", "__round__", "__hash__", "__bytes__", "__format__", "__reversed__", "__getattr__", "__setattr__", "__del__", "__init_subclass__", "__call_class__",
+                        "__fspath__", "__index__", "__html__", "__copy__", "__deepcopy__", "__post_init__", "__array__", "__aenter__", "__aexit__", "__aiter__", "__anext__",
+                        "__await__", "__rmatmul__", "__imatmul__", "__get__", "__set__", "__delete__", "__set_name__", "__delattr__", "__new__", "__divmod__", "__rdivmod__",
+                        "__trunc__", "__floor__", "__ceil__", "__complex__", "__dir__", "__class_getitem__", "__length_hint__", "__mro_entries__", "__missing__",
+                        "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "__getnewargs__", "__getnewargs_ex__", "__sizeof__"};
+                    if (n->text.size() > 4 && n->text.compare(0, 2, "__") == 0 && n->text.compare(n->text.size() - 2, 2, "__") == 0 && !kKnown.count(n->text))
+                        throw Oops{n->line, "a class with a " + n->text + "() of its own is not supported here"};
+                    attends(n->text);
+                    const std::pair<std::string, std::string> was = std::exchange(around_, {within_, n->names.empty() ? "" : n->names[0]});
+                    define(*n, in, true);
+                    around_ = was;
+                    return;
+                }
+                return define(*n, in, true);
+            case Is::Lambda: return define(*n, in, false);
             default: break;
         }
-        for (const std::string& s : names) setName(s, in);
+        for (const std::string& s : names) {
+            if (!within_.empty()) attends(s);  // (__get__ = another function)
+            setName(s, in);
+        }
         for (Ptr& k : n->kids) look(k.get(), in);
         if (n->is == Is::Call && n->kids[0]->is == Is::Name && n->kids[0]->text == "iter" && n->kids.size() == 3) gives_ = true;  // (iter(function, end))
         if (n->is == Is::Call)
@@ -1254,11 +1301,12 @@ private:
         if (!in.async) throw Oops{n.line, n.is == Is::Await ? "'await' can only stand in an 'async def'" : "'async for' and 'async with' can only stand in an 'async def'"};
         gives_ = true;
     }
-    static bool callsSuper(const Node* n) {
-        if (!n) return false;
-        if (n->is == Is::Name && n->text == "super") return true;
-        const auto in = [](const Ptr& k) { return callsSuper(k.get()); };
-        return std::any_of(n->kids.begin(), n->kids.end(), in) || std::any_of(n->around.begin(), n->around.end(), in);
+    // Of the methods with a special meaning, those that the machine only looks for if there are any.
+    void attends(const std::string& method) {
+        m_.sets = m_.sets || method == "__setattr__";
+        m_.gets = m_.gets || method == "__get__" || method == "__set__" || method == "__delete__" || method == "__set_name__";
+        m_.slots = m_.slots || method == "__slots__";
+        if (method == "__new__") m_.news = gives_ = true;
     }
     void define(Node& f, Scope& in, bool named) {
         if (named) setName(f.text, in);
@@ -1273,7 +1321,9 @@ private:
         s.async = f.async;
         for (const std::string& p : f.names) s.locals.push_back(p), s.set.insert(p);
         s.params = static_cast<int>(f.names.size()) - (f.rest ? 1 : 0) - f.only - (f.more ? 1 : 0);
+        const std::string was = std::exchange(within_, "");
         look(f.kids.back().get(), s);
+        within_ = was;
         for (const std::string& g : s.global)
             if (s.slot(g) >= 0) throw Oops{f.line, "'" + g + "' is a parameter and global at once"};
     }
@@ -1310,6 +1360,13 @@ private:
     }
     int  next() const { return static_cast<int>(code_->ins.size()); }
     void land(int jump) { code_->ins[static_cast<size_t>(jump)].a = next(); }
+    Value hinted(const Node& n) {  // (from __future__ import annotations: then they stay texts)
+        if (n.hints.empty()) return Value();
+        Dict* const d    = m_.make<Dict>();
+        const Value held = Value::of(static_cast<Object*>(d));
+        for (const auto& [name, text] : n.hints) m_.store(*d, m_.str(name), m_.str((texts_ ? "\1" : "") + text));
+        return held;
+    }
     void constant(Value v) {
         m_.program.consts.push_back(std::move(v));
         emit(oConst, static_cast<int>(m_.program.consts.size()) - 1);
@@ -1337,11 +1394,19 @@ private:
         if (const Book* b = halfOf(s, m_.language); b && space_ != b->name) emit(oImport, m_.name(b->name)), emit(oPop);  // (the half of it that is written in Python)
         emit(oImport, m_.name(s));
     }
+    bool inClass() const { return !classes_.empty() && classes_.back().scope == scope_; }  // right in a class, not in a function of it
+    // The text at the beginning of a function, a class or a program that says what it is for.
+    const Value* explained(const Node& body) const {
+        if (m_.language != Language::Python || body.is != Is::Block || body.kids.empty()) return nullptr;
+        const Node& first = *body.kids[0];
+        return first.is == Is::Expr && first.kids[0]->is == Is::Const && first.kids[0]->value.is(Sort::Str) ? &first.kids[0]->value : nullptr;
+    }
     void load(const std::string& s) {
-        if (!classes_.empty() && classes_.back().scope == scope_ && classes_.back().names.count(s)) {
+        if (s == "__class__" && !method_.first.empty() && !inClass()) return load(method_.first);
+        if (inClass() && classes_.back().names.count(s)) {
             const std::string of = classes_.back().variable;
             load(of);
-            emit(oAttr, m_.name(s));
+            emit(oAttr, m_.name(s), 2);  // (as it stands there: a property, not what it gives)
             return;
         }
         const int k = scope_->outer && !scope_->global.count(s) ? scope_->slot(s) : -1;
@@ -1349,7 +1414,7 @@ private:
         else emit(isCell(s) ? oCell : oLocal, k);
     }
     void store(const std::string& s) {
-        if (!classes_.empty() && classes_.back().scope == scope_) {
+        if (inClass() && s.find('.') == std::string::npos) {  // (names with a dot are the translator's own)
             load(classes_.back().variable), emit(oSetAttr, m_.name(s));
             classes_.back().names.insert(s);
             return;
@@ -1400,16 +1465,21 @@ private:
         Scope* scope = scope_;
         std::vector<Block> blocks;
         std::swap(blocks, blocks_);
-        const int line = line_;
+        const int         line = line_;
+        const std::string path = std::exchange(path_, path_ + name + ".<locals>.");
         code_ = &c, scope_ = f.scope;
-        c.name   = name;
+        c.name   = path + name;
+        c.hints  = hinted(f);
         c.params = f.scope->params;
         c.rest   = f.rest;
         c.only   = f.only;
         c.more   = f.more;
         c.gives  = f.async ? 2 : f.scope->gives ? 1 : 0;
+        if (const Value* const text = f.is == Is::Def ? explained(*f.kids.back()) : nullptr) c.doc = *text;
         for (int i = 0; i < c.params; ++i) c.paramNames.push_back(m_.name(f.names[static_cast<size_t>(i)]));
         for (int i = 0; i < c.only; ++i) c.paramNames.push_back(m_.name(f.names[static_cast<size_t>(c.params + (c.rest ? 1 : 0) + i)]));
+        if (c.rest) c.rests.push_back(m_.name(f.names[static_cast<size_t>(c.params)]));
+        if (c.more) c.rests.push_back(m_.name(f.names.back()));
         c.firstFree = f.scope->firstFree;
         for (const std::string& n : f.scope->free) c.free.push_back(scope->slot(n));
         for (const std::string& n : f.scope->boxed) c.boxed.push_back(f.scope->slot(n));
@@ -1422,7 +1492,7 @@ private:
         emit(oReturn);
         c.locals = static_cast<int>(f.scope->locals.size());
         m_.program.code[static_cast<size_t>(id)] = std::move(c);
-        code_ = code, scope_ = scope, line_ = line;
+        code_ = code, scope_ = scope, line_ = line, path_ = path;
         std::swap(blocks, blocks_);
         emit(oFunc, id, f.op + f.only);
         decorated(f);
@@ -1593,7 +1663,17 @@ private:
                 emit(oReturn);
                 break;
             case Is::Pass: case Is::Global: case Is::Nonlocal: break;
-            case Is::Def: function(n, n.text), store(n.text); break;
+            case Is::Def:
+                if (inClass()) {
+                    std::pair<std::string, std::string> method{classes_.back().variable, n.names.empty() ? "" : n.names[0]};
+                    std::swap(method, method_);
+                    function(n, classes_.back().name + "." + n.text);
+                    std::swap(method, method_);
+                } else {
+                    function(n, n.text);
+                }
+                store(n.text);
+                break;
             case Is::Class: classOf(n); break;
             case Is::Import:
                 // (import a.b.c reads a, a.b and a.b.c, and then the name 'a' stands for the first of them.)
@@ -1604,6 +1684,7 @@ private:
                 }
                 break;
             case Is::From:
+                texts_ = texts_ || (n.text == "__future__" && std::find(n.names.begin(), n.names.end(), "annotations") != n.names.end());
                 import(n.text);
                 if (n.names.empty()) emit(oImportAll, m_.name(space_));
                 for (size_t i = 0; i < n.names.size(); i += 2) {
@@ -1634,14 +1715,16 @@ private:
             case Is::Raise:
                 if (n.kids[0]) value(*n.kids[0]);
                 else if (!caught_.empty()) load(caught_.back());
-                else throw Oops{n.line, "a 'raise' without an exception can only stand in an 'except'"};
-                emit(oRaise);
+                emit(oRaise, n.kids[0] || !caught_.empty() ? 0 : 1);
                 break;
             case Is::Del:
                 for (const Ptr& k : n.kids) {
                     if (k->is == Is::Item) value(*k->kids[0]), value(*k->kids[1]), emit(oDelItem);
                     else if (k->is == Is::Slice) emit(oList, 0), slice(*k), emit(oSetSlice);
-                    else if (k->is == Is::Name) {
+                    else if (k->is == Is::Name && inClass() && classes_.back().names.count(k->text)) {
+                        emit(oGlobal, everywhere("delattr")), load(classes_.back().variable), constant(m_.str(k->text)), emit(oCall, 2, -1), emit(oPop);
+                        classes_.back().names.erase(k->text);
+                    } else if (k->is == Is::Name) {
                         const int at = scope_->outer && !scope_->global.count(k->text) ? scope_->slot(k->text) : -1;
                         if (at < 0) emit(oDelGlobal, everywhere(k->text));
                         else emit(oDelGlobal, at, isCell(k->text) ? 2 : 1);
@@ -1732,40 +1815,17 @@ private:
     }
     void classOf(const Node& n) {
         for (const Ptr& k : n.around) value(*k);
-        if (n.kids[0]) value(*n.kids[0]);
-        else constant(Value::none());
-        const std::string of = fresh();
-        emit(oClass, m_.name(n.text)), store(of);
-        classes_.push_back({of, scope_, {}});
-        for (const Ptr& k : n.kids[1]->kids) {
-            line_ = k->line;
-            std::vector<std::string> names;
-            if (k->is == Is::Def) {
-                std::pair<std::string, std::string> method{n.text, k->names.empty() ? "" : k->names[0]};
-                std::swap(method, method_);
-                function(*k, n.text + "." + k->text), names.push_back(k->text);
-                std::swap(method, method_);
-            }
-            else if (k->is == Is::Assign) {
-                value(*k->kids.back());
-                for (size_t i = 0; i + 1 < k->kids.size(); ++i) {
-                    if (i + 2 < k->kids.size()) emit(oDup);
-                    storeTo(*k->kids[i]);
-                }
-            }
-            for (size_t i = 0; i < names.size(); ++i) {
-                if (i + 1 < names.size()) emit(oDup);
-                load(of), emit(oSetAttr, m_.name(names[i]));
-                classes_.back().names.insert(names[i]);
-            }
-        }
-        if (!n.names.empty()) {
-            std::vector<Value> all;
-            for (const std::string& s : n.names) all.push_back(m_.str(s));
-            constant(m_.list(std::move(all), Sort::Tuple)), load(of), emit(oSetAttr, m_.name("__annotations__"));
-        }
+        for (const Ptr& k : n.kids[0]->kids) value(*k);
+        const std::string of = variables_[&n];
+        emit(oClass, m_.name(n.text), static_cast<int>(n.kids[0]->kids.size())), store(of);
+        classes_.push_back({of, inClass() ? classes_.back().name + "." + n.text : n.text, scope_, {}});
+        if (const Value* const text = explained(*n.kids[1])) constant(*text), store("__doc__");
+        if (const std::string path = path_ + classes_.back().name; path != n.text) constant(m_.str(path)), store("__qualname__");
+        statements(*n.kids[1]);
         classes_.pop_back();
-        if (n.kids[0]) load(of), emit(oMade), emit(oPop);
+        const Value hints = hinted(n);
+        if (!hints.nothing()) m_.program.consts.push_back(hints);
+        load(of), emit(oMade, hints.nothing() ? 0 : static_cast<int>(m_.program.consts.size())), emit(oPop);
         load(of), decorated(n), store(n.text);
     }
 
@@ -1788,7 +1848,11 @@ private:
             case Is::Const: constant(n.value); break;
             case Is::Name: load(n.text); break;
             case Is::Attr:
-                if (isSuper(*n.kids[0])) load(method_.first), load(method_.second), emit(oSuper, m_.name(n.text));
+                if (isSuper(*n.kids[0])) {
+                    if (n.kids[0]->kids.size() == 3) value(*n.kids[0]->kids[1]), value(*n.kids[0]->kids[2]);
+                    else load(method_.first), load(method_.second);
+                    emit(oSuper, m_.name(n.text));
+                }
                 else value(*n.kids[0]), emit(oAttr, m_.name(n.text));
                 break;
             case Is::Item: value(*n.kids[0]), value(*n.kids[1]), emit(oItem); break;
@@ -1872,7 +1936,7 @@ private:
                 clause(n, n.is == Is::ListOf ? 1 : 2);
                 break;
             }
-            case Is::Lambda: function(n, n.text.empty() ? "lambda" : n.text); break;
+            case Is::Lambda: function(n, n.text.empty() ? "<lambda>" : n.text); break;
             case Is::Yield:
                 if (n.kids[0]) value(*n.kids[0]);
                 else constant(Value::none());
@@ -1910,8 +1974,8 @@ private:
         emit(oJump, again);
         land(out);
     }
-    // super() in a method: its class and its first parameter are known here.
-    bool isSuper(const Node& n) const { return !method_.first.empty() && n.is == Is::Call && n.kids.size() == 1 && n.kids[0]->is == Is::Name && n.kids[0]->text == "super"; }
+    // super() in a method: its class and its first parameter are known here. Or, as it was written once: super(Class, self).
+    bool isSuper(const Node& n) const { return n.is == Is::Call && ((n.kids.size() == 1 && !method_.first.empty()) || n.kids.size() == 3) && n.kids[0]->is == Is::Name && n.kids[0]->text == "super"; }
     // A list of these, with all that is in those with a star.
     void spread(const Node& n, size_t from, size_t to) {
         int single = 0;
@@ -1963,13 +2027,14 @@ private:
     }
 
     struct InClass {
-        std::string           variable;
+        std::string           variable, name;
         Scope*                scope;
         std::set<std::string> names;
     };
     Machine&                            m_;
     int&                                hidden_;
     std::string                         space_;             // the library that this is the text of
+    bool                                texts_ = false;     // what is said of the types stays as it is written
     bool                                own_;               // it is a file of the program's own
     std::vector<std::unique_ptr<Scope>> scopes_;
     Code*                               code_  = nullptr;
@@ -1979,6 +2044,10 @@ private:
     std::vector<Block>                  blocks_;
     std::vector<std::string>            caught_;
     std::vector<InClass>                classes_;
+    std::map<const Node*, std::string>  variables_;         // of a class: where it is kept for its own methods
+    std::string                         path_;              // what stands before the name of a function in another one: "outer.<locals>."
+    std::string                         within_;            // the variable of the class whose own names are being looked at; "": of none
+    std::pair<std::string, std::string> around_;            // of the method that is being looked at: that of its class, and its first parameter
     std::pair<std::string, std::string> method_;  // the class that the present method belongs to, and its first parameter
 };
 
@@ -2055,13 +2124,13 @@ int compileAsk(const std::string& module, const std::string& function, int with,
     m.program.code.push_back(std::move(c));
     return static_cast<int>(m.program.code.size()) - 1;
 }
-int compileMore(const std::string& text, bool value, Machine& m, ScriptError& error) {
+int compileMore(const std::string& text, bool value, Machine& m, ScriptError& error, const std::string& space) {
     const int first = m.source("<string>");
     try {
         int        hidden = 1000 * static_cast<int>(m.sources.size());  // (names that the program itself does not have)
         Parser     p(words(text, first + 1, value), m, hidden);
         Ptr        all = value ? p.alone() : p.program();
-        Writer     w(m, hidden);
+        Writer     w(m, hidden, space, !space.empty() && m.ownModule(space));
         const int  code = w.program(*all, value);
         return fetch(w.imports, m, error) ? code : -1;
     } catch (const Oops& o) {

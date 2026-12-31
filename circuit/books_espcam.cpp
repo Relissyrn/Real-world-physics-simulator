@@ -175,7 +175,7 @@ class sensor_t:
     def set_aec_value(self, s, v): return self._to("aec_value", min(1200, max(0, v)))
     def get_reg(self, s, reg, mask): return 0
     def set_reg(self, s, reg, mask, value): return 0
-    def set_pll(self, s, *more): return -1
+    def set_pll(self, s, *more): return -1  # (the OV2640 has none that can be set)
     def set_xclk(self, s, timer, mhz):
         _all.hertz = 1000000 * mhz
         return self._to("scale", False)
@@ -200,6 +200,18 @@ def fmt2jpg(src, n, w, h, format, quality, out, out_len): return _turn(src, n, w
 def frame2jpg(fb, quality, out, out_len): return _turn(fb.buf, fb.len, fb.width, fb.height, fb.format, "JPEG", quality, out, out_len)
 def fmt2bmp(src, n, w, h, format, out, out_len): return _turn(src, n, w, h, format, "BMP", 0, out, out_len)
 def frame2bmp(fb, out, out_len): return _turn(fb.buf, fb.len, fb.width, fb.height, fb.format, "BMP", 0, out, out_len)
+def _handed(data, n, w, h, format, quality, give, arg):  # the driver's encoder gives its bytes to a function of the sketch, piece by piece
+    r = _c.turn(data, n, w, h, _d.FORMATS[format], "JPEG", quality)
+    if r is None: return False
+    b, k = r[2], 0
+    while k < len(b):
+        piece = b[k:k + 512]
+        if give(arg, k, piece, len(piece)) != len(piece): return False
+        k += len(piece)
+    give(arg, k, None, 0)
+    return True
+def fmt2jpg_cb(src, n, w, h, format, quality, give, arg): return _handed(src, n, w, h, format, quality, give, arg)
+def frame2jpg_cb(fb, quality, give, arg): return _handed(fb.buf, fb.len, fb.width, fb.height, fb.format, quality, give, arg)
 def fmt2rgb888(src, n, format, to): return _c.turn(src, n, 0 if format == 4 else n // _d.BYTES[format], 1, _d.FORMATS[format], "RGB888", 0, to) is not None
 def jpg2rgb565(src, n, to, scale):
     if scale: raise NotImplementedError("jpg2rgb565() with a smaller picture is not there: JPG_SCALE_NONE")
@@ -210,6 +222,7 @@ def jpg2rgb565(src, n, to, scale):
     return True
 )py", R"h(
 #include <esp_err.h>
+#include <time.h>
 #define ESP_ERR_CAMERA_BASE 0x20000
 #define ESP_ERR_CAMERA_NOT_DETECTED 0x20001
 #define ESP_ERR_CAMERA_FAILED_TO_SET_FRAME_SIZE 0x20002
@@ -253,7 +266,6 @@ struct camera_config_t {
   int sccb_i2c_port;
   size_t jpeg_buffer_size;
 };
-class timeval { public: long tv_sec; long tv_usec; };
 class camera_fb_t { public: uint8_t* buf; size_t len; size_t width; size_t height; pixformat_t format; timeval timestamp; };
 class camera_status_t {
 public:
@@ -272,6 +284,7 @@ public:
   int set_awb_gain(sensor_t* s, int v); int set_agc_gain(sensor_t* s, int v); int set_aec_value(sensor_t* s, int v); int set_special_effect(sensor_t* s, int v); int set_wb_mode(sensor_t* s, int v);
   int set_ae_level(sensor_t* s, int v); int set_dcw(sensor_t* s, int v); int set_bpc(sensor_t* s, int v); int set_wpc(sensor_t* s, int v); int set_raw_gma(sensor_t* s, int v);
   int set_lenc(sensor_t* s, int v); int get_reg(sensor_t* s, int reg, int mask); int set_reg(sensor_t* s, int reg, int mask, int value); int set_xclk(sensor_t* s, int timer, int mhz);
+  int set_pll(sensor_t* s, int bypass, int mul, int sys, int root, int pre, int seld5, int pclken, int pclk);
   int set_res_raw(sensor_t* s, int startX, int startY, int endX, int endY, int offsetX, int offsetY, int totalX, int totalY, int outputX, int outputY, bool scale, bool binning);
 };
 esp_err_t esp_camera_init(const camera_config_t* config);
@@ -286,6 +299,9 @@ esp_err_t esp_camera_save_to_nvs(const char* key);
 esp_err_t esp_camera_load_from_nvs(const char* key);
 bool fmt2jpg(uint8_t* src, size_t src_len, uint16_t width, uint16_t height, pixformat_t format, uint8_t quality, uint8_t** out, size_t* out_len);
 bool frame2jpg(camera_fb_t* fb, uint8_t quality, uint8_t** out, size_t* out_len);
+typedef size_t (*jpg_out_cb)(void* arg, size_t index, const void* data, size_t len);
+bool fmt2jpg_cb(uint8_t* src, size_t src_len, uint16_t width, uint16_t height, pixformat_t format, uint8_t quality, jpg_out_cb cb, void* arg);
+bool frame2jpg_cb(camera_fb_t* fb, uint8_t quality, jpg_out_cb cb, void* arg);
 bool fmt2bmp(uint8_t* src, size_t src_len, uint16_t width, uint16_t height, pixformat_t format, uint8_t** out, size_t* out_len);
 bool frame2bmp(camera_fb_t* fb, uint8_t** out, size_t* out_len);
 bool fmt2rgb888(const uint8_t* src, size_t src_len, pixformat_t format, uint8_t* rgb);

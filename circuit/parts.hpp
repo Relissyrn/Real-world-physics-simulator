@@ -27,10 +27,11 @@ enum class Is {
     OpAmp, Comparator, Timer, Regulator, Not, And, Or, Nand, Nor, Xor, Schmitt, FlipFlop, Bridge, Adc,
     Lamp, Motor, Servo, Relay, Buzzer, Speaker, Ultrasonic,
     Coil, CoilPair, Plates, Wire, Line,
-    Pi5, Pi4, PiZero, Pico, Uno, Nano, Esp32, EspCam,
+    Pi5, Pi4, PiZero, Pico, PicoW, Uno, Nano, Esp32, EspCam,
     Oled, TextLcd, Climate, Motion, Lux, Clock, Volts16, Power, Dac12, Expander, Servos16, Memory,  // on an I²C bus
     Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square, Pendulum,        // on other wires
     Camera,                                                                                         // on a ribbon
+    Router,                                                                                         // on nothing at all
     kCount
 };
 constexpr int kKinds = static_cast<int>(Is::kCount);
@@ -107,7 +108,7 @@ struct Part {
     bool                flip = false;  // mirrored left to right before it is turned
     std::vector<double> v;          // the values, in the order of the kind's fields
     std::string         model;      // the component that it stands for; empty: set by hand
-    std::string         text;       // a label's or note's words, a computer's program
+    std::string         text;       // a label's or note's words, a computer's program, a router's name and password
     Files               files;      // what else is on a computer
     int                 trace = 0;  // what the scope draws of it
     bool                pressed = false;  // a push button: held down now
@@ -123,6 +124,7 @@ Part makePart(Is is, Spot at = {});
 bool applyModel(Part& p, const std::string& name);  // the values of a real component
 bool isBoard(Is is);
 inline bool isEsp(Is is) { return is == Is::Esp32 || is == Is::EspCam; }
+inline bool isPico(Is is) { return is == Is::Pico || is == Is::PicoW; }
 bool isModule(Is is);  // a display, a sensor or the like that a computer talks to
 bool onTwoWires(Is is);  // such a one on an I²C bus
 constexpr double kReach = 9.5;                      // a double pendulum: both its arms together, in steps of the grid

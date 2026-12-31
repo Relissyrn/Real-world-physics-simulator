@@ -1,0 +1,28 @@
+4
+Lamp
+Lamb
+-1
+nothing
+5 4 16
+xxxxxx
+45
+7
+42
+ left
+0 apple,1 pear,2 plum
+0 pear,1 plum,2 Tuesday
+Mon Mon 
+97
+three to
+1
+cellar
+0
+0
+none
+1
+2
+3 4 6 9 3
+{"a":5,"bc":-17,"d":8}
+22
+[one][two][three]
+77| bottles

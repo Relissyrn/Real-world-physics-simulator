@@ -111,9 +111,11 @@ Lab::Lab(App& app) : a_(app) {
     live_.doors = &door_;
 }
 void Lab::afresh() {
+    browser_.leave(&live_);
     live_       = ckt::Live();
     live_.doors = &door_;
     door_.circuit(run_);
+    landAll();
 }
 
 void Lab::discard() {
@@ -215,6 +217,7 @@ void Lab::newCircuit() {
 void Lab::restart() {
     bringCode();
     live_.restart();
+    landAll();
     for (const ckt::Part& p : sheet_.parts)
         if (ckt::isBoard(p.is) && ckt::lacksCode(p) && !builder_.works(p.id)) build(p, false);
     log_.clear();
@@ -226,6 +229,7 @@ void Lab::restart() {
 // Time goes on; how much of it could be calculated. When the scope has just begun to look for the bits of a message that is on
 // its way without them, the rest of that message goes by at once, however slowly time goes.
 double Lab::goOn(double seconds, double budget) {
+    browser_.before(live_, seconds);
     live_.skip(budget);
     return live_.run(seconds, budget);
 }
@@ -297,6 +301,7 @@ void Lab::frame(double dt) {
         if (!live_.engine() || live_.engine()->count() == 0) pace_ = 1.0;  // (nothing to calculate, nothing to be late with)
         else if (want > 0.0) pace_ += (goOn(want, kBudget) / want - pace_) * std::min(1.0, dt / 0.4);
     }
+    if (!runs && tick_ && browser_.on() && browser_.asked()) a_.showNotice(L"A browser asks for a page of the lab. It comes as soon as time goes on: Space");
     for (const ckt::Event& e : live_.events()) event(e);
     live_.measureWires(runs);
     // What the picture shows: smoothed a little while time goes on, as it is at the moment while it stands still.
@@ -344,6 +349,8 @@ void Lab::frame(double dt) {
     glide(dt);
     compute();
 }
+
+bool Lab::awaited() const { return browser_.on() && !paused_ && !gallery_ && live_.error().empty(); }
 
 bool Lab::animating() const {
     if (!paused_ && !gallery_ && live_.error().empty()) return true;
@@ -534,6 +541,7 @@ void Lab::keepCircuit() const {
 
 void Lab::leave() {
     keepCircuit();
+    browser_.leave(&live_);
     gallery_ = menu_.open = false;
 }
 

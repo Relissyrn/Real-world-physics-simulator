@@ -9,6 +9,7 @@ void App::frame() {
     const double now = nowSeconds();
     double       dt  = lastFrame_ > 0.0 ? std::min(now - lastFrame_, 0.25) : 0.0;
     lastFrame_ = now;
+    if (hwnd_ && minimized_ && labOpen_ && lab_->awaited()) lab_->frame(dt);  // (its boards serve pages to a browser)
     if (!hwnd_ || minimized_) return;  // nothing to show: the simulation waits
     if (waited_) {  // woken by input after idling: step one normal frame, not the whole wait
         waited_ = false;
@@ -36,7 +37,9 @@ void App::frame() {
 
 // Between frames: give the CPU back when there is nothing new to show.
 void App::idle() {
-    if (minimized_ || (!occluded_ && !animating())) {  // nothing will change until there is input
+    if ((minimized_ || occluded_) && labOpen_ && lab_->awaited()) {  // nobody sees it, but somebody waits for what it does
+        Sleep(8);
+    } else if (minimized_ || (!occluded_ && !animating())) {  // nothing will change until there is input
         waited_ = true;
         WaitMessage();
     } else if (occluded_) {  // hidden: Present does not wait for the display, so don't spin

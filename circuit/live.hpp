@@ -136,6 +136,9 @@ public:
     // The scope has begun to look for the edges, but a message is still on its way without them: for how long (s). 0: no.
     double         blind() const;
     void           skip(double budget);  // past that at once, in long steps: there is nothing to be seen
+    // The network between the computers.
+    Air&           air() { return air_; }
+    const Air&     air() const { return air_; }
     double         net(int n) const { return engine_ && n >= 0 && n <= engine_->nets() ? engine_->volts(n) : 0.0; }
     double         volts(int part, int pin) const;
     double         amps(int part, int pin) const;     // flowing into it
@@ -250,13 +253,15 @@ private:
     void build(bool keep);
     void weave();                         // the webs
     void lookAround();                    // tells the computers who looks at their pins, and what hangs there
+    void tune(double t);                  // tells the network who can be heard in it
     void retrace();
     void sample();
     void settleDown();                    // a moment later the voltages and currents fit a change
-    static bool hasDevice(Is is) { return is != Is::Ground && is != Is::Label && is != Is::Note && is != Is::Probe; }
+    static bool hasDevice(Is is) { return is != Is::Ground && is != Is::Label && is != Is::Note && is != Is::Probe && is != Is::Router; }
 
     Sheet                       sheet_;
     Nets                        nets_;
+    Air                         air_;
     std::unique_ptr<Hub>        hub_;          // where computers and the parts on their buses meet
     std::unique_ptr<Engine>     engine_;
     std::vector<int>            device_;       // by part

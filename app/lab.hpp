@@ -7,6 +7,7 @@
 //   lab_symbols.cpp  the symbols of the parts, and the pictures of the mini-computers
 //   lab_modules.cpp  the pictures of the modules that computers talk to, what displays show, and the list of what is said
 //   lab_camera.cpp   the camera: what it sees, and drawing on that; the windows in which programs show pictures
+//   lab_wifi.cpp     the router, who is in its network, and what goes through the air
 //   lab_panel.cpp    the bar at the top, the shelf of parts, menus, tooltips and the ready circuits
 //   lab_side.cpp     what is picked: its values, readings and limits, the program of a computer
 //   lab_programs.cpp how programs come into being: from files, by the Arduino IDE's compiler (lab_tools.cpp), and where
@@ -15,6 +16,7 @@
 //   lab_text.cpp     a text being written
 #pragma once
 #include "app.hpp"
+#include "lab_browser.hpp"
 #include "lab_python.hpp"
 #include "lab_text.hpp"
 #include "lab_tools.hpp"
@@ -43,6 +45,7 @@ public:
     void    frame(double dt);                                     // time goes on by dt seconds
     void    draw();
     bool    animating() const;                                    // the picture changes without input
+    bool    awaited() const;                                      // a browser waits for the pages of the boards, whether the lab is seen or not
     void    mouseDown(float x, float y, int button, bool twice);  // 1: left, 2: middle, 3: right
     void    mouseMove(float x, float y);
     void    mouseUp(float x, float y, int button);
@@ -110,6 +113,7 @@ private:
 
     ckt::Sheet                sheet_;            // as it is drawn
     PythonDoor                door_;             // to this computer's own Python: some programs run there
+    Browser                   browser_;          // of this computer, when it is in the network of the boards
     ckt::Live                 live_;             // as it works; while parts are being moved it still has the sheet from before
     std::set<int>             picked_;           // the ids of parts and wires
     std::vector<Before>       undo_, redo_;
@@ -133,7 +137,7 @@ private:
     enum What {  // the first number of a widget's name
         wNone, wBar, wShelf, wSearch, wGroup, wTile, wGallery, wExample, wMenu, wItem, wEdit, wFold, wSplit, wTool, wMistake, wWords,
         wSide, wName, wText, wModel, wChoice, wDial, wRow, wValue, wFinding, wReading, wLimit, wTrace, wPart, wTabs, wCode, wConsole,
-        wScope, wTag, wNetTag, wUnder, wLegend, wPaper, wOpened, wNet
+        wScope, wTag, wNetTag, wUnder, wLegend, wPaper, wOpened, wNet, wAir
     };
     enum class Icon { Play, Pause, Restart, Step, Undo, Redo, Up, Down, Right, Left, Close, Search, Stop };
     struct Id {
@@ -426,6 +430,37 @@ private:
     std::map<int, Chatter> chatter_;             // by the part's id
     bool keepPicture(Shown& q, const ckt::Picture& p);
 
+    // ---- The wireless network (lab_wifi.cpp) -----------------------------------------------------------------------------
+    void         drawRouter(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
+    void         drawAirSign(const Point& at, float r, int bars, const Colour& on, const Colour& off, float width, int turn = 0);
+    void         drawCell(const ckt::Part& p, float& y);             // of a router: its network's name and password
+    void         drawNet(const ckt::Part& p, float& y);              // ... and who is in it
+    void         drawWifi(const ckt::Part& p, int live, float& y);   // the tab of a board
+    void         drawGuests(int cell, int but, float& y);
+    void         drawSayings(int only, int cell, float& y);
+    void         drawFlights();
+    void         landAll();                      // nothing is on its way any more: another circuit, or time begins anew
+    void         browse(int id);                 // the page of a board, in this computer's browser
+    void         drawBrowser();
+    bool         seatOf(int station, Point& at) const;  // where the dots begin and end, on the sheet
+    std::function<void(const std::wstring&)> opens_;  // what opens an address; none: Windows does
+    bool         speaks(int id);                 // it does at the moment, for the light
+    std::wstring airName(int id) const;          // of a station: that of its part
+    std::wstring airText(const ckt::Part& p) const;  // how it is with its network, in one line; empty: it has none
+    Point        antennaOf(const ckt::Part& p) const;
+    static float signY(ckt::Is board);           // where the sign for its radio is (lab_symbols.cpp)
+    struct Flight {                              // of something that was said: a dot
+        int    from = 0, over = 0, to = 0;       // parts; over: the router on its way, or 0
+        double since = 0.0;
+        bool   lost = false, all = false;        // nobody answers; it is for everybody
+    };
+    std::vector<Flight>                   flights_;
+    double                                flownTill_ = -1.0;  // s, simulated: what was said till then has flown
+    std::map<std::pair<int, int>, double> flightAt_;          // when the last one began, by who speaks to whom
+    std::map<int, double>                 spoken_;            // until when the lights of the parts are on
+    std::vector<ckt::Saying>              heard_;             // what the list shows, the newest first
+    int                                   heardFor_ = 0;
+
     // ---- Cameras, and the pictures that programs show (lab_camera.cpp) ---------------------------------------------------
     void drawCamera(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
     void drawCameraTools();
@@ -537,7 +572,7 @@ private:
     std::wstring seenText(const ckt::Part& p, int live) const;
     float    sideScroll_ = 0.0f, sideMost_ = 0.0f, sideX_ = 0.0f, sideW_ = 0.0f;  // (where it begins and how wide it is, without its margins)
     int      sideFor_ = -1;                      // the part that it was last scrolled for
-    int      boardTab_ = 0;                      // 0: the program, 1: the pins, 2: its values, 3: its buses, 4: its neural networks
+    int      boardTab_ = 0;                      // 0: the program, 1: the pins, 2: its values, 3: its buses, 4: its neural networks, 5: its radio
     std::vector<ckt::Spoken> said_;              // what the list of conversations shows, the newest first
     int      saidFor_ = 0;
     double   saidRate_ = 0.0;                    // how many there are in a second
@@ -665,7 +700,7 @@ private:
 };
 
 std::wstring labValue(double v, const char* unit, int digits = 3, bool trim = false);  // "4.7 kΩ"
-inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is) || is == ckt::Is::Camera; }  // drawn as the board that it is, in its colours
+inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is) || is == ckt::Is::Camera || is == ckt::Is::Router; }  // drawn as the board that it is, in its colours
 std::wstring clipboardText(HWND window);
 bool         endsWith(const std::wstring& path, const wchar_t* end);  // whichever letters are capitals
 bool         readFile(const std::wstring& path, std::string& bytes);  // (64 MB of it at most)

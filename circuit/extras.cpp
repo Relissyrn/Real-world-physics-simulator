@@ -20,20 +20,32 @@ const std::string& text(const Value& v) { return static_cast<Str*>(v.o)->s; }
 
 // ---- Looking into things -----------------------------------------------------------------------------------------------------------------
 Did xDir(Call& c) {
+    if (Value said; c.n == 1 && c.pos[0].is(Sort::Instance) && c.m.asks(c.pos[0], "__dir__", {}, said)) {
+        std::vector<std::pair<std::string, Value>> names;
+        std::vector<Value>                         v;
+        if (!c.m.iterate(said, v)) return Did::Raise;
+        for (const Value& x : v)
+            if (isText(&x)) names.emplace_back(text(x), x);
+        std::sort(names.begin(), names.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+        v.clear();
+        for (const auto& x : names) v.push_back(x.second);
+        return c.give(c.m.list(std::move(v)));
+    }
     std::set<std::string> all;
     const auto            attrs = [&](const std::vector<std::pair<int, Value>>& from) {
         for (const auto& [k, v] : from) all.insert(c.m.nameOf(k));
     };
     if (c.n == 0) {
         for (size_t i = 0; i < c.m.globals.size(); ++i)
-            if (const std::string& n = c.m.nameOf(static_cast<int>(i)); !c.m.globals[i].nothing() && n.find(':') == std::string::npos) all.insert(n);
+            if (const std::string& n = c.m.nameOf(static_cast<int>(i)); !c.m.globals[i].nothing() && n.find_first_of(":.") == std::string::npos) all.insert(n);
     } else if (c.pos[0].is(Sort::Module)) {
         std::vector<std::string> names;
         moduleNames(c.m, *static_cast<Module*>(c.pos[0].o), names);
         all.insert(names.begin(), names.end());
     } else {
         if (c.pos[0].is(Sort::Instance)) attrs(static_cast<Instance*>(c.pos[0].o)->attrs);
-        for (Value k = c.pos[0].is(Sort::Instance) ? static_cast<Instance*>(c.pos[0].o)->cls : c.pos[0]; k.is(Sort::Class); k = Value(static_cast<Class*>(k.o)->base)) attrs(static_cast<Class*>(k.o)->attrs);
+        if (c.pos[0].is(Sort::Func)) attrs(static_cast<Func*>(c.pos[0].o)->attrs);
+        for (const Class* k : lineOf(c.pos[0].is(Sort::Instance) ? static_cast<Instance*>(c.pos[0].o)->cls : c.pos[0])) attrs(k->attrs);
         std::vector<std::string> names;
         methodNames(c.pos[0], names);
         all.insert(names.begin(), names.end());
@@ -51,13 +63,13 @@ Did asDict(Call& c, const std::vector<std::pair<int, Value>>& from) {
 Did xGlobals(Call& c) {
     std::vector<std::pair<int, Value>> all;
     for (size_t i = 0; i < c.m.globals.size(); ++i)
-        if (!c.m.globals[i].nothing() && c.m.nameOf(static_cast<int>(i)).find(':') == std::string::npos) all.emplace_back(static_cast<int>(i), c.m.globals[i]);
+        if (!c.m.globals[i].nothing() && c.m.nameOf(static_cast<int>(i)).find_first_of(":.") == std::string::npos) all.emplace_back(static_cast<int>(i), c.m.globals[i]);
     all.emplace_back(c.m.name("__name__"), c.m.str("__main__"));
     return asDict(c, all);
 }
 Did xVars(Call& c) {
     if (c.n == 0) return xGlobals(c);
-    if (c.pos[0].is(Sort::Instance)) return asDict(c, static_cast<Instance*>(c.pos[0].o)->attrs);
+    if (Value said; c.pos[0].is(Sort::Instance) || c.pos[0].is(Sort::Func)) return c.m.attribute(c.pos[0], c.m.name("__dict__"), said) ? c.give(said) : Did::Raise;
     if (c.pos[0].is(Sort::Class)) return asDict(c, static_cast<Class*>(c.pos[0].o)->attrs);
     if (c.pos[0].is(Sort::Module)) {
         std::vector<std::string> names;
@@ -71,18 +83,17 @@ Did xVars(Call& c) {
 }
 Did xDelattr(Call& c) {
     if (c.n != 2 || !isText(&c.pos[1])) return needs(c, "delattr() needs a thing and a name");
-    auto* const from = c.pos[0].is(Sort::Instance) ? &static_cast<Instance*>(c.pos[0].o)->attrs : c.pos[0].is(Sort::Class) ? &static_cast<Class*>(c.pos[0].o)->attrs : nullptr;
-    const int   k    = c.m.name(text(c.pos[1]));
-    if (from)
-        for (auto it = from->begin(); it != from->end(); ++it)
-            if (it->first == k) return from->erase(it), c.nothing();
-    return c.raise("AttributeError", std::string("'") + c.m.typeName(c.pos[0]) + "' object has no attribute '" + text(c.pos[1]) + "'");
+    if (Value said; c.pos[0].is(Sort::Instance) && c.m.asks(c.pos[0], "__delattr__", {c.pos[1]}, said)) return c.nothing();
+    return c.m.dropAttribute(c.pos[0], c.m.name(text(c.pos[1]))) ? c.nothing() : Did::Raise;
 }
 Did xIsSubclass(Call& c) {
-    if (c.n != 2 || !c.pos[0].is(Sort::Class)) return needs(c, "issubclass() arg 1 must be a class");
+    if (c.n != 2 || !isType(c.pos[0])) return needs(c, "issubclass() arg 1 must be a class");
     const std::vector<Value> all = c.pos[1].is(Sort::Tuple) ? static_cast<List*>(c.pos[1].o)->v : std::vector<Value>{c.pos[1]};
+    const char* const        own = c.pos[0].is(Sort::Native) ? static_cast<Native*>(c.pos[0].o)->name : "";
     return c.give(Value::of(std::any_of(all.begin(), all.end(), [&](const Value& v) {
-        return v.is(Sort::Class) && (c.m.subclass(c.pos[0], v) || static_cast<Class*>(v.o)->name == "object");
+        if (v.is(Sort::Class) && static_cast<Class*>(v.o)->name == "object") return true;
+        if (v.is(Sort::Native) && *own) return std::strcmp(own, static_cast<Native*>(v.o)->name) == 0 || (std::strcmp(own, "bool") == 0 && std::strcmp(static_cast<Native*>(v.o)->name, "int") == 0);
+        return v.is(Sort::Class) && c.pos[0].is(Sort::Class) && c.m.subclass(c.pos[0], v);
     })));
 }
 Did xAscii(Call& c) {
@@ -264,7 +275,7 @@ Did uMemory(Call& c) {
 }
 
 const std::vector<Entry> kFunctions = {{"dir", xDir, 0, 0}, {"vars", xVars, 0, 0}, {"globals", xGlobals, 0, 0}, {"delattr", xDelattr, 0, 0}, {"issubclass", xIsSubclass, 0, 0}, {"ascii", xAscii, 0, 0},
-                                       {"eval", xRun<true>, 0, 0}, {"exec", xRun<false>, 0, 0}};
+                                       {"eval", xRun<true>, 0, 0}, {"exec", xRun<false>, 0, 0}, {"__import__", importNamed, 0, 0}};
 const std::vector<Entry> kText      = {{"expandtabs", sExpandTabs, 0, 0}, {"isascii", sIsMore<0>, 0, 0}, {"isdecimal", sIsMore<1>, 0, 0}, {"isidentifier", sIsMore<2>, 0, 0}, {"isprintable", sIsMore<3>, 0, 0},
                                        {"istitle", sIsMore<4>, 0, 0}, {"translate", sTranslate, 0, 0}};
 const std::vector<Entry> kSignal    = {{"signal", gSignal, 0, 0}, {"getsignal", gGetSignal, 0, 0}, {"pause", gPause, 0, 0}, {"raise_signal", gRaise, 0, 0}, {"default_int_handler", gInterrupted, 0, 0},
@@ -289,7 +300,16 @@ NativeFn moreMethod(const Value& v, const std::string& name) {
     if (v.is(Sort::Str)) return among(kText, name);
     return v.is(Sort::Dict) && name == "popitem" ? dPopItem : nullptr;
 }
+Did bMakeTrans(Call& c) {  // bytes.maketrans(b"ab", b"xy"): what becomes of each of the 256
+    std::string from, to, all;
+    if (c.n != 2 || !bytesIn(c, c.pos[0], from, "maketrans()") || !bytesIn(c, c.pos[1], to, "maketrans()")) return c.n != 2 ? needs(c, "maketrans() needs two rows of bytes") : Did::Raise;
+    if (from.size() != to.size()) return c.raise("ValueError", "maketrans arguments must have same length");
+    for (int k = 0; k < 256; ++k) all += static_cast<char>(k);
+    for (size_t i = 0; i < from.size(); ++i) all[static_cast<unsigned char>(from[i])] = to[i];
+    return c.give(c.m.data(all));
+}
 NativeFn moreOfType(const Native& of, const std::string& name) {
+    if (name == "maketrans" && std::strncmp(of.name, "byte", 4) == 0) return bMakeTrans;
     return std::strcmp(of.name, "str") == 0 && name == "maketrans" ? sMakeTrans : std::strcmp(of.name, "dict") == 0 && name == "fromkeys" ? dFromKeys : nullptr;
 }
 Did                       ownNumber(Call& c) { return c.give(Value::of(c.f.number)); }

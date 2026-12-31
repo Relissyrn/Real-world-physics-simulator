@@ -73,7 +73,7 @@ private:
         auto v = [&](const char* key) { return p.get(key); };
         const double volt = 0.025693;  // kT/q at 25 °C
         switch (p.is) {
-            case Is::Ground: case Is::Label: case Is::Note: case Is::Probe: break;
+            case Is::Ground: case Is::Label: case Is::Note: case Is::Probe: case Is::Router: break;
             case Is::Voltmeter: r(n[0], n[1], v("ohms")); break;
             case Is::Ammeter: r(n[0], n[1], v("ohms")); break;
             case Is::Resistor: two('R', n[0], n[1], num(v("ohms")) + " tc1=" + num(v("tempco") * 1e-6)); break;
