@@ -416,9 +416,10 @@ void Lab::sheetDown(float x, float y, bool twice) {
             // Who writes on a camera's sheet, or pulls at a pendulum, wants to see what the computer makes of it whose panel is open.
             const int              ball = p.is == ckt::Is::Pendulum && !more && !paused_ && !twice ? ballAt(x, y, p) : 0;
             const ckt::Part* const open = onlyPart();
-            const bool             uses = open && ckt::isBoard(open->is) && !more && (ball || paperUnder(x, y));
+            const int              grip = more ? 0 : gripAt(x, y, p);
+            const bool             uses = open && ckt::isBoard(open->is) && !more && (ball || grip || paperUnder(x, y));
             if (more || (!uses && !picked_.count(u.id))) pick(u.id, more);
-            if (p.is == ckt::Is::Button && !more) {
+            if ((p.is == ckt::Is::Button && !more) || grip == kPushes) {
                 p.pressed = true;
                 values();
                 hold_ = Hold::Press;
@@ -427,6 +428,8 @@ void Lab::sheetDown(float x, float y, bool twice) {
             } else if (ball) {
                 hold_ = Hold::Grab, held_.part = u.id, held_.ball = ball;
                 pullBall(x, y);
+            } else if (grip) {
+                takeGrip(x, y, p, grip);
             } else {
                 hold_ = Hold::Move;
             }
@@ -469,12 +472,13 @@ void Lab::pullBall(float x, float y) {
 }
 
 void Lab::sheetMove(float x, float y) {
-    if (hold_ == Hold::Grab) return pullBall(x, y);
+    if (hold_ == Hold::Grab) return pullGrip(x, y);
     if (hold_ == Hold::Draw) return goOnStroke(x, y);
     const float s = kStep * zoom_;
     if (!moved_ && std::hypot(x - pressX_, y - pressY_) < 4.0f) return;
     if (!moved_ && hold_ == Hold::Press) {  // a push button that is dragged: let go of, and moved
         const int i = sheet_.part(pressed_.id);
+        if (i >= 0 && sheet_.parts[static_cast<size_t>(i)].is != ckt::Is::Button) return;  // (a knob or a stick stays where it is, and pressed)
         if (i >= 0) sheet_.parts[static_cast<size_t>(i)].pressed = false;
         values();
         was_  = sheet_;
@@ -725,12 +729,11 @@ void Lab::drawParts() {
     for (const ckt::Part& p : sheet_.parts) {
         const int live = livePart(p.id);
         drawSymbol(p, live, 1.0f);
-        // Pins that nothing is connected to. (Of a module only the first ones count: its supply, and what it talks over.)
+        // Pins that nothing is connected to, and that need something.
         const int here = static_cast<int>(&p - sheet_.parts.data());
         if (ckt::isBoard(p.is) || static_cast<size_t>(here) >= nets_.loose.size()) continue;
-        const size_t count = ckt::isModule(p.is) ? std::min(static_cast<size_t>(ckt::vitalPins(p.is)), nets_.loose[static_cast<size_t>(here)].size()) : nets_.loose[static_cast<size_t>(here)].size();
-        for (size_t k = 0; k < count; ++k) {
-            if (!nets_.loose[static_cast<size_t>(here)][k]) continue;
+        for (size_t k = 0; k < nets_.loose[static_cast<size_t>(here)].size(); ++k) {
+            if (!nets_.loose[static_cast<size_t>(here)][k] || ckt::spare(p, static_cast<int>(k))) continue;
             const ckt::Spot s = p.pin(static_cast<int>(k));
             a_.circle({static_cast<float>(s.x) * kStep, static_cast<float>(s.y) * kStep}, 2.6f, hex(theme::kWarn, 0.95f), 1.2f);
         }
@@ -1208,6 +1211,10 @@ std::wstring Lab::hintText(const Under& u) const {
     if (p.is == ckt::Is::Switch || p.is == ckt::Is::Changeover) return L"Click to switch it";
     if (p.is == ckt::Is::Button) return L"Hold it down with the mouse";
     if (p.is == ckt::Is::Pendulum) return L"Take a ball with the mouse and pull";
+    if (p.is == ckt::Is::Keypad) return L"Hold a key down with the mouse";
+    if (p.is == ckt::Is::Encoder) return L"Drag the knob round, or Shift + wheel; press its middle";
+    if (p.is == ckt::Is::Joystick) return L"Drag the stick; the small button presses it";
+    if (p.is == ckt::Is::Pir) return L"Hold the mouse on its dome: somebody moves there";
     if (p.is == ckt::Is::Camera) return std::lround(p.get("scene")) == 0 ? L"Draw on the sheet; the frame moves the camera" : std::lround(p.get("scene")) == 1 ? L"Drop a picture on it" : L"";
     const ckt::Group g = p.kind().group;
     const int        f = g == ckt::gBasic || g == ckt::gSource || g == ckt::gLoad || g == ckt::gField || g == ckt::gModule || g == ckt::gDisplay ? mainField(p) : -1;
@@ -1234,7 +1241,7 @@ void Lab::drawSheetTip() {
     w += 20.0f;
     const float h = 12.0f + 18.0f * static_cast<float>(lines.size() + !hint.empty());
     float       x = std::min(a_.mouseX_ + 16.0f, area_.right - w - 6.0f), y = a_.mouseY_ + 22.0f + h > area_.bottom ? a_.mouseY_ - 14.0f - h : a_.mouseY_ + 20.0f;
-    if (kind == ckt::Is::Pendulum || kind == ckt::Is::Camera) {
+    if (kind == ckt::Is::Pendulum || kind == ckt::Is::Camera || (ckt::isControl(kind) && kind <= ckt::Is::Pir)) {
         // (Not over the arms, nor over the picture: one wants to see them.)
         const ckt::Rect b  = sheet_.box(sheet_.parts[static_cast<size_t>(part)]);
         const float     k  = kStep * zoom_, top = area_.top + panY_;

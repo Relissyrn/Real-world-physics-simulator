@@ -16,7 +16,7 @@ int                     addressOf(const Device* d);   // at which it answers on 
 std::string             addressText(int address);     // "0x3C"
 int                     settingFor(const Part& p, int address);  // the value of its field 'address' with which it would answer there, or -1
 double                  leastVolts(const Device* d);  // the supply that a module needs at least; 0: this is none
-int                     vitalPins(Is is);             // so many of a module's pins, the first ones, must be connected
+bool                    spare(const Part& p, int pin);  // a pin of a module, a control or a motor that may stay open
 void                    numberOf(const Part& p, unsigned char (&name)[8]);  // under which a DS18B20 answers: signals.cpp
 
 // ---- How a BME280 turns what it measures into numbers, and a program turns them back: the maker's formulas, with constants

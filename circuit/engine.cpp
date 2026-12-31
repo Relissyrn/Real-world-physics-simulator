@@ -362,8 +362,9 @@ double Engine::errorOf(double h) {
     return worst();
 }
 
-void Engine::ease(const std::vector<char>& nets) {
-    for (int i = 1; i <= nets_ && i < static_cast<int>(nets.size()); ++i) ease_[static_cast<size_t>(i)] = nets[static_cast<size_t>(i)] ? 30.0 : 1.0;
+void Engine::ease(const std::vector<int>& nets) {
+    static constexpr double kEase[3] = {1.0, 30.0, 1000.0};
+    for (int i = 1; i <= nets_ && i < static_cast<int>(nets.size()); ++i) ease_[static_cast<size_t>(i)] = kEase[std::clamp(nets[static_cast<size_t>(i)], 0, 2)];
 }
 double Engine::worst() const {
     double most = 0.0;
@@ -454,6 +455,7 @@ bool Engine::step(double until) {
         bool   some = false;
         View   v    = view(t1, middle, xm_, x1_);
         for (auto& d : devices_) {
+            if (d->burnt) continue;  // (what is destroyed notices nothing any more: its supply would be news in every step)
             v.row = rows_.data() + d->base;
             const double at = d->crossing(v);
             if (at > t1) continue;

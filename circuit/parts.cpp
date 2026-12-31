@@ -593,6 +593,7 @@ const Kind* kindNamed(const std::string& key) {
 bool isBoard(Is is) { return is >= Is::Pi5 && is <= Is::EspCam; }
 bool isModule(Is is) { return is >= Is::Oled && is <= Is::Pendulum; }
 bool onTwoWires(Is is) { return is >= Is::Oled && is <= Is::Memory; }
+bool isControl(Is is) { return is >= Is::Keypad && is <= Is::A4988; }
 
 double Part::get(const char* key) const {
     const int i = kind().field(key);

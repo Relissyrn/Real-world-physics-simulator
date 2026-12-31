@@ -589,6 +589,7 @@ void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* on
         default:
             if (ckt::isBoard(p.is)) drawBoard(pen, p, live, alpha, tiny);
             else if (ckt::isModule(p.is)) drawModule(pen, p, live, alpha, tiny);
+            else if (ckt::isControl(p.is)) drawControl(pen, p, live, alpha, tiny);
             else if (p.is == Is::Camera) drawCamera(pen, p, live, alpha, tiny);
             else if (p.is == Is::Router) drawRouter(pen, p, live, alpha, tiny);
             break;

@@ -1298,9 +1298,18 @@ struct AppChecks {
                         if (const Dot d = seen(p, {xx, yy}); d.c[0] > 180 && d.c[1] > 180 && d.c[2] < 70) x += (xx - from.x) / (to.x - from.x), n += 1.0;
                 return std::pair<double, double>{n > 0.0 ? x / n : -1.0, n};
             };
-            const auto left = needle();
+            // Its sketch wipes the needle out and draws it anew: a picture that is taken just then shows a piece of it. The fullest of some pictures counts.
+            auto whole = [&] {
+                auto best = needle();
+                for (int i = 0; i < 20; ++i) {
+                    frame(a, 1.0 / 60.0, false);
+                    if (const auto now = needle(); now.second > best.second) best = now;
+                }
+                return best;
+            };
+            const auto left = whole();
             l.sheet_.parts[static_cast<size_t>(l.sheet_.part(part(a, "RV1")->id))].put("turn", 80.0), l.values(), run(0.5);
-            const auto right = needle();
+            const auto right = whole();
             check(left.second > 25.0 && right.second > 25.0 && left.first < 0.5 && right.first > left.first + 0.1, "the needle on the colour display follows the knob", fmt("%.0f dots at %.2f, then %.0f at %.2f", left.second, left.first, right.second, right.first).c_str());
         }
         // The Buses tab: who is there, and the last that was said.
@@ -1360,6 +1369,193 @@ struct AppChecks {
     static void labWireless() {
         std::printf("Wi-Fi in the circuit lab\n");
         elsewhere([](const std::wstring& home) { labAir(home); });
+    }
+
+    static void labByHand() {
+        std::printf("Keys, knobs and motors in the circuit lab\n");
+        elsewhere([](const std::wstring&) { labHands(); });
+    }
+    // Keys, a knob, a stick, a dome and a pendulum's balls, worked with the mouse where they lie on the sheet.
+    static void labHands() {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for what hands work");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {
+            const double end = l.live_.time() + seconds;
+            for (int i = 0; i < 20000 && l.live_.time() < end - 1e-9; ++i) frame(a, 1.0 / 60.0, false);
+        };
+        auto device = [&](const char* name) { return static_cast<const ckt::Live&>(l.live_).device(l.livePart(part(a, name)->id)); };
+        auto seen   = [&](const char* name, ckt::Seen what) { return device(name) ? device(name)->seen(what) : -1e9; };
+        auto volts  = [&](const char* probe) { return l.live_.net(l.live_.nets().pins[static_cast<size_t>(l.livePart(part(a, probe)->id))][0]); };
+        auto said   = [&](const char* name) { return static_cast<const ckt::Live&>(l.live_).computer(l.livePart(part(a, name)->id))->program().printed(); };
+        // A place of a part, seen from its middle (steps), however it lies: where it is in the window.
+        auto on = [&](const char* name, float x, float y) {
+            const ckt::Part& p = *part(a, name);
+            Point            q{p.flip ? -x : x, y};
+            for (int i = 0; i < (p.turn & 3); ++i) q = {-q.y, q.x};
+            return l.toWindow(static_cast<float>(p.at.x) + q.x, static_cast<float>(p.at.y) + q.y);
+        };
+        auto key = [](int k, bool narrow) { return narrow ? Point{3.1f * static_cast<float>(k % 4 - 1), -4.15f + 2.12f * static_cast<float>(k / 4)} : Point{2.36f * (static_cast<float>(k % 4) - 1.5f), -4.15f + 2.12f * static_cast<float>(k / 4)}; };
+        auto light = [&](Point p) {  // how light the picture is there
+            const std::vector<uint8_t> dots = pixels(a);
+            const size_t               i    = (static_cast<size_t>(p.y) * a.target_->GetPixelSize().width + static_cast<size_t>(p.x)) * 4;
+            return i + 2 < dots.size() ? (dots[i] + dots[i + 1] + dots[i + 2]) / 3 : 0;
+        };
+        auto alone = [&](ckt::Is is, const char* name, int turn, bool flip, const char* field = nullptr, double v = 0.0) {
+            ckt::Sheet s;
+            ckt::Part  p = ckt::makePart(is, {0, 0});
+            p.name = name, p.turn = turn, p.flip = flip;
+            if (field) p.put(field, v);
+            s.add(p), l.load(s, L"one alone"), l.fit(), frame(a), run(0.05);
+        };
+
+        // Every key, however the keypad lies: what is pressed is the one that is drawn there, and it lights up.
+        {
+            std::string bad;
+            int         pressed = 0;
+            for (int how = 0; how < 16; ++how) {
+                const bool narrow = how >= 8;
+                alone(ckt::Is::Keypad, "KP1", how & 3, (how & 4) != 0, "kind", narrow);
+                const size_t steps = l.undo_.size();
+                for (int k = 0; k < 16; ++k) {
+                    if (narrow && k % 4 == 3) continue;
+                    const Point q = key(k, narrow), p = on("KP1", q.x, q.y), corner = on("KP1", q.x + (narrow ? 1.1f : 0.75f), q.y + 0.6f);
+                    aimAt(a, p);
+                    const int before = k == how ? light(corner) : 0;
+                    press(a, p), run(0.03);
+                    const double down = seen("KP1", ckt::kLevel);
+                    if (k == how && light(corner) < before + 15) bad += fmt(" turned %d%s: the key does not light up;", how & 3, how & 4 ? ", mirrored" : "");
+                    letGo(a), run(0.03), ++pressed;
+                    if (down != std::ldexp(1.0, k) || seen("KP1", ckt::kLevel) != 0.0) bad += fmt(" key %d, turned %d%s: %.0f, then %.0f;", k + 1, how & 3, how & 4 ? ", mirrored" : "", down, seen("KP1", ckt::kLevel));
+                }
+                if (l.undo_.size() != steps) bad += " a key makes a step that can be undone;";
+            }
+            check(bad.empty(), fmt("%d keys under the mouse, however the keypad lies", pressed).c_str(), bad.substr(0, 700).c_str());
+        }
+        // The lock: 2, 5, 8, 0 and #.
+        {
+            std::string bad;
+            openExample(a, "lock"), run(0.6);
+            const double shut  = seen("SV1", ckt::kAngle);
+            auto         words = [&] { return device("U1") && device("U1")->screen() ? device("U1")->screen()->words : std::string(); };
+            for (const int k : {1, 5, 9, 13}) press(a, on("KP1", key(k, false).x, key(k, false).y)), run(0.08), letGo(a), run(0.08);
+            if (words() != "The code, then #\n****            ") bad += " after four keys: " + words() + ";";
+            const std::string was   = text(a);
+            const size_t      steps = l.undo_.size();
+            press(a, on("KP1", key(14, false).x, key(14, false).y)), run(0.08);
+            std::string side;  // its panel is open: whoever works a part has picked it. (Its readings are renewed five times a second, by the clock on the wall)
+            for (int i = 0; i < 60 && side.find("# is down") == std::string::npos; ++i) Sleep(10), frame(a), side = wordsOn(a.overlayLayer_, l.side_);
+            if (side.find("# is down") == std::string::npos) bad += " the panel does not say which key is down: " + side.substr(0, 300) + ";";
+            letGo(a), run(0.7);
+            if (words() != "Open            \nfor 4 seconds   ") bad += " after #: " + words() + ";";
+            if (seen("SV1", ckt::kAngle) < shut + 1.35) bad += fmt(" the bolt has turned by %.2f rad;", seen("SV1", ckt::kAngle) - shut);
+            if (text(a) != was || l.undo_.size() != steps) bad += " the sheet has changed;";
+            check(bad.empty(), "a code typed with the mouse opens the lock", bad.c_str());
+        }
+        // The knob goes round with the mouse, clockwise as one sees it, and its middle presses.
+        {
+            std::string bad;
+            for (int how = 0; how < 8; ++how) {
+                alone(ckt::Is::Encoder, "EN1", how & 3, (how & 4) != 0);
+                const size_t steps = l.undo_.size();
+                const Point c = on("EN1", 1.2f, 0.0f), edge = on("EN1", 1.2f + 2.0f, 0.0f);
+                const float r = std::hypot(edge.x - c.x, edge.y - c.y);
+                auto        at = [&](double degrees) { return Point{c.x + r * static_cast<float>(std::cos(degrees * kPi / 180.0)), c.y + r * static_cast<float>(std::sin(degrees * kPi / 180.0))}; };
+                press(a, at(10.0));
+                for (int i = 1; i <= 25; ++i) aimAt(a, at(10.0 + 18.0 * i));  // (once round, and a quarter more)
+                letGo(a);
+                const double there = part(a, "EN1")->get("turned");
+                press(a, at(0.0));
+                for (int i = 1; i <= 7; ++i) aimAt(a, at(-18.0 * i));
+                letGo(a), run(0.6);
+                const double back = part(a, "EN1")->get("turned"), turned = seen("EN1", ckt::kAngle) * 20.0 / (2.0 * kPi);
+                press(a, c), run(0.05);
+                const bool in = seen("EN1", ckt::kClosed) > 0.5;
+                letGo(a), run(0.05);
+                if (there != 25.0 || back != 18.0 || std::fabs(turned - 18.0) > 0.01 || !in || seen("EN1", ckt::kClosed) > 0.5 || part(a, "EN1")->get("turned") != 18.0)
+                    bad += fmt(" turned %d%s: %.0f clicks, then %.0f, the shaft at %.2f, %s;", how & 3, how & 4 ? ", mirrored" : "", there, back, turned, in ? "pressed" : "not pressed");
+                if (l.undo_.size() != steps + 1) bad += fmt(" two drags make %d steps that can be undone;", static_cast<int>(l.undo_.size() - steps));  // (as with a slider)
+                l.undoRedo(false), frame(a);
+                if (!part(a, "EN1") || part(a, "EN1")->get("turned") != 0.0) bad += " undo does not turn it back;";
+            }
+            openExample(a, "knob"), run(0.3);
+            const Point c = on("EN1", 1.2f, 0.0f);
+            press(a, {c.x + 26.0f, c.y});
+            for (int i = 1; i <= 5; ++i) aimAt(a, {c.x + 26.0f * static_cast<float>(std::cos(i * kPi / 10.0)), c.y + 26.0f * static_cast<float>(std::sin(i * kPi / 10.0))});
+            letGo(a), run(0.4);
+            const std::vector<uint32_t> dots = device("U1")->screen()->dots;
+            if (dots.size() != 24 || dots[5] == 0 || dots[6] != 0 || dots[0] == 0 || dots[23] != 0) bad += " the lights have not gone five further;";
+            press(a, c), run(0.1), letGo(a), run(0.1);
+            if (said("PICO1").find("The knob sets their colour") == std::string::npos) bad += " the program does not feel the middle: " + said("PICO1") + ";";
+            check(bad.empty(), "a knob goes round with the mouse and is pressed, however it lies", bad.substr(0, 700).c_str());
+        }
+        // The stick follows the mouse and springs back; its button brings the servos back.
+        {
+            std::string bad;
+            for (int how = 0; how < 8; ++how) {
+                alone(ckt::Is::Joystick, "JS1", how & 3, (how & 4) != 0);
+                for (const Point way : {Point{1.0f, 0.0f}, Point{0.0f, -1.0f}, Point{-0.7f, 0.7f}}) {  // on the sheet
+                    const Point c = on("JS1", 1.0f, 0.0f), s = l.toWindow(static_cast<float>(part(a, "JS1")->at.x) + 1.0f, static_cast<float>(part(a, "JS1")->at.y));
+                    const float step = s.x - l.toWindow(static_cast<float>(part(a, "JS1")->at.x), static_cast<float>(part(a, "JS1")->at.y)).x;
+                    const Point to{c.x + 1.3f * step * way.x, c.y + 1.3f * step * way.y}, rim{to.x - 1.6f * step * way.y, to.y + 1.6f * step * way.x};
+                    press(a, c), aimAt(a, to), run(0.2);
+                    const int    bright = light({rim.x, rim.y});  // the edge of its cap has come here
+                    const double far2   = std::hypot(seen("JS1", ckt::kAngle), seen("JS1", ckt::kAngle2));
+                    letGo(a), run(0.3);
+                    const double rest = std::hypot(seen("JS1", ckt::kAngle), seen("JS1", ckt::kAngle2));
+                    if (bright < light({rim.x, rim.y}) + 40 || std::fabs(far2 - 1.3 / 1.45) > 0.03 || rest > 0.01)
+                        bad += fmt(" turned %d%s, towards %.1f, %.1f: %.2f of the way, %d there, then %.2f;", how & 3, how & 4 ? ", mirrored" : "", way.x, way.y, far2, bright, rest);
+                }
+            }
+            openExample(a, "stick"), run(0.6);
+            const double was  = seen("SV1", ckt::kAngle), other = seen("SV2", ckt::kAngle);
+            const Point  c    = on("JS1", 1.0f, 0.0f);
+            const float  step = l.toWindow(1.0f, 0.0f).x - l.toWindow(0.0f, 0.0f).x;
+            press(a, c), aimAt(a, {c.x + 3.0f * step, c.y}), run(0.3);
+            const double high = volts("VRx");
+            letGo(a), run(0.3);
+            const double there = seen("SV1", ckt::kAngle), middle = volts("VRx");
+            run(0.3);
+            if (!(high > 4.9) || std::fabs(middle - 2.5) > 0.1 || !(there > was + 0.4) || std::fabs(seen("SV1", ckt::kAngle) - there) > 0.01 || std::fabs(seen("SV2", ckt::kAngle) - other) > 0.01)
+                bad += fmt(" VRx goes to %.2f V and back to %.2f V, one servo turns by %.2f rad and then by %.2f, the other by %.2f;", high, middle, there - was, seen("SV1", ckt::kAngle) - there, seen("SV2", ckt::kAngle) - other);
+            press(a, on("JS1", 3.85f, 3.05f)), run(0.1), letGo(a), run(0.6);
+            if (std::fabs(seen("SV1", ckt::kAngle) - was) > 0.03) bad += fmt(" pressed, the servo comes back to %.2f instead of %.2f;", seen("SV1", ckt::kAngle), was);
+            check(bad.empty(), "a stick follows the mouse, springs back and is pressed, however it lies", bad.substr(0, 700).c_str());
+        }
+        // The sensor's dome, and the pendulum's balls.
+        {
+            std::string bad;
+            openExample(a, "watch"), run(2.5);
+            if (said("PI1") != "Ready\n") bad += " before: " + said("PI1") + ";";
+            press(a, on("PIR1", 1.65f, 0.0f)), run(0.5);
+            const bool feels = seen("PIR1", ckt::kClosed) > 0.5;
+            letGo(a), run(0.5);
+            if (!feels || seen("PIR1", ckt::kClosed) > 0.5 || said("PI1").find(" visitor1.jpg\n") == std::string::npos) bad += " after: " + said("PI1") + ";";
+            alone(ckt::Is::Pendulum, "DP1", 0, false);
+            for (const int ball : {2, 1}) {
+                Point balls[2];
+                l.ballsOf(*part(a, "DP1"), device("DP1"), balls);
+                const Point from = balls[ball - 1], to{from.x + 2.5f, from.y - 1.0f};
+                press(a, l.toWindow(from.x, from.y)), aimAt(a, l.toWindow(to.x, to.y)), run(1.5);
+                l.ballsOf(*part(a, "DP1"), device("DP1"), balls);
+                const float away = std::hypot(balls[ball - 1].x - to.x, balls[ball - 1].y - to.y), moved = std::hypot(balls[ball - 1].x - from.x, balls[ball - 1].y - from.y);
+                letGo(a), run(0.4);
+                l.ballsOf(*part(a, "DP1"), device("DP1"), balls);
+                const float swung = std::hypot(balls[ball - 1].x - to.x, balls[ball - 1].y - to.y);
+                if (away > 0.6f * std::hypot(2.5f, 1.0f) || moved < 1.0f || swung < 0.3f) bad += fmt(" ball %d: %.2f steps from the mouse, %.2f from where it was, and %.2f after it was let go;", ball, away, moved, swung);
+            }
+            check(bad.empty(), "a visitor is seen, and a pendulum's balls are pulled and let go", bad.c_str());
+        }
+        // What the panel says of a motor that loses its steps.
+        {
+            std::string bad;
+            openExample(a, "steps"), run(0.3), l.picked_ = {part(a, "M1")->id};
+            l.setField(part(a, "M1")->id, part(a, "M1")->kind().field("load"), 60.0), run(1.0), frame(a);
+            const std::string side = wordsOn(a.overlayLayer_, l.side_);
+            if (seen("M1", ckt::kLevel) < 100.0 || side.find("steps") == std::string::npos) bad = fmt(" %.0f steps are lost, and the panel says: ", seen("M1", ckt::kLevel)) + side.substr(0, 400);
+            check(bad.empty(), "the panel counts the steps that a motor has lost", bad.c_str());
+        }
     }
 
     // What a browser gets that asks there: over a real connection of this computer's, and all of it.
@@ -2538,7 +2734,7 @@ int main(int argc, char** argv) {
         {"undo", &AppChecks::undo},         {"poincare", &AppChecks::poincare}, {"settings", &AppChecks::settings},
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
         {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"cameras", &AppChecks::labSights},
-        {"wifi", &AppChecks::labWireless},  {"map", &AppChecks::map},
+        {"wifi", &AppChecks::labWireless},  {"hands", &AppChecks::labByHand},      {"map", &AppChecks::map},
     };
     for (const auto& part : parts)
         if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* name) { return std::strcmp(name, part.name) == 0; })) part.run();

@@ -3610,12 +3610,18 @@ Fiber* Machine::spawn(const Value& fn, std::vector<Value> args, double at) {
     return fibers.back().get();
 }
 
-// A function that an interrupt calls. As long as the first one has not begun, a second change of the same kind makes no difference.
-void Machine::serve(const Value& fn, std::vector<Value> args, double at) {
-    if (language != Language::Arduino) return void(spawn(fn, std::move(args), at));
-    for (const auto& g : fibers)
-        if (!g->begun && g->priority == kUrgent && !g->stack.empty() && g->stack[0].t == fn.t && g->stack[0].o == fn.o) return;
-    if (Fiber* const f = spawn(fn, std::move(args), at)) f->priority = f->own = kUrgent, f->core = 1;
+// A function that an interrupt calls, or a timer. One comes after the other (masked(), tasks.cpp). In a sketch a second change of the same kind makes no
+// difference as long as the first one's has not begun; MicroPython keeps eight waiting; on a Raspberry Pi one thread calls them all, whenever that may be.
+bool Machine::serve(const Value& fn, std::vector<Value> args, double at) {
+    int waiting = 0;
+    for (const auto& g : fibers) {
+        if (g->begun || g->priority != kUrgent || g->stack.empty()) continue;
+        if (++waiting >= 8 && language == Language::MicroPython) return false;
+        if (language == Language::Arduino && g->stack[0].t == fn.t && g->stack[0].o == fn.o) return true;
+    }
+    Fiber* const f = spawn(fn, std::move(args), at);
+    if (f) f->priority = f->own = kUrgent, f->core = 1;
+    return f != nullptr;
 }
 
 void Machine::print(const std::string& s) {
@@ -3647,7 +3653,7 @@ void Machine::start(double t) {
     began = scanned_ = sent = t + pace.boot;
     pair  = language == Language::Arduino && std::strcmp(pace.board, "ESP32") == 0;
     shared = pair || (language == Language::Arduino && (pace.intBits == 16 || std::strcmp(pace.board, "PICO") == 0));
-    turns = alone = aloneTimes = 0;
+    turns = alone = aloneTimes = calling[0] = calling[1] = 0;
     for (Core& c : cores) c = {began, began, began, 0};
     seed  = 0x9E3779B97F4A7C15ull;
     park  = 1, luck = 1;
@@ -3695,6 +3701,12 @@ double Machine::clock() const {
 void Machine::finish(Fiber& f) {
     f.done = true;
     if (alone == f.number) unmask(f.clock);
+    for (int c = 0; c < 2; ++c) {  // (those that have waited for it)
+        if (calling[c] != f.number) continue;
+        for (const auto& g : fibers)
+            if (masked(*g) && (!pair || coreOf(*g) == c)) g->clock = std::max(g->clock, f.clock);
+        calling[c] = 0, joined_ = true;
+    }
     if (!f.main) stir(f.clock);  // (join)
     Fiber* const main = f.main ? &f : fibers.empty() || !fibers.front()->main ? nullptr : fibers.front().get();
     if (!f.main && (language == Language::Arduino || f.daemon || !main || !main->done)) return;
@@ -3832,6 +3844,9 @@ void Machine::goOn(double until) {
         if (stop_) {  // Ctrl+C
             stop_ = false;
             if (!outer && heard(2, std::max(scanned_, until))) continue;
+            for (auto& g : fibers)  // (what an interrupt has called ends as well, or the program would have to wait for it)
+                if (language != Language::Python && !g->main && g->priority >= kUrgent) g->done = true;
+            if (language != Language::Python) calling[0] = calling[1] = 0;
             for (auto& f : fibers) {
                 if (!f->main || f->done) continue;
                 f->stage = 0, f->bits.clear(), f->chat.reset(), f->chore.reset(), f->parked = -1.0;
@@ -3900,6 +3915,7 @@ void Machine::goOn(double until) {
         joined_             = false;
         f->parked           = -1.0;
         if (shared && !f->begun && f->priority >= kUrgent) f->clock += pace.intBits == 16 ? 3e-6 : 2e-6;  // (so long it takes to get into an interrupt's function)
+        if (!f->begun && f->priority >= kUrgent) calling[pair ? coreOf(*f) : 0] = f->number;
         f->begun            = true;
         const Went   w      = go(*f, two ? runsUntil(*f, until) : std::min(other + 2e-6, until));
         left_               = f->clock;

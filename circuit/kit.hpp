@@ -138,7 +138,7 @@ public:
         const bool jump = std::exchange(jumps_, false);
         return hungry() || jump || turned;
     }
-    bool digital(int pin) const override {
+    int digital(int pin) const override {
         return std::any_of(ins_.begin(), ins_.end(), [pin](const In& i) { return i.pin == pin; }) || std::any_of(outs_.begin(), outs_.end(), [pin](const Out& o) { return o.pin == pin; });
     }
     bool atOnce(size_t) const override { return !passesOn_; }
@@ -200,5 +200,7 @@ protected:
 
 std::unique_ptr<Device> makeSignal(const Part& p);    // signals.cpp
 std::unique_ptr<Device> makePendulum(const Part& p);  // pendulum.cpp
+std::unique_ptr<Device> makeControl(const Part& p);   // controls.cpp
+std::unique_ptr<Device> makeStepper(const Part& p);   // steppers.cpp
 
 }  // namespace ckt

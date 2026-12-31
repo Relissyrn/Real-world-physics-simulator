@@ -931,10 +931,21 @@ Did mDog(Call& c) {
     return guard(c, c.out, 1e-3 * ms), Did::Done;
 }
 Did mFeed(Call& c) { return c.f.clock += c.m.pace.pin, guard(c, c.self, mine(c).num[0]), c.nothing(); }
+// What interrupts call has to wait: disable_irq() says whether it had to before, and enable_irq() is given that.
+Did mQuiet(Call& c) {
+    const bool were = c.m.alone == 0;
+    if (were) c.m.alone = c.f.number, c.m.aloneOn = c.f.on, c.m.aloneTimes = 1;
+    return c.give(Value::of(were));
+}
+Did mLoud(Call& c) {
+    if (c.n < 1) return c.raise("TypeError", "enable_irq() needs what disable_irq() has given back");
+    if (c.yes(0, "state", true) && c.m.alone == c.f.number) c.m.unmask(c.f.clock);
+    return c.nothing();
+}
 
 const std::vector<Entry> kMachine = {
     {"Pin", mPin, 0, 0}, {"Signal", mSignal, 0, 0}, {"PWM", mPwm, 0, 0}, {"ADC", mAdc, 0, 0}, {"DAC", mDac, 0, 0}, {"Timer", mTimer, 0, 0}, {"time_pulse_us", mPulse, 0, 0},
-    {"reset", mReset<3>, 0, 0}, {"soft_reset", mReset<0>, 0, 0}, {"WDT", mDog, 0, 0}, {"idle", [](Call& c) { return c.f.clock += 1e-5, c.nothing(); }, 0, 0}};
+    {"disable_irq", mQuiet, 0, 0}, {"enable_irq", mLoud, 0, 0}, {"reset", mReset<3>, 0, 0}, {"soft_reset", mReset<0>, 0, 0}, {"WDT", mDog, 0, 0}, {"idle", [](Call& c) { return c.f.clock += 1e-5, c.nothing(); }, 0, 0}};
 
 // ---- Threads, events, locks ---------------------------------------------------------------------------------------------------------------------------
 Did hStart(Call& c) {  // flag[0]: a daemon, flag[1]: a Timer; num[0]: its delay
@@ -1931,7 +1942,7 @@ void press(Machine& m, const Watch& w, double at) {
     if (!given(&call)) return;
     std::vector<Value> args;
     if (m.takes(call) > 0) args.push_back(w.owner);
-    m.spawn(call, std::move(args), at + 1e-4);
+    m.serve(call, std::move(args), at + 1e-4);  // (one thread calls what all of them want)
 }
 
 double Machine::work(Job& j) {

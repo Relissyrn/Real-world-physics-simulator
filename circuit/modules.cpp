@@ -111,7 +111,7 @@ public:
     void        over() override { silent(), talked_ = true; }
     double      answered() const override { return spoke_; }
     bool        answers(int address, bool) const override { return address == address_; }
-    bool        digital(int pin) const override { return pin == Scl || pin == Sda; }
+    int         digital(int pin) const override { return pin == Scl || pin == Sda; }
     void        inherit(const Device& d) override {
         Powered::inherit(d);
         const Gear& o = static_cast<const Gear&>(d);
@@ -1200,13 +1200,25 @@ double leastVolts(const Device* d) {
     return g ? g->least() : 0.0;
 }
 
-int vitalPins(Is is) {
+// So many of a module's pins, the first ones, must be connected.
+static int vitalPins(Is is) {
     switch (is) {
         case Is::Gps: case Is::Damp: case Is::Dallas: case Is::Strip: case Is::Ring: case Is::Square: return 3;
         case Is::Matrix: case Is::Banner: case Is::Digits8: return 5;
         case Is::Tft: return 6;
         case Is::Pendulum: return 11;
         default: return 4;
+    }
+}
+bool spare(const Part& p, int pin) {
+    const std::string name = p.kind().pins[static_cast<size_t>(pin)].name;
+    switch (p.is) {
+        case Is::Keypad: return p.get("kind") > 0.5 && name == "C4";
+        case Is::Encoder: return name == "SW" || name == "+";
+        case Is::Joystick: return name != "GND" && name != "+5V";
+        case Is::A4988: return name == "ENABLE" || name.compare(0, 2, "MS") == 0 || pin == 15;
+        case Is::Pir: case Is::GearStepper: case Is::Uln2003: case Is::Stepper: return false;
+        default: return isModule(p.is) && pin >= vitalPins(p.is);
     }
 }
 

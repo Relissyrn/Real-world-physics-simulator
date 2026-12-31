@@ -734,6 +734,7 @@ public:
     bool      shared = false;           // whoever runs takes the others' time: also an Uno's one core, which an interrupt keeps busy
     double    megahertz = 240.0, usual = 240.0;  // of the processor now, and as it begins
     int       alone = 0, aloneOn = 1, aloneTimes = 0;  // the task that must not be disturbed now
+    int       calling[2] = {0, 0};      // on each core: the function that an interrupt has called and that has not come to its end. The next one waits for that
     bool      shares() const { return shared && fibers.size() > 1; }
     int       coreOf(const Fiber& f) const;
     bool      sooner(const Fiber& g, const Fiber& f) const;
@@ -743,7 +744,7 @@ public:
     void      unmask(double at);
     Fiber*    fiber(int number) const;
     void      asksAnew() { joined_ = true; }        // somebody else may have to go on first
-    void      serve(const Value& fn, std::vector<Value> args, double at);
+    bool      serve(const Value& fn, std::vector<Value> args, double at);
 
     std::vector<std::unique_ptr<Fiber>> fibers;
     std::vector<Job>                    jobs;
@@ -962,6 +963,7 @@ const std::vector<Book>& serialBooks();   // books_serial.cpp
 const std::vector<Book>& signalBooks();   // books_signals.cpp
 const std::vector<Book>& wireBooks();     // books_wires.cpp
 const std::vector<Book>& boardBooks();    // books_board.cpp
+const std::vector<Book>& controlBooks();  // books_controls.cpp
 const std::vector<Book>& taskBooks();     // books_tasks.cpp
 const std::vector<Book>& espBooks();      // books_esp.cpp
 const std::vector<Book>& standardBooks(); // books_standard.cpp

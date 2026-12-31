@@ -615,7 +615,7 @@ void App::drawHelp() {
         {L"Drag a part or a wire", L"Moves it, and the wires follow  " U_DOT L"  Shift: pick several, or draw a frame around them"},
         {L"R  /  X", L"Turn  /  mirror what is picked or carried  " U_DOT L"  arrows: nudge it"},
         {L"Click a value", L"Type another: 4.7k, 100n, 2M2  " U_DOT L"  wheel over a part: its main value  (Shift: finer)"},
-        {L"Click a switch", L"Turns it over  " U_DOT L"  a push button is pressed while the mouse holds it"},
+        {L"Click a switch", L"Turns it over  " U_DOT L"  hold a button or a key, drag a knob or a stick"},
         {L"Wheel  /  right drag", L"Zoom  /  move the sheet  " U_DOT L"  F: show all of it"},
         {L"Right click", L"What can be done with the part: scope, turn, copy, take away"},
         {L"Delete  /  Ctrl+D", L"Take what is picked away  /  the same once more"},

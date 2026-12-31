@@ -143,7 +143,7 @@ struct Map {
     int heavy(int from) const {
         for (const Tap& t : on(from)) {
             const Is is = part(t.part).is;
-            if (is == Is::Motor || is == Is::Relay || is == Is::Lamp || is == Is::Speaker || is == Is::Buzzer) return t.part;
+            if (is == Is::Motor || is == Is::Relay || is == Is::Lamp || is == Is::Speaker || is == Is::Buzzer || is == Is::GearStepper || is == Is::Stepper) return t.part;
             if (is == Is::Pendulum && t.pin >= part(t.part).kind().pin("M1+")) return t.part;
         }
         return -1;
@@ -208,6 +208,37 @@ void openPins(const Map& m, int i, Writer& w) {
         case Is::Matrix: case Is::Banner: case Is::Digits8: supply({"VCC", "GND"}), input({"DIN", "CS", "CLK"}, "It needs all three: the data, their clock, and CS, which says when they are complete."); break;
         case Is::Digits4: supply({"VCC", "GND"}), wire({"CLK", "DIO"}, "It needs both: the clock, and the data."); break;
         case Is::Strip: case Is::Ring: case Is::Square: supply({"VCC", "GND"}), input({"DIN"}, "That is where the colours come in. DOUT leads on to the next ones."); break;
+        case Is::Keypad: {
+            for (int k = 0; k < (p.get("kind") > 0.5 ? 7 : 8); ++k)
+                if (m.loose(i, k)) w.add(Finding::Warning, p.id, std::string(p.kind().pins[static_cast<size_t>(k)].name) + " of " + n + " is not connected.", std::string("The keys of this ") + (k < 4 ? "row" : "column") + " are never noticed.");
+            break;
+        }
+        case Is::Encoder:
+            wire({"GND"}, "Its contacts close to ground: without it nothing ever changes.");
+            if (open("CLK") != open("DT")) wire({"CLK", "DT"}, "Which of the two comes first tells the way: one alone only tells that it turns.");
+            break;
+        case Is::Joystick: wire({"+5V", "GND"}, "Its potentiometers divide the voltage between the two."); break;
+        case Is::Pir: supply({"VCC", "GND"}), wire({"OUT"}, "There it says that somebody moves."); break;
+        case Is::GearStepper: wire({"red"}, "The current of all four windings comes in there."), wire({"blue", "pink", "yellow", "orange"}, "Without one of its windings it only trembles."); break;
+        case Is::Stepper:
+            for (int k = 0; k < 4; k += 2)
+                if (m.loose(i, k) != m.loose(i, k + 1)) w.add(Finding::Warning, p.id, std::string(p.kind().pins[static_cast<size_t>(m.loose(i, k) ? k : k + 1)].name) + " of " + n + " is not connected.", "No current can flow through this winding: with the other one alone it only trembles.");
+            break;
+        case Is::Uln2003:
+            supply({"VCC", "GND"});
+            for (int k = 0; k < 4; ++k)
+                if (m.loose(i, k) && !m.loose(i, 6 + k)) w.add(Finding::Warning, p.id, "The input IN" + std::to_string(k + 1) + " of " + n + " is not connected.", "So OUT" + std::to_string(k + 1) + " never switches anything on.");
+            break;
+        case Is::A4988: {
+            supply({"VMOT", "VDD"}), input({"STEP"}, "Each time it goes high, the motor goes one step on.");
+            if (open("GND") && m.loose(i, 15)) supply({"GND"});
+            const int reset = p.kind().pin("RESET"), sleep = p.kind().pin("SLEEP");
+            if (m.loose(i, reset)) {
+                Finding& f = w.add(Finding::Problem, p.id, "RESET of " + n + " hangs in the air.", "Nothing on this board lifts it, and as long as it is low the driver is off. SLEEP right beside it is lifted: joined to it, both are high.");
+                f.fix = Finding::Ribbon, f.other = p.id, f.pin = reset, f.pin2 = sleep, f.value = -1.0, f.offer = "Join RESET to SLEEP";
+            }
+            break;
+        }
         case Is::Pendulum: {
             const bool asks = !open("SCK") || !open("MISO") || !open("CS1") || !open("CS2");  // (it may also just swing, or be driven by nobody who looks)
             if (asks) supply({"VCC", "GND"}), input({"SCK", "MOSI", "CS1", "CS2"}, "The computer cannot ask its sensors for the angles."), wire({"MISO"}, "Over it the sensors tell the angles.");
@@ -264,9 +295,11 @@ void drawing(const Map& m, Writer& w) {
             }
         }
         // A coil that a transistor switches, and no way out for its current.
-        const int coils = p.is == Is::Relay || p.is == Is::Motor ? 1 : p.is == Is::Pendulum ? 2 : 0;
+        const int coils = p.is == Is::Relay || p.is == Is::Motor ? 1 : p.is == Is::Pendulum ? 2 : p.is == Is::GearStepper ? 4 : 0;
         for (int coil = 0; coil < coils; ++coil) {
-            const int ends[2] = {p.is == Is::Pendulum ? p.kind().pin("M1+") + 2 * coil : 0, p.is == Is::Pendulum ? p.kind().pin("M1-") + 2 * coil : 1};
+            const int  first = p.is == Is::Pendulum ? p.kind().pin("M1+") + 2 * coil : 0;
+            const bool gears = p.is == Is::GearStepper;
+            const int  ends[2] = {gears ? 4 : first, gears ? coil : first + 1};
             if (m.loose(i, ends[0]) || m.loose(i, ends[1]) || m.net(i, ends[0]) == m.net(i, ends[1])) continue;
             for (int side = 0; side < 2; ++side) {
                 int  by   = -1;
@@ -801,7 +834,7 @@ void modules(const Map& m, Writer& w) {
         const int       i    = static_cast<int>(k);
         const Part&     p    = m.part(i);
         const Listener* chip = dynamic_cast<const Listener*>(l.device(i));
-        if (!isModule(p.is) || !chip || l.device(i)->burnt) continue;
+        if ((!isModule(p.is) && p.is != Is::Pir) || !chip || l.device(i)->burnt) continue;
         const int vcc = p.kind().pin("VCC"), gnd = p.kind().pin("GND");
         if (m.loose(i, vcc) || m.loose(i, gnd)) continue;
         int computer = -1;  // the one that talks to it
@@ -878,6 +911,128 @@ void modules(const Map& m, Writer& w) {
                                    "The sensor and the computer can only pull the wire down. A resistor from it to the supply lifts it again: 4.7 k" + std::string(kOhmSign) + " is usual.");
         const double usual = p.kind().fields[static_cast<size_t>(p.kind().field("pull"))].start;
         f.fix = Finding::Set, f.key = "pull", f.value = usual, f.offer = "Switch on the pull-up of " + p.name;
+    }
+}
+
+// ---- Contacts that a hand closes, and motors that go step by step ---------------------------------------------------------------------
+// What nothing holds while a contact is open: an input of a computer without a pull-up, and no resistor either.
+void floating(const Map& m, Writer& w) {
+    auto contact = [&](const Tap& t) {
+        const Part& p = m.part(t.part);
+        return p.is == Is::Button || (p.is == Is::Encoder && (t.pin == 2 || (t.pin < 2 && (p.get("pull") <= 0.0 || m.loose(t.part, 3))))) || (p.is == Is::Joystick && t.pin == 4);
+    };
+    // Is there a pull-up of the pin itself, a resistor to a supply, or something else that gives this net a voltage?
+    auto held = [&](int here, bool& listens) {
+        bool holds = false;
+        for (const Tap& t : m.on(here)) {
+            const Part& p = m.part(t.part);
+            if (isBoard(p.is)) {
+                const HeaderPin& h = boardOf(p.is).pins[static_cast<size_t>(t.pin)];
+                const Computer*  c = m.l.computer(t.part);
+                const PinLook    q = c->look(t.pin);
+                if (h.foot != Foot::Gpio || !c->on() || (boardOf(p.is).fixed > 0.0 && (h.gpio == 2 || h.gpio == 3))) holds = true;
+                else if (q.mode == PinLook::Input && q.pull == PinHost::None) listens = true;
+                else if (q.mode != PinLook::Free) holds = true;
+            } else if (p.is == Is::Resistor) {
+                holds = holds || !m.loose(t.part, 1 - t.pin);
+            } else if (!contact(t) && p.is != Is::Keypad && p.is != Is::Probe && p.is != Is::Label && p.is != Is::Voltmeter && p.is != Is::Capacitor && p.is != Is::Electrolytic) {
+                holds = true;
+            }
+        }
+        return holds;
+    };
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int   i = static_cast<int>(k);
+        const Part& p = m.part(i);
+        if (p.is == Is::Keypad) {  // (one side of it is enough: the rows are read while the columns go down, or the other way round)
+            bool lifted = false, both[2] = {true, true};
+            for (int pin = 0; pin < 8; ++pin) {
+                bool listens = false;
+                if (m.loose(i, pin)) continue;
+                const bool holds = held(m.net(i, pin), listens);
+                both[pin / 4]    = both[pin / 4] && listens && !holds;
+                for (const Tap& t : m.on(m.net(i, pin)))
+                    lifted = lifted || (m.part(t.part).is == Is::Resistor && !m.loose(t.part, 1 - t.pin)) || (isBoard(m.part(t.part).is) && m.l.computer(t.part)->look(t.pin).pull != PinHost::None);
+            }
+            const bool rows = both[0] && !m.loose(i, 0), columns = both[1] && !m.loose(i, 4);
+            if (!lifted && (rows || columns))
+                w.add(Finding::Warning, p.id, std::string("Nothing lifts the ") + (rows ? "rows" : "columns") + " of " + p.name + " while no key is down.",
+                      "The pins read high or low then, as chance has it. The computer has pull-ups inside: INPUT_PULLUP in a sketch, Pin.PULL_UP in MicroPython, GPIO.PUD_UP on a Raspberry Pi.");
+            continue;
+        }
+        for (int pin = 0; pin < static_cast<int>(p.kind().pins.size()); ++pin) {
+            if (!contact({i, pin}) || m.loose(i, pin)) continue;
+            bool listens = false;
+            if (held(m.net(i, pin), listens) || !listens) continue;
+            bool up = true;  // it closes to ground: something has to lift the pin
+            if (p.is == Is::Button) {
+                const int other = m.net(i, 1 - pin);
+                if (m.loose(i, 1 - pin) || !m.feeds(other)) continue;
+                up = other == 0 && m.n.ground;
+            }
+            std::string at;
+            for (const Tap& t : m.on(m.net(i, pin)))
+                if (isBoard(m.part(t.part).is) && at.empty()) at = m.part(t.part).name + "." + boardOf(m.part(t.part).is).pins[static_cast<size_t>(t.pin)].name;
+            w.add(Finding::Warning, p.id, "Nothing holds " + at + " while " + (p.is == Is::Button ? p.name : std::string(p.kind().pins[static_cast<size_t>(pin)].name) + " of " + p.name) + " is open.",
+                  up ? "The pin reads high or low then, as chance has it. The computer has a pull-up inside: INPUT_PULLUP in a sketch, Pin.PULL_UP in MicroPython, GPIO.PUD_UP on a Raspberry Pi."
+                     : "The pin reads high or low then, as chance has it. A resistor of 10 k" + std::string(kOhmSign) + " from it to ground makes it low.");
+        }
+    }
+}
+
+void controls(const Map& m, Writer& w) {
+    const Live& l = m.l;
+    if (!l.error().empty() && l.time() <= 0.0) return;
+    floating(m, w);
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int     i = static_cast<int>(k);
+        const Part&   p = m.part(i);
+        const Device* d = l.device(i);
+        if (!d || d->burnt || !isControl(p.is) || !m.wired(i)) continue;
+        // ---- 5 V at a computer that is made for 3.3 V, and a stick at one that only tells high from low
+        const int plus = p.is == Is::Joystick ? 1 : p.is == Is::Encoder && p.get("pull") > 0.0 ? 3 : -1;
+        for (int pin = 0; plus >= 0 && !m.loose(i, plus) && pin < 5; ++pin) {
+            if (pin == plus || m.loose(i, pin) || (p.is == Is::Encoder ? pin > 1 : pin < 2 || pin > 3)) continue;
+            const double volts = l.volts(i, plus) - l.volts(i, p.kind().pin("GND"));
+            bool         told  = false;
+            for (const Tap& t : m.on(m.net(i, pin))) {
+                const Part& c = m.part(t.part);
+                if (!isBoard(c.is) || boardOf(c.is).pins[static_cast<size_t>(t.pin)].foot != Foot::Gpio) continue;
+                const Board&      b    = boardOf(c.is);
+                const std::string name = p.kind().pins[static_cast<size_t>(pin)].name, at = c.name + "." + b.pins[static_cast<size_t>(t.pin)].name, logic = showValue(b.logic, "V", 2), high = showValue(volts, "V", 2);
+                if (p.is == Is::Joystick && b.language == Language::Python) {
+                    w.add(Finding::Warning, p.id, name + " of " + p.name + " leads to " + at + ", which only tells high from low.", "A Raspberry Pi has no analog inputs. An A/D converter such as the MCP3008 or the ADS1115 in between measures the voltage.");
+                    told = true;
+                } else if (volts > b.logic + 0.5) {
+                    w.add(Finding::Warning, p.id, p.name + (p.is == Is::Joystick ? " gives " + high + " when it is pushed to its end. " : " lifts CLK and DT to " + high + ". ") + c.name + " is made for " + logic + ".",
+                          std::string("Connect its ") + p.kind().pins[static_cast<size_t>(plus)].name + " to " + logic + " instead: it needs no particular voltage.");
+                    told = true;
+                }
+            }
+            if (told) break;
+        }
+        // ---- Motors
+        if (d->seen(kCharge) > 0.05 && (p.is == Is::GearStepper || p.is == Is::Stepper))
+            w.add(Finding::Warning, p.id, p.name + " has lost " + std::to_string(std::lround(std::fabs(d->seen(kLevel)))) + " steps.",
+                  p.get("load") > 0.35 * p.get("torque") ? "Its load is too heavy for it. Slower steps, more current or a larger motor may help."
+                                                         : "The steps came too quickly for it. Begin slowly and speed up bit by bit, as AccelStepper does; more current or a higher voltage helps too. "
+                                                           "And switch its current off only 20 ms after the last step: until then it swings.");
+        if (p.is != Is::A4988) continue;
+        if (!d->fault.empty()) w.add(Finding::Warning, p.id, p.name + ": " + d->fault, "Its current limit is the little screw on its board.");
+        const int vmot = p.kind().pin("VMOT");
+        if (m.loose(i, vmot)) continue;
+        bool store = false;
+        for (const Tap& t : m.on(m.net(i, vmot))) store = store || ((m.part(t.part).is == Is::Electrolytic || m.part(t.part).is == Is::Capacitor) && m.part(t.part).get("farads") > 4e-5);
+        if (!store) w.add(Finding::Note, p.id, "No capacitor stands beside VMOT of " + p.name + ".", "A real board wants 100 \xC2\xB5" "F close to it: when it is switched on, long wires can swing up to more than the chip stands.");
+        for (int pin = p.kind().pin("2B"); pin <= p.kind().pin("1B"); ++pin)
+            for (const Tap& t : m.on(m.net(i, pin))) {
+                const Part& q = m.part(t.part);
+                if (m.loose(i, pin) || q.is != Is::Stepper || p.get("amps") < 1.45 * q.get("amps")) continue;
+                Finding& f = w.add(Finding::Warning, p.id, p.name + " lets " + showValue(p.get("amps"), "A", 2, true) + " through " + q.name + ". It is made for " + showValue(q.get("amps"), "A", 2, true) + ".", "It becomes too hot in time.");
+                f.fix = Finding::Set, f.key = "amps", f.value = q.get("amps"), f.offer = "Set the limit to " + showValue(q.get("amps"), "A", 2, true);
+                pin = 100;
+                break;
+            }
     }
 }
 
@@ -1232,7 +1387,7 @@ std::vector<Finding> review(const Live& l) {
     drawing(m, w);
     cameras(m, w);
     buses(m, w);
-    if (l.error().empty() || l.time() > 0.0) modules(m, w), talks(m, w), radios(m, w);
+    if (l.error().empty() || l.time() > 0.0) modules(m, w), controls(m, w), talks(m, w), radios(m, w);
     std::stable_sort(w.all.begin(), w.all.end(), [](const Finding& a, const Finding& b) { return a.level > b.level; });
     return std::move(w.all);
 }

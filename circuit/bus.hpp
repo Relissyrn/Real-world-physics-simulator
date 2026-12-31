@@ -30,6 +30,7 @@ class Listener {
 public:
     virtual ~Listener() = default;
     virtual bool ready() const = 0;                         // it has power
+    virtual bool talks() const { return true; }             // false: it only has pins that are high or low
     virtual char speaks() const { return 0; }               // 'I' I²C, 'S' SPI, 'L' the pulses of a string of lights; else it needs to see every edge
     virtual bool atOnce(size_t bytes) const { return (void)bytes, true; }  // nobody outside would see it if so many bytes came in one go
     // ---- I²C

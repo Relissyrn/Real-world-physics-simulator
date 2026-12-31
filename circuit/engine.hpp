@@ -66,7 +66,7 @@ public:
     bool step(double until);       // one step, ending no later than 'until' (s); but at least a picosecond long
     void jump() { jump_ = true; }  // something was changed from outside: a switch, a value
     void refresh();                // after a device has taken over new values: its voltages and currents stay
-    void ease(const std::vector<char>& nets);  // by net: 1 if its voltage only means high or low, so that it need not be so exact
+    void ease(const std::vector<int>& nets);  // by net: how exact its voltage has to be, see Device::digital()
     bool rest();                   // finds the operating point instead: everything settled
 
     // ---- What it found

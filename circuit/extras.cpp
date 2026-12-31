@@ -261,7 +261,7 @@ Did uSame(Call& c) { return c.n > 0 ? c.give(c.pos[0]) : needs(c, "a value or a 
 Did uNothing(Call& c) { return c.nothing(); }
 Did uSchedule(Call& c) {
     if (c.n != 2) return needs(c, "schedule() needs a function and what it is given");
-    return c.m.spawn(c.pos[0], {c.pos[1]}, c.f.clock + 10.0 * c.m.pace.instruction) ? c.nothing() : c.raise("RuntimeError", "schedule queue full");
+    return c.m.serve(c.pos[0], {c.pos[1]}, c.f.clock + 10.0 * c.m.pace.instruction) ? c.nothing() : c.raise("RuntimeError", "schedule queue full");
 }
 Did uMemInfo(Call& c) {
     const long long all = static_cast<long long>(c.m.pace.heap), used = std::min<long long>(all, static_cast<long long>(c.m.held()));

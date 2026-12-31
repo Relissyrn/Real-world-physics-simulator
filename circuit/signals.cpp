@@ -745,7 +745,7 @@ std::unique_ptr<Device> makeSignal(const Part& p) {
         case Is::Damp: return std::make_unique<Damp>(p);
         case Is::Dallas: return std::make_unique<Dallas>(p);
         case Is::Pendulum: return makePendulum(p);
-        default: return nullptr;
+        default: return isControl(p.is) ? makeControl(p) : nullptr;
     }
 }
 

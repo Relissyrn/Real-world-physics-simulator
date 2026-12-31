@@ -259,7 +259,7 @@ void Lab::autoTime() {
     bool   calm = false;
     for (const ckt::Part& p : sheet_.parts) {
         if (p.is == ckt::Is::Sine || (p.is == ckt::Is::Generator && p.get("shape") < 3.5)) slow = slow > 0.0 ? std::min(slow, p.get("hertz")) : p.get("hertz");
-        if (ckt::isBoard(p.is) || p.is == ckt::Is::Motor || p.is == ckt::Is::Servo) calm = true;
+        if (ckt::isBoard(p.is) || ckt::isControl(p.is) || p.is == ckt::Is::Motor || p.is == ckt::Is::Servo) calm = true;
     }
     if (calm || slow <= 0.0) return setWindow(5.0), setSpeed(1.0);
     setWindow(round125(4.0 / slow));

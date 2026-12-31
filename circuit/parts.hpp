@@ -30,6 +30,7 @@ enum class Is {
     Pi5, Pi4, PiZero, Pico, PicoW, Uno, Nano, Esp32, EspCam,
     Oled, TextLcd, Climate, Motion, Lux, Clock, Volts16, Power, Dac12, Expander, Servos16, Memory,  // on an I²C bus
     Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square, Pendulum,        // on other wires
+    Keypad, Encoder, Joystick, Pir, GearStepper, Uln2003, Stepper, A4988,                           // for hands, for people who walk past, for steps
     Camera,                                                                                         // on a ribbon
     Router,                                                                                         // on nothing at all
     kCount
@@ -127,6 +128,7 @@ inline bool isEsp(Is is) { return is == Is::Esp32 || is == Is::EspCam; }
 inline bool isPico(Is is) { return is == Is::Pico || is == Is::PicoW; }
 bool isModule(Is is);  // a display, a sensor or the like that a computer talks to
 bool onTwoWires(Is is);  // such a one on an I²C bus
+bool isControl(Is is);   // from the keypad to the stepper motors and their drivers
 constexpr double kReach = 9.5;                      // a double pendulum: both its arms together, in steps of the grid
 constexpr double kMotorEnd = 180.0;                 // °C: there its motors burn out
 double nearestE24(double value);                    // the closest value that resistors are sold with
