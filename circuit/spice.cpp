@@ -203,6 +203,42 @@ private:
                 }
                 out_ << "* " << p.name << ": a double pendulum; here only the windings of its two motors, as if somebody held its arms\n";
                 break;
+            case Is::Keypad: {
+                const int held = static_cast<int>(std::lround(v("held"))) - 1;
+                if (held >= 0) r(n[static_cast<size_t>(held / 4)], n[static_cast<size_t>(4 + held % 4)], v("ohms"));
+                out_ << "* " << p.name << ": a keypad" << (held >= 0 ? "; one key is down" : "; all its keys are up") << '\n';
+                break;
+            }
+            case Is::Encoder:
+                if (v("pull") > 0.0) r(n[3], n[0], v("pull"), 1), r(n[3], n[1], v("pull"), 2);
+                out_ << "* " << p.name << ": a rotary encoder; its contacts stay open in this netlist\n";
+                break;
+            case Is::Joystick:
+                for (int k = 0; k < 2; ++k) {
+                    const double share = std::clamp(0.5 + 0.005 * (v(k ? "y" : "x") + v("centre")), 0.0, 1.0);
+                    r(n[1], n[static_cast<size_t>(2 + k)], std::max(1.0, (1.0 - share) * v("ohms")), 2 * k + 1), r(n[static_cast<size_t>(2 + k)], n[0], std::max(1.0, share * v("ohms")), 2 * k + 2);
+                }
+                break;
+            case Is::Stepper:
+                r(n[2], own(1), v("ohms"), 1), two('L', own(1), n[3], num(v("henries")), 1), r(n[1], own(2), v("ohms"), 2), two('L', own(2), n[0], num(v("henries")), 2);
+                out_ << "* " << p.name << ": a stepper motor; here only its two windings, as if somebody held its shaft\n";
+                break;
+            case Is::GearStepper:  // (the second half of each pair is wound the other way round)
+                for (int k = 0; k < 4; ++k) {
+                    r(n[4], own(k + 1), v("ohms"), k + 1);
+                    if (k < 2) two('L', own(k + 1), n[static_cast<size_t>(k)], num(v("henries")), k + 1);
+                    else two('L', n[static_cast<size_t>(k)], own(k + 1), num(v("henries")), k + 1);
+                }
+                for (int k = 1; k < 3; ++k) out_ << 'K' << name_ << '_' << k << " L" << name_ << '_' << k << " L" << name_ << '_' << k + 2 << " 0.9\n";
+                out_ << "* " << p.name << ": a stepper motor; here only its four windings, as if somebody held its shaft\n";
+                break;
+            case Is::Uln2003:
+                for (int k = 0; k < 4; ++k) {
+                    two('V', own(k + 1), n[4], "DC " + num(v("drop")), k + 1);
+                    out_ << 'S' << name_ << '_' << k + 1 << ' ' << n[static_cast<size_t>(6 + k)] << ' ' << own(k + 1) << ' ' << n[static_cast<size_t>(k)] << ' ' << n[4] << ' '
+                         << model(p, "SW(RON=" + num(v("ohms")) + " ROFF=1e8 VT=2 VH=0.2)") << '\n';
+                }
+                break;
             case Is::Speaker: {  // the cone is a resonant circuit behind the coil
                 const double k = v("bl"), m = v("grams") * 1e-3, w = 2.0 * kPi * v("hertz"), damp = m * w / v("q");
                 r(n[0], own(1), v("ohms"), 1), two('L', own(1), own(2), num(v("henries")), 1);

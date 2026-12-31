@@ -23,6 +23,76 @@ void column(std::vector<Pin>& pins, std::initializer_list<const char*> names, in
     for (const char* n : names) pins.push_back({n, x, y}), y += step;
 }
 
+// What hands work, what notices people, and what goes step by step.
+void controlKinds(std::vector<Kind>& k) {
+    const Field bounce = {"bounce", "Bounce", "s", 0.0, 0.02, 2e-3, sLogZero, false, "For so long a contact opens and closes again each time it is worked. Libraries wait until that is over."};
+    k.push_back({Is::Keypad, "keypad", "Keypad", "keys in 4 rows and 4 columns", "KP", gModule,
+                 {{"R1", -4, 6}, {"R2", -3, 6}, {"R3", -2, 6}, {"R4", -1, 6}, {"C1", 1, 6}, {"C2", 2, 6}, {"C3", 3, 6}, {"C4", 4, 6}}, -5.3f, -5.6f, 5.3f, 5.0f,
+                 {{"kind", "Keys", "", 0.0, 1.0, 0.0, sChoice, true, "The narrow one has no A to D, and nothing at C4.", "4 x 4|4 x 3"},
+                  {"held", "Held down", "", 0.0, 16.0, 0.0, sChoice, true, "A key that stays down, beside the one that the mouse holds: to try two at once.", "None|1|2|3|A|4|5|6|B|7|8|9|C|*|0|#|D"},
+                  {"ohms", "Contact resistance", kOhm, 1.0, 1000.0, 100.0, sLog, false, "Of a key that is pressed, for its contact is carbon on a foil. A maker says less than 100 \xCE\xA9."}, bounce}, {},
+                 "Nothing but contacts: a key joins its row with its column. A program finds it by pulling one column after the other low and looking which row follows; the rows need pull-ups, such as those inside the pins. "
+                 "Hold a key with the mouse. Libraries: Keypad.h (Arduino), pad4pi or adafruit_matrixkeypad (Raspberry Pi)."});
+    k.push_back({Is::Encoder, "encoder", "Rotary encoder", "KY-040: turns without end, and clicks", "EN", gModule, {{"CLK", -6, -2}, {"DT", -6, -1}, {"SW", -6, 0}, {"+", -6, 1}, {"GND", -6, 2}}, -5.0f, -3.6f, 4.4f, 3.6f,
+                 {{"turned", "Turned by", "clicks", -1000.0, 1000.0, 0.0, sWhole, true, "20 clicks are one turn; clockwise is up. Drag its knob round, or turn the wheel over it with Shift."},
+                  {"pull", "Pull-ups on its board", kOhm, 0.0, 1e6, 1e4, sLogZero, false, "From + to CLK and to DT. SW has none."},
+                  {"bounce", "Bounce", "s", 0.0, 5e-3, 5e-4, sLogZero, false, "For so long each contact flutters when it opens or closes."}}, {},
+                 "Two contacts to ground that close one after the other: which one is first tells the way. Clockwise it is CLK. At each click both are open again, and high. Hold the middle of its knob to press SW, which needs the pull-up of the pin that it leads to. "
+                 "Libraries: Encoder.h, RotaryEncoder.h, ESP32Encoder.h (Arduino), gpiozero.RotaryEncoder (Raspberry Pi), rotary_irq_esp and rotary_irq_rp2 (MicroPython)."});
+    k.push_back({Is::Joystick, "joystick", "Joystick", "KY-023: two potentiometers and a button", "JS", gModule, {{"GND", -6, -2}, {"+5V", -6, -1}, {"VRx", -6, 0}, {"VRy", -6, 1}, {"SW", -6, 2}}, -5.0f, -3.8f, 4.6f, 3.8f,
+                 {{"x", "To the right", "%", -100.0, 100.0, 0.0, sLinear, true, "Where it is held; 0 is its middle. Drag the stick with the mouse: let go, it springs back to here."},
+                  {"y", "Up", "%", -100.0, 100.0, 0.0, sLinear, true, "VRy goes up when it goes up."},
+                  {"centre", "Off its middle", "%", -10.0, 10.0, 1.5, sLinear, false, "No real one rests exactly in the middle. Programs leave out a small zone around it."},
+                  {"ohms", "Potentiometers", kOhm, 1e3, 1e5, 1e4, sLog, false, "Each of the two, from +5V to GND."}, bounce}, {},
+                 "At rest both outputs give about half of the voltage at +5V: join that pin to 3.3 V if the computer's pins take no more. The button of the stick joins SW to GND; it needs the pull-up of the pin that it leads to. "
+                 "A Raspberry Pi has no analog inputs: it reads the stick through an A/D converter such as the MCP3008."});
+    k.push_back({Is::Pir, "pir", "Motion sensor", "HC-SR501: notices people", "PIR", gModule, {{"VCC", -4, -2}, {"OUT", -4, 0}, {"GND", -4, 2}}, -3.0f, -3.2f, 4.2f, 3.2f,
+                 {{"moves", "Before it", "", 0.0, 1.0, 0.0, sChoice, true, "Or hold the mouse on its dome: then somebody moves there.", "Nobody|Somebody moves"},
+                  {"delay", "Stays high for", "s", 0.3, 300.0, 3.0, sLog, true, "One of the two little screws. The other one, how far it sees, makes no difference here."},
+                  {"jumper", "Jumper", "", 0.0, 1.0, 1.0, sChoice, true, "With H each movement makes the pulse longer; with L it ends after its time, whatever happens.", "L: one pulse|H: prolonged"},
+                  {"warm", "Gets used to the room", "s", 0.0, 60.0, 2.0, sLinear, false, "After it was switched on it sees nothing for a while. A real one takes up to a minute."}}, {},
+                 "Feels the warmth of a body behind the lenses of its dome, but only if it moves. Then OUT goes to 3.3 V: that suits all boards. It needs 5 V or more itself. After each pulse it is blind for 2.5 s. "
+                 "On a Raspberry Pi gpiozero.MotionSensor waits for it; elsewhere a program just reads the pin."});
+    k.push_back({Is::GearStepper, "28byj48", "Geared stepper", "28BYJ-48: small, 5 V, 2038 steps a turn", "M", gLoad, {{"blue", -6, -2}, {"pink", -6, -1}, {"yellow", -6, 0}, {"orange", -6, 1}, {"red", -6, 2}}, -4.6f, -3.7f, 3.7f, 3.7f,
+                 {{"load", "Load torque", "mN m", 0.0, 200.0, 0.0, sLogZero, true, "What its shaft has to turn against. With Shift, the wheel over the motor loads it."},
+                  {"volts", "Rated voltage", "V", 1.0, 24.0, 5.0, sLog, false, "The torque is given for it."},
+                  {"ohms", "Resistance", kOhm, 5.0, 1000.0, 50.0, sLog, false, "Of each of its four windings, from the red wire to one of the others."},
+                  {"henries", "Inductance", "H", 1e-3, 1.0, 0.03, sLog, false, "Of each winding. The two of a pair share their iron: when one is switched off, the other one feels it."},
+                  {"torque", "Holding torque", "mN m", 5.0, 500.0, 90.0, sLog, false, "Of the shaft, with two windings on."},
+                  {"gear", "Gear", ": 1", 1.0, 100.0, 63.68395, sLog, false, "31/10 x 26/9 x 22/11 x 32/9. It is sold as 64 : 1."}}, {},
+                 "Its rotor makes 32 steps a turn, and a gear behind it 2038 for one turn of the shaft; programs often count 2048. Red goes to 5 V, a driver such as the ULN2003 board pulls the other four to ground in turn: blue, pink, yellow, orange turns it clockwise. "
+                 "If the steps come too quickly or the load is too heavy, it loses some, hums and stands. Libraries: Stepper.h, AccelStepper.h (Arduino), RpiMotorLib (Raspberry Pi)."});
+    k.push_back({Is::Uln2003, "uln2003", "Driver ULN2003", "board with 4 switches, for the 28BYJ-48", "U", gLoad,
+                 {{"IN1", -6, -3}, {"IN2", -6, -2}, {"IN3", -6, -1}, {"IN4", -6, 0}, {"GND", -6, 2}, {"VCC", -6, 3}, {"OUT1", 6, -2}, {"OUT2", 6, -1}, {"OUT3", 6, 0}, {"OUT4", 6, 1}, {"COM", 6, 2}}, -5.0f, -4.0f, 5.0f, 4.0f,
+                 {{"drop", "Voltage it keeps", "V", 0.1, 1.5, 0.75, sLinear, false, "Of each channel that is on: two transistors, one behind the other."},
+                  {"ohms", "Resistance", kOhm, 0.1, 10.0, 1.2, sLog, false, "Of each channel, on top of that."}}, {},
+                 "High at IN1 joins OUT1 to ground, and so on: a pin gives 1 mA, the motor gets its 80 mA from VCC. The four outputs and COM stand as the motor's plug does: join them straight across. "
+                 "Lights show which channels are on, and diodes to COM catch the kick of a winding that is switched off. Each channel carries 0.5 A."});
+    k.push_back({Is::Stepper, "stepper", "Stepper motor", "NEMA 17: two windings, 200 steps a turn", "M", gLoad, {{"B-", -6, -2}, {"B+", -6, -1}, {"A+", -6, 0}, {"A-", -6, 1}}, -4.4f, -4.4f, 4.4f, 4.4f,
+                 {{"load", "Load torque", "mN m", 0.0, 2000.0, 0.0, sLogZero, true, "What its shaft has to turn against. With Shift, the wheel over the motor loads it."},
+                  {"flywheel", "Load inertia", "g cm\xC2\xB2", 0.0, 1e4, 0.0, sLogZero, true, "Of what is fixed to its shaft: the more of it, the slower it has to start."},
+                  {"amps", "Rated current", "A", 0.05, 5.0, 1.7, sLog, false, "Of each winding."},
+                  {"torque", "Holding torque", "mN m", 10.0, 5000.0, 400.0, sLog, false, "With the rated current in both windings."},
+                  {"ohms", "Resistance", kOhm, 0.1, 200.0, 1.5, sLog, false, "Of each winding."},
+                  {"henries", "Inductance", "H", 1e-4, 0.5, 2.8e-3, sLog, false, "Of each winding. It limits how quickly the current can change, and so the speed."},
+                  {"inertia", "Rotor's inertia", "g cm\xC2\xB2", 1.0, 1000.0, 54.0, sLog, false, ""},
+                  {"detent", "Detent torque", "mN m", 0.0, 200.0, 22.0, sLogZero, false, "What holds it without any current: its magnets like some places better than others."},
+                  {"step", "Step", "", 0.0, 1.0, 0.0, sChoice, false, "A full one.", "1.8\xC2\xB0: 200 a turn|0.9\xC2\xB0: 400 a turn"}},
+                 {{"17HS4401, 1.7 A", "0.4 N m; for a driver that holds the current", {{"amps", 1.7}, {"torque", 400.0}, {"ohms", 1.5}, {"henries", 2.8e-3}, {"inertia", 54.0}, {"detent", 22.0}}},
+                  {"17HS13-0404S, 0.4 A", "0.26 N m; 30 \xCE\xA9, so it also runs on 12 V with two H-bridges", {{"amps", 0.4}, {"torque", 260.0}, {"ohms", 30.0}, {"henries", 0.037}, {"inertia", 34.0}, {"detent", 16.0}}}},
+                 "A rotor with 50 pairs of poles between two windings: they pull it towards a place that goes round with their currents. Its torque comes from how far it is behind. If it falls back by more than two steps it is lost, and jumps to a place four steps away. "
+                 "Most of these need a driver that holds their current, such as the A4988. Libraries: AccelStepper.h, Stepper.h (Arduino), RpiMotorLib (Raspberry Pi)."});
+    k.push_back({Is::A4988, "a4988", "Driver A4988", "STEP and DIR, down to 1/16 steps", "U", gLoad,
+                 {{"ENABLE", -6, -4}, {"MS1", -6, -3}, {"MS2", -6, -2}, {"MS3", -6, -1}, {"RESET", -6, 0}, {"SLEEP", -6, 1}, {"STEP", -6, 2}, {"DIR", -6, 3},
+                  {"VMOT", 6, -4}, {"GND", 6, -3}, {"2B", 6, -2}, {"2A", 6, -1}, {"1A", 6, 0}, {"1B", 6, 1}, {"VDD", 6, 2}, {"GND", 6, 3}}, -5.0f, -5.0f, 5.0f, 4.0f,
+                 {{"amps", "Current limit", "A", 0.05, 2.5, 1.0, sLog, true, "The little screw on its board: the most that a winding gets. In full steps each of the two gets 71 % of it."},
+                  {"sink", "Heat sink", "", 0.0, 1.0, 0.0, sChoice, true, "Without one it carries about 1 A for good. At 165 \xC2\xB0" "C it switches itself off.", "None|A small one"},
+                  {"ohms", "Resistance", kOhm, 0.05, 2.0, 0.32, sLog, false, "Of each of its eight transistors, cold."}}, {},
+                 "Each time STEP goes high the motor goes one step on, and DIR tells the way. MS1, MS2 and MS3 divide the steps: none 1, MS1 1/2, MS2 1/4, both 1/8, all three 1/16. RESET hangs loose on this board: join it to SLEEP. "
+                 "VDD is 3.3 or 5 V, as the computer's pins; VMOT 8 to 35 V, with a capacitor of 100 \xC2\xB5" "F close by. It holds the currents by switching VMOT on and off some 30,000 times a second: here the outputs have the voltage that this makes on average. "
+                 "Libraries: AccelStepper.h (Arduino), RpiMotorLib (Raspberry Pi)."});
+}
+
 }  // namespace
 
 std::vector<Kind> moduleKinds() {
@@ -160,6 +230,7 @@ std::vector<Kind> moduleKinds() {
                  "The simulator's double pendulum, with a motor in each bearing. While the circuit runs you can take a ball with the mouse and pull. Two AS5048A sensors tell the angles over SPI (mode 1, 16 bits, up to 10 MHz): 0xFFFF asks, the next "
                  "word brings 14 bits; CS1 measures the upper arm against the stand, CS2 the lower arm against the upper one, both counterclockwise from hanging down. A motor pushes its arm counterclockwise when + is above -. The motors need drivers "
                  "for up to 15 A and a supply of 24 V."});
+    controlKinds(k);
     // ---- Something that sees (camera.cpp)
     k.push_back({Is::Camera, "camera", "Camera", "sees a drawing, a picture, a pendulum", "CAM", gModule, {{"CSI", 0, -11}}, -11.0f, -10.0f, 11.0f, 9.0f,
                  {{"scene", "Before it", "", 0.0, 3.0, 0.0, sChoice, true, "What it sees. On the sheet you draw with the mouse, also while a program runs.", "A sheet to draw on|A picture|The double pendulum|A colour chart"},
@@ -197,7 +268,7 @@ const struct {
 } kAlso[] = {
     {Is::Ground, "gnd earth minus"}, {Is::Label, "name signal"}, {Is::Probe, "oscilloscope scope measure"}, {Is::Voltmeter, "multimeter measure"}, {Is::Ammeter, "multimeter measure ampere"},
     {Is::Note, "text comment"}, {Is::Resistor, "ohm pull-up pull-down"}, {Is::Capacitor, "condenser farad"}, {Is::Electrolytic, "capacitor condenser buffer"}, {Is::Inductor, "coil choke henry"},
-    {Is::Pot, "knob dial trimmer joystick"}, {Is::Switch, "toggle"}, {Is::Button, "key tactile"}, {Is::Changeover, "toggle spdt"}, {Is::Thermistor, "ntc sensor"},
+    {Is::Pot, "knob dial trimmer"}, {Is::Switch, "toggle"}, {Is::Button, "key tactile"}, {Is::Changeover, "toggle spdt"}, {Is::Thermistor, "ntc sensor"},
     {Is::Photoresistor, "photoresistor brightness sensor"}, {Is::Fuse, "protection"}, {Is::Crystal, "quartz oscillator"}, {Is::Battery, "cell power source"}, {Is::Supply, "power source voltage"},
     {Is::Sine, "alternating signal mains voltage"}, {Is::Generator, "signal oscillator pwm"}, {Is::Solar, "photovoltaic pv cell"}, {Is::Diode, "rectifier"}, {Is::Led, "light diode"},
     {Is::Npn, "bipolar bjt"}, {Is::Pnp, "bipolar bjt"}, {Is::Nmos, "transistor fet"}, {Is::Pmos, "transistor fet"}, {Is::OpAmp, "operational amplifier"}, {Is::Timer, "ne555 oscillator"},
@@ -211,6 +282,9 @@ const struct {
     {Is::Dallas, "temperature 1-wire onewire sensor"}, {Is::Tft, "tft lcd screen spi"}, {Is::Matrix, "display screen spi"}, {Is::Banner, "display screen matrix spi"},
     {Is::Digits8, "7-segment 7 segment seven-segment display spi"}, {Is::Digits4, "7-segment 7 segment seven-segment display clock"}, {Is::Strip, "led neopixel rainbow"},
     {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"}, {Is::Pendulum, "robot arm balance swing encoder as5048a policy reinforcement learning"},
+    {Is::Keypad, "buttons keyboard matrix membrane 4x4 4x3"}, {Is::Encoder, "knob dial quadrature ky040 ky-040"}, {Is::Joystick, "thumbstick stick gamepad analog ky023 ky-023"},
+    {Is::Pir, "pir hcsr501 hc-sr501 movement presence infrared alarm sensor"}, {Is::GearStepper, "step motor byj48 28byj-48 uln2003"}, {Is::Uln2003, "darlington step motor 28byj-48"},
+    {Is::Stepper, "step motor bipolar nema17 17hs4401"}, {Is::A4988, "step motor stepstick microstep pololu cnc"},
     {Is::Camera, "picture photo image opencv cv2 picamera2 vision webcam eye ov5647 imx219 imx708 ov2640 csi"},
     {Is::Router, "wlan network internet access point ssid mqtt ntp tcp udp http lan"},
 };

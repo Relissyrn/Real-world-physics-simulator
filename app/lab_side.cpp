@@ -425,7 +425,14 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
     std::vector<std::pair<std::wstring, std::wstring>> t;
     const ckt::Device* d = live_.device(live);
     if (!d) return t;
-    auto say  = [&](const wchar_t* what, const std::wstring& value) { t.push_back({what, value}); };
+    auto say = [&](const wchar_t* what, std::wstring value) {
+        if (value.size() > 1 && value[0] == L'-' && value[1] >= L'0' && value[1] <= L'9') {  // a real minus, and none before what rounds to nothing
+            const std::wstring number = value.substr(1, value.find_first_not_of(L"0123456789.", 1) - 1);
+            if (number.find_first_of(L"123456789") == std::wstring::npos) value.erase(0, 1);
+            else value[0] = L'\u2212';
+        }
+        t.push_back({what, std::move(value)});
+    };
     auto seen = [&](ckt::Seen s) { return d->seen(s); };
     auto share = [&](double v) { return wfmt(L"%.0f %%", 100.0 * v); };
     switch (p.is) {
@@ -447,6 +454,27 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
         }
         case Is::Motor: say(L"Speed", wfmt(L"%.0f rpm", seen(ckt::kSpeedRpm))); break;
         case Is::Servo: say(L"Angle", wfmt(L"%+.1f" U_DEG, seen(ckt::kAngle) * 180.0 / kPi)); break;
+        case Is::Keypad: say(L"Its keys", d->words().empty() ? L"all up" : fromUtf8(d->words())); break;
+        case Is::Encoder: say(L"Turned", fromUtf8(d->words())), say(L"Its middle", seen(ckt::kClosed) > 0.5 ? L"pressed" : L"up"); break;
+        case Is::Joystick:
+            for (int pin : {2, 3}) say(pin == 2 ? L"VRx, against GND" : L"VRy, against GND", labValue(live_.volts(live, pin) - live_.volts(live, 0), "V"));
+            say(L"Its button", seen(ckt::kClosed) > 0.5 ? L"pressed" : L"up");
+            break;
+        case Is::Pir: say(L"State", d->words().empty() ? L"no power" : fromUtf8(d->words())); break;
+        case Is::GearStepper:
+        case Is::Stepper: {
+            const double lost = seen(ckt::kLevel);
+            say(L"Its shaft", oneLine(d->words().substr(0, d->words().find('\n')))), say(L"Speed", wfmt(L"%.1f rpm", seen(ckt::kSpeedRpm)));
+            say(L"Steps lost", lost == 0.0 ? L"none" : wfmt(L"%.0f", std::fabs(lost))), say(L"Its windings", wfmt(L"%.0f " U_DEG L"C", d->celsius()));
+            break;
+        }
+        case Is::Uln2003: {
+            std::wstring lit;
+            for (int k = 0; k < 4; ++k) lit += d->share(6 + k) > 0.3 ? std::wstring(1, L"ABCD"[k]) : std::wstring(1, L'\u2013');
+            say(L"Its lights", lit), say(L"The chip", wfmt(L"%.0f " U_DEG L"C", d->celsius()));
+            break;
+        }
+        case Is::A4988: say(L"State", oneLine(d->words())), say(L"The chip", wfmt(L"%.0f " U_DEG L"C", d->celsius())); break;
         case Is::Battery: say(L"Charge", share(seen(ckt::kCharge))); break;
         case Is::Led:
         case Is::Lamp: say(L"Brightness", share(live_.seenLight(live))); break;

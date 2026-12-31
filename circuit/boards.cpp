@@ -886,10 +886,14 @@ public:
     double longestStep() const override { return on_ && brain_->around ? brain_->around->longest() : kNever; }
     double slack() const override { return 1e-8; }
     double crossing(const View& v) override {
-        double t = v.passes(logic_, G, on_ ? b_.brown : b_.brown + 0.15, !on_);
-        for (const Leg& f : feet_)
-            if (f.foot == Foot::Reset || f.foot == Foot::Enable) t = std::min(t, v.passes(f.pin, G, (f.foot == Foot::Reset ? held_ : !enabled_) ? 1.5 : 0.9, f.foot == Foot::Reset ? held_ : !enabled_));
-        return t;
+        double t = v.passes(logic_, G, on_ ? b_.brown : b_.brown + 0.15, !on_), reset = held_ ? v.t0 : kNever;
+        for (const Leg& f : feet_) {
+            if (f.foot == Foot::Enable) t = std::min(t, v.passes(f.pin, G, enabled_ ? 0.9 : 1.5, !enabled_));
+            if (f.foot != Foot::Reset) continue;
+            // (A Nano has two such pins: each of them holds it, and only both let it go.)
+            reset = held_ ? std::max(reset, v.passes(f.pin, G, 1.5, true)) : std::min(reset, v.passes(f.pin, G, 0.9, false));
+        }
+        return std::min(t, reset);
     }
     bool accept(const View& v, const double* amps) override {
         Brain&     m    = *brain_;

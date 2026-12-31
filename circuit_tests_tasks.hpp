@@ -395,6 +395,75 @@ void loop() {}
     result(bad.empty(), "Interrupts over wires", bad.empty() ? "with an argument, into a queue, and to a task that wakes within 60 us; held back by noInterrupts(), cli() and ATOMIC_BLOCK they come afterwards" : bad);
 }
 
+// What interrupts and timers call: one comes after the other, on every board.
+void testOneAfterAnother() {
+    std::string bad;
+    auto        runs = [&](const char* what, Is board, const std::string& program, std::vector<std::array<const char*, 2>> nets, double seconds, const char* want) {
+        Wired w(board, program);
+        for (const auto& [pin, net] : nets) w.r.join(std::string("PC1.") + pin, net);
+        w.begin(), w.go(seconds), w.says(what, want), bad += w.bad;
+    };
+    // The program stands still meanwhile, although one of them sleeps; and what schedule() asks for waits for its turn as well.
+    runs("MicroPython", Is::Pico, R"py(import time, machine, micropython
+from machine import Pin, Timer
+out = Pin(2, Pin.OUT, value=0)
+inside = most = 0
+log = []
+def work(who):
+    global inside, most
+    inside += 1
+    most = max(most, inside)
+    time.sleep_ms(3)
+    log.append(who)
+    inside -= 1
+def a(pin):
+    micropython.schedule(work, "later")
+    work("a")
+Pin(3, Pin.IN).irq(a, Pin.IRQ_RISING)
+Pin(4, Pin.IN).irq(lambda pin: work("b"), Pin.IRQ_RISING)
+start = time.ticks_us()
+out(1)
+time.sleep_us(100)
+print(most, sorted(log), 9000 < time.ticks_diff(time.ticks_us(), start) < 9600)
+out(0)
+state = machine.disable_irq()
+out(1)
+time.sleep_ms(1)
+print(len(log), end=" ")
+machine.enable_irq(state)
+time.sleep_us(100)
+print(len(log), most)
+ticks = []
+t = Timer(-1, period=5, callback=lambda t: (ticks.append(time.ticks_ms()), time.sleep_ms(2)))
+start, turns = time.ticks_ms(), 0
+while time.ticks_diff(time.ticks_ms(), start) < 100:
+    time.sleep_us(500)
+    turns += 1
+t.deinit()
+print(18 <= len(ticks) <= 21, 100 < turns < 135)
+)py",
+         {{"GP2", "A"}, {"GP3", "A"}, {"GP4", "A"}}, 0.5, "1 ['a', 'b', 'later'] True\n3 6 1\nTrue True\n");
+    // On a Raspberry Pi one thread calls them, and the program goes on beside it.
+    const std::string counts = "import time\ninside = most = 0\nlog = []\ndef work(who):\n    global inside, most\n    inside += 1\n    most = max(most, inside)\n    time.sleep(0.01)\n    log.append(who)\n    inside -= 1\n";
+    const std::string ends   = "time.sleep(0.005)\nprint(len(log), inside)\ntime.sleep(0.03)\nprint(most, sorted(log))\n";
+    runs("RPi.GPIO", Is::Pi4, counts + "import RPi.GPIO as GPIO\nGPIO.setmode(GPIO.BCM)\nGPIO.setup(17, GPIO.OUT, initial=0)\nGPIO.setup([27, 22], GPIO.IN)\n"
+                                       "for pin in (27, 22): GPIO.add_event_detect(pin, GPIO.RISING, callback=work)\nGPIO.output(17, 1)\n" + ends + "GPIO.cleanup()\n",
+         {{"GPIO17", "A"}, {"GPIO27", "A"}, {"GPIO22", "A"}}, 0.2, "0 1\n1 [22, 27]\n");
+    runs("gpiozero", Is::Pi5, counts + "from gpiozero import LED, Button\nout, a, b = LED(17), Button(27, pull_up=False), Button(22, pull_up=False)\n"
+                                       "a.when_pressed = lambda: work('a')\nb.when_pressed = lambda: work('b')\nout.on()\n" + ends,
+         {{"GPIO17", "A"}, {"GPIO27", "A"}, {"GPIO22", "A"}}, 0.2, "0 1\n1 ['a', 'b']\n*");
+    // In a sketch as well, however long they take, and wherever the millisecond ends.
+    const auto sketch = [](int a, int b, int out) {
+        return "volatile int inside = 0, most = 0, times = 0;\nvoid work() { inside++; if (inside > most) most = inside; delayMicroseconds(300); times++; inside--; }\nvoid a() { work(); }\nvoid b() { work(); }\n" +
+               say("void setup() {\n  Serial.begin(115200);\n  pinMode(%d, OUTPUT);\n  attachInterrupt(digitalPinToInterrupt(%d), a, RISING);\n  attachInterrupt(digitalPinToInterrupt(%d), b, RISING);\n"
+                   "  for (int i = 0; i < 100; i++) { digitalWrite(%d, HIGH); delayMicroseconds(77); digitalWrite(%d, LOW); delayMicroseconds(130); }\n"
+                   "  Serial.print(most); Serial.print(' '); Serial.println(times);\n}\nvoid loop() {}\n", out, a, b, out, out);
+    };
+    runs("Uno", Is::Uno, sketch(2, 3, 4), {{"2", "A"}, {"~3", "A"}, {"4", "A"}}, 0.2, "1 200\n");
+    runs("ESP32", Is::Esp32, sketch(18, 19, 21), {{"D18", "A"}, {"D19", "A"}, {"D21", "A"}}, 0.2, "1 200\n");
+    result(bad.empty(), "What interrupts call comes one after the other", bad.empty() ? "in MicroPython, where the program waits for them; from RPi.GPIO and gpiozero, where it goes on; on an Uno and an ESP32" : bad.substr(1, 900));
+}
+
 // Who does not report in time is started again, and the program can tell why.
 void testWatchdogs() {
     Neighbours n(nullptr);

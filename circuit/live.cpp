@@ -270,6 +270,13 @@ void mainPins(const Part& p, int& a, int& b) {
         case Is::Pendulum: a = p.kind().pin("M1+"), b = a + 1; break;
         case Is::Servo: a = 1, b = 2; break;
         case Is::Ultrasonic: a = 0, b = 3; break;
+        case Is::Encoder: b = 4; break;
+        case Is::Joystick: a = 2, b = 0; break;
+        case Is::Pir: b = 2; break;
+        case Is::GearStepper: a = 4, b = 0; break;
+        case Is::Uln2003: a = 5, b = 4; break;
+        case Is::Stepper: a = 2, b = 3; break;
+        case Is::A4988: a = 8, b = 9; break;
         default:
             if (isBoard(p.is)) {
                 const Board& k = boardOf(p.is);
@@ -543,6 +550,12 @@ std::vector<Limit> Live::limits(int part) const {
     const double a = std::fabs(through(part)), u = std::fabs(across(part)), heat = k.mean, whole = std::max(1e-9, k.weight);
     auto         volts = [&](double allowed) { r.push_back({"Voltage", u, k.volts, allowed, "V", u, u}); };
     auto         amps  = [&](double allowed) { r.push_back({"Current", a, k.amps, allowed, "A", k.flow, k.weight > 0.0 ? k.flow / whole : a}); };
+    auto         largest = [&](const char* what, int from, int to, double allowed) {  // of the currents at these pins
+        double now = 0.0;
+        for (int pin = from; pin < to; ++pin) now = std::max(now, std::fabs(this->amps(part, pin)));
+        r.push_back({what, now, now, allowed, "A", now, now});
+    };
+    auto         warm  = [&](const char* what, double allowed) { r.push_back({what, d->celsius(), d->celsius(), allowed, kCelsius, d->celsius(), d->celsius()}); };
     auto         power = [&](double allowed) { r.push_back({"Heat", heat, std::max(heat, k.most), allowed, "W", heat, k.weight > 0.0 ? heat / whole : d->heat()}); };
     switch (p.is) {
         case Is::Resistor: case Is::Pot: case Is::Speaker: power(v("watts")); break;
@@ -564,7 +577,11 @@ std::vector<Limit> Live::limits(int part) const {
             break;
         case Is::OpAmp: case Is::Timer: case Is::Regulator: case Is::Bridge: amps(v("amps")); break;
         case Is::Lamp: case Is::Motor: volts(v("volts")); break;
-        case Is::Pendulum: r.push_back({"The hotter motor", d->celsius(), d->celsius(), kMotorEnd, kCelsius, d->celsius(), d->celsius()}); break;
+        case Is::Pendulum: warm("The hotter motor", kMotorEnd); break;
+        case Is::GearStepper: amps(2.0 * v("volts") / v("ohms")), warm("Its windings", 130.0); break;
+        case Is::Stepper: largest("Winding", 0, 4, v("amps")), warm("Its windings", 130.0); break;
+        case Is::Uln2003: largest("One channel", 6, 10, 0.5), warm("The chip", 150.0); break;
+        case Is::A4988: volts(35.0), largest("One output", 10, 14, 2.0), warm("The chip", 165.0); break;
         case Is::Relay: {
             const double c = std::fabs(this->amps(part, 2));
             r.push_back({"Contact", c, c, v("amps"), "A", c, c});
@@ -881,7 +898,8 @@ void Live::lookAround() {
     if (!engine_ || device_.size() != sheet_.parts.size()) return;
     std::vector<std::vector<std::pair<int, int>>> on(static_cast<size_t>(nets_.count) + 1);  // by net: the parts and pins there
     // A supply; a probe looks at it; a part that only tells high from low hangs there, or one that needs its voltage exactly.
-    std::vector<char> firm(static_cast<size_t>(nets_.count) + 1, 0), seen(firm), logic(firm), exact(firm);
+    std::vector<char> firm(static_cast<size_t>(nets_.count) + 1, 0), seen(firm), exact(firm);
+    std::vector<int>  logic(firm.size(), 0);
     firm[0] = 1;
     for (size_t i = 0; i < sheet_.parts.size(); ++i) {
         const Part& p = sheet_.parts[i];
@@ -890,12 +908,15 @@ void Live::lookAround() {
             on[n].emplace_back(static_cast<int>(i), static_cast<int>(k));
             if (givesEnergy(p.is) && !isBoard(p.is)) firm[n] = 1;
             if (isBoard(p.is) && boardOf(p.is).pins[k].foot != Foot::Gpio && !nets_.loose[i][k]) firm[n] = 1;
-            if (p.is == Is::Probe || p.trace != 0) seen[n] = 1;
-            if (const Device* d = device(static_cast<int>(i)); d && d->digital(static_cast<int>(k))) logic[n] = 1;
+            const Device* d     = device(static_cast<int>(i));
+            const int     level = d ? d->digital(static_cast<int>(k)) : 0;
+            if (p.is == Is::Probe || (level == 2 ? p.trace & ~kTraceAmps : p.trace) != 0) seen[n] = 1;
+            if (level) logic[n] = logic[n] ? std::min(logic[n], level) : level;
             else if (p.is != Is::Resistor && p.is != Is::Wire && p.is != Is::Switch && p.is != Is::Button && p.is != Is::Label && !isBoard(p.is)) exact[n] = 1;
         }
     }
-    for (size_t n = 1; n < logic.size(); ++n) logic[n] = logic[n] && !exact[n] && !seen[n] && !firm[n];
+    for (size_t n = 1; n < logic.size(); ++n)
+        if (exact[n] || seen[n] || firm[n]) logic[n] = 0;
     engine_->ease(logic);
     // What stands before the cameras: the double pendulum that is closest.
     for (size_t i = 0; i < sheet_.parts.size(); ++i) {
@@ -936,7 +957,7 @@ void Live::lookAround() {
                     const Part& p     = sheet_.parts[static_cast<size_t>(part)];
                     int         other = -1;
                     if (const int at = deviceOf(part); at >= 0 && part != static_cast<int>(i))
-                        if (Listener* who = dynamic_cast<Listener*>(&engine_->device(at)); who && std::find(there[k].begin(), there[k].end(), who) == there[k].end()) {
+                        if (Listener* who = dynamic_cast<Listener*>(&engine_->device(at)); who && who->talks() && std::find(there[k].begin(), there[k].end(), who) == there[k].end()) {
                             there[k].push_back(who);
                             if (!who->speaks() || (bus && bus != who->speaks())) lonely[k] = 0;
                             bus = who->speaks();

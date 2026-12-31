@@ -64,8 +64,14 @@ void Machine::hasRun(const Fiber& f) {
     if (pair && f.on == 0 && k.busy - k.idle > 5.0 && !over)
         reboot(f.clock, "(the watchdog of core 0: a task has kept that core busy for 5 s without a pause, such as vTaskDelay(1). The board starts again)\n", 6);
 }
-// An interrupt has to wait while somebody does not want to be disturbed on its core.
-bool Machine::masked(const Fiber& g) const { return alone != 0 && alone != g.number && g.priority >= kUrgent && !g.begun && (!pair || coreOf(g) == aloneOn); }
+// An interrupt has to wait until the one before it has come to its end, and while somebody does not want to be disturbed on its core. In MicroPython the
+// program itself stands still while a function is at work that an interrupt has called, also if that one sleeps.
+bool Machine::masked(const Fiber& g) const {
+    const bool itself = g.main && language == Language::MicroPython;
+    if (!itself && (g.priority < kUrgent || g.begun)) return false;
+    const int by = calling[pair ? coreOf(g) : 0];
+    return (by != 0 && by != g.number) || (!itself && alone != 0 && alone != g.number && (!pair || coreOf(g) == aloneOn));
+}
 void Machine::unmask(double at) {
     for (const auto& g : fibers)
         if (masked(*g)) g->clock = std::max(g->clock, at), joined_ = true;  // (they come at once)
@@ -105,6 +111,7 @@ Did fTask(Call& c) {  // the number of a task, what is wanted of it, a value
     if (!f) return c.give(Value::of(-1));
     if (what == kEnds) {
         f->done = true, c.f.stage = 0;
+        for (int& by : m.calling) by = by == f->number ? 0 : by;
         if (f == &c.f) return Did::Again;
         m.stir(c.f.clock);
     } else if (what == kStops) {

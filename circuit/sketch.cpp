@@ -3179,6 +3179,11 @@ private:
                     Ptr e = to(ternary(), t);
                     if (!t.fixed || !constant(*e, v)) throw Oops{l, "what all objects share gets its value outside of the class: int " + c.name + "::" + n + " = 0;"};
                     s.where = Symbol::Constant, s.value = v;
+                } else if (c.foreign) {  // (its class has it, over there)
+                    Ptr there = make(Is::Global, l, plain(cVoid)), member = make(Is::Field, l, t);
+                    there->a = classId(&c), member->a = m_.name(n), member->b = 1, member->name = n;
+                    member->kids.push_back(std::move(there));
+                    s.where = Symbol::Alias, s.as = std::move(member);
                 } else {
                     s.where = Symbol::Global, s.at = m_.name(c.name + "::" + n);
                     done.shared.push_back({n, t, 0, hidden, s.at, l});

@@ -114,28 +114,39 @@ void Lab::drawScreen(const Pen& pen, const ckt::Part& p, const ckt::Screen& s, f
     a_.dc_->SetTransform(was);
 }
 
-void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny) {
+// The leads of a small board, the board, and its pins with their names.
+void Lab::drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny, uint32_t mask) {
     using ckt::Is;
     const ckt::Kind&     k     = p.kind();
-    const CardLook       look  = lookOf(p.is);
     const ckt::Device*   d     = live >= 0 ? live_.device(live) : nullptr;
     const ckt::Listener* chip  = dynamic_cast<const ckt::Listener*>(d);
-    const bool           on    = chip && chip->ready();
+    const bool           hand  = ckt::isControl(p.is), on = chip ? chip->ready() : hand && d;
     auto                 paint = [&](uint32_t rgb, float strength = 1.0f) { return hex(rgb, strength * alpha); };
     const uint32_t       print = p.is == ckt::Is::Pendulum && theme::light ? 0x1F2328 : 0xFFFFFF;  // (its board is pale there)
-    const Colour         white = paint(print, 0.92f), dim = paint(print, 0.5f), soft = paint(print, 0.62f), gold = paint(0xD0A85C);
+    const Colour         white = paint(print, 0.92f), dim = paint(print, 0.5f), gold = paint(0xD0A85C);
     const uint32_t       bright = 0xFFC14D;
+    const int            ground = k.pin("GND");
     auto                 loose  = [&](size_t i) { return live < 0 || live_.nets().loose[static_cast<size_t>(live)][i]; };
-    auto                 volts  = [&](size_t i) { return live < 0 ? 0.0 : live_.volts(live, static_cast<int>(i)) - live_.volts(live, k.pin("GND")); };
-    auto                 right  = [&](const std::wstring& s, float y, const Colour& c, FontId f = kFontPin) { pen.label(s, k.x1 - 0.28f, y, -1, f, c); };
-    // The leads, the board, and its pins.
+    auto                 volts  = [&](size_t i) { return live < 0 ? 0.0 : live_.volts(live, static_cast<int>(i)) - (ground < 0 ? 0.0 : live_.volts(live, ground)); };
+    // From here on a pin is high: half of what the board gets. (What hands work may have no supply; and not each of its pins knows only two levels.)
+    double half = hand ? 1.5 : 0.5 * volts(0);
+    for (const char* plus : {"+", "VDD"})
+        if (const int i = hand ? k.pin(plus) : -1; i >= 0 && !loose(static_cast<size_t>(i))) half = std::max(1.0, 0.5 * volts(static_cast<size_t>(i)));
+    auto tellsLevel = [&](const std::string& name) {
+        switch (p.is) {
+            case Is::Joystick: return name == "SW";
+            case Is::Uln2003: return name[0] == 'I';
+            case Is::A4988: return name[0] != '1' && name[0] != '2';
+            default: return name != "VIN+" && name != "VIN-";
+        }
+    };
     for (size_t i = 0; i < k.pins.size(); ++i) {
         const float x = static_cast<float>(k.pins[i].x), y = static_cast<float>(k.pins[i].y);
         const bool  open = live >= 0 && loose(i);
         pen.line(x, y, std::clamp(x, k.x0, k.x1), std::clamp(y, k.y0, k.y1), open ? hex(theme::kFaint, 0.55f * alpha) : live < 0 && tiny ? hex(theme::kText, 0.6f * alpha) : pen.pin(static_cast<int>(i)),
                  open ? 1.3f : kLead);
     }
-    pen.box(k.x0, k.y0, k.x1, k.y1, 5.0f, paint(look.mask), paint(theme::light ? 0x2A3138 : 0x5C6773, 0.9f), 1.2f);
+    pen.box(k.x0, k.y0, k.x1, k.y1, 5.0f, paint(mask), paint(theme::light ? 0x2A3138 : 0x5C6773, 0.9f), 1.2f);
     for (size_t i = 0; i < k.pins.size(); ++i) {
         const std::string name = k.pins[i].name;
         const float       px = static_cast<float>(k.pins[i].x), py = static_cast<float>(k.pins[i].y);
@@ -147,7 +158,7 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
         const bool out = (p.is == Is::Expander && i >= 5) || (p.is == Is::Servos16 && i >= 6);
         if (name == "GND") {
             pen.disc(x, y, 0.27f, paint(0x0A0C0F)), pen.ring(x, y, 0.27f, gold, kFine);
-        } else if (name == "VCC" || name == "V+") {
+        } else if (name == "VCC" || name == "V+" || name == "+" || name == "+5V" || name == "VDD" || name == "VMOT") {
             const bool there = volts(i) > 1.5;
             pen.disc(x, y, 0.27f, paint(volts(i) > 4.0 ? 0xF0705E : 0xF2A65A, there ? 1.0f : 0.3f)), pen.ring(x, y, 0.27f, gold, kFine);
         } else if (out) {
@@ -157,7 +168,7 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
             pen.ring(x, y, 0.27f, on ? paint(bright, 0.85f) : gold, kFine);
         } else {
             pen.disc(x, y, 0.27f, paint(0x0A0C0F)), pen.ring(x, y, 0.27f, gold, kFine);
-            if (on && !loose(i) && name != "VIN+" && name != "VIN-" && volts(i) > 0.5 * volts(0)) pen.disc(x, y, 0.12f, paint(0x9AD1FF));
+            if (on && !loose(i) && tellsLevel(name) && volts(i) > half) pen.disc(x, y, 0.12f, paint(0x9AD1FF));
         }
         const std::wstring word = pinWord(name);
         const Colour       tone = loose(i) && live >= 0 ? dim : white;
@@ -166,6 +177,22 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
         else if (py < k.y0) name == "GND" ? pen.label(word, x - 0.42f, y, -1, kFontPin, tone) : pen.label(word, x + 0.42f, y, 1, kFontPin, tone);  // (they stand close)
         else pen.label(word, px < k.x0 ? x + 0.45f : x - 0.45f, y, px < k.x0 ? 1 : -1, kFontPin, tone);
     }
+}
+
+void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny) {
+    using ckt::Is;
+    const ckt::Kind&     k     = p.kind();
+    const CardLook       look  = lookOf(p.is);
+    const ckt::Device*   d     = live >= 0 ? live_.device(live) : nullptr;
+    const ckt::Listener* chip  = dynamic_cast<const ckt::Listener*>(d);
+    const bool           on    = chip && chip->ready();
+    auto                 paint = [&](uint32_t rgb, float strength = 1.0f) { return hex(rgb, strength * alpha); };
+    const uint32_t       print = p.is == ckt::Is::Pendulum && theme::light ? 0x1F2328 : 0xFFFFFF;  // (its board is pale there)
+    const Colour         white = paint(print, 0.92f), soft = paint(print, 0.62f), gold = paint(0xD0A85C);
+    const uint32_t       bright = 0xFFC14D;
+    auto                 loose  = [&](size_t i) { return live < 0 || live_.nets().loose[static_cast<size_t>(live)][i]; };
+    auto                 right  = [&](const std::wstring& s, float y, const Colour& c, FontId f = kFontPin) { pen.label(s, k.x1 - 0.28f, y, -1, f, c); };
+    drawCard(pen, p, live, alpha, tiny, look.mask);
     auto ic = [&](float x0, float y0, float x1, float y1, int legs) {  // a chip that lies on it, its legs at the left and at the right
         const float gap = (y1 - y0) / static_cast<float>(legs);
         for (int i = 0; i < legs && !tiny; ++i)

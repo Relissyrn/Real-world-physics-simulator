@@ -577,6 +577,10 @@ int bottomOf(const Part& p) {
         case Is::Adc: return 15;
         case Is::Servo: return 2;
         case Is::Ultrasonic: return 3;
+        case Is::Encoder: case Is::Uln2003: return 4;
+        case Is::Joystick: return 0;
+        case Is::Pir: return 2;
+        case Is::A4988: return 9;
         case Is::OpAmp: case Is::Comparator: return 4;
         default: break;
     }
@@ -862,6 +866,8 @@ std::string valueOf(const Part& p) {
             return p.model.empty() ? std::string("own values") : model;
         case Is::Lamp: return show("volts") + ", " + show("watts");
         case Is::Motor: return show("volts");
+        case Is::Stepper: return model;
+        case Is::A4988: return show("amps");
         case Is::Relay: return show("volts");
         case Is::Speaker: return show("ohms");
         case Is::Ultrasonic: return show("metres");

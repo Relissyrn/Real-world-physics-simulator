@@ -221,7 +221,9 @@ public:
     virtual double  longestStep() const { return kNever; }
     virtual double  crossing(const View&) { return kNever; }  // when it noticed something in this step that makes it jump
     virtual double  slack() const { return 1e-10; }           // s: so much later it may hear of that (a gate passes it on within 10 ns: that is exact)
-    virtual bool    digital(int pin) const { return (void)pin, false; }  // this terminal only tells high from low
+    // How exactly the voltage of this terminal has to be known. 0: as any other. 1: it only tells high from low. 2: a driver and its
+    // motor share it, and what counts there is the current.
+    virtual int     digital(int pin) const { return (void)pin, 0; }
     virtual bool    accept(const View&, const double*) { return false; }  // the step counts (its currents); true: it jumps now
     virtual bool    settle(const View&) { return false; }     // at rest: takes the state that suits the voltages; true: it was another
     virtual void    ac(AcLoad&) {}

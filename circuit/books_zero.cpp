@@ -225,6 +225,73 @@ class ButtonBoard(CompositeDevice):
             sleep(0.001)
         return True
 
+
+class RotaryEncoder(CompositeDevice):
+    when_rotated = when_rotated_clockwise = when_rotated_counter_clockwise = when_activated = when_deactivated = None
+    _MOVES = (0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0)  # by which of a and b are low before (8, 4) and now (2, 1)
+    def __init__(self, a, b, *, bounce_time=None, max_steps=16, threshold_steps=(0, 0), wrap=False, pin_factory=None):
+        if threshold_steps[1] < threshold_steps[0]:
+            raise ValueError("maximum threshold must not be less than the minimum")
+        self._max, self._threshold, self._wrap = max_steps, threshold_steps, bool(wrap)
+        self._steps = self._quarters = self._was = self._right = self._left = 0
+        self._own((), {k: Button(p, bounce_time=bounce_time) for k, p in (("a", a), ("b", b))}, ("a", "b"))
+        for p in self._all:
+            p.when_pressed = p.when_released = self._look
+    def _look(self):
+        now = 2 * self._all[0].is_pressed + self._all[1].is_pressed
+        self._quarters += self._MOVES[self._was << 2 | now]
+        self._was = now
+        if now == 0:  # both are open again: a click is over
+            n = (self._quarters > 2) - (self._quarters < -2)
+            self._quarters = 0
+            if n:
+                self._turned(n)
+    def _turned(self, n):
+        was, steps = self.is_active, self._steps + n
+        if self._max and abs(steps) > self._max:
+            steps = -n * self._max if self._wrap else n * self._max
+        self._steps = steps
+        if n > 0:
+            self._right += 1
+            _call(self.when_rotated_clockwise, self)
+        else:
+            self._left += 1
+            _call(self.when_rotated_counter_clockwise, self)
+        _call(self.when_rotated, self)
+        if self.is_active != was:
+            _call(self.when_deactivated if was else self.when_activated, self)
+    @property
+    def steps(self):
+        return self._steps
+    @steps.setter
+    def steps(self, n):
+        self._steps = int(max(-self._max, min(self._max, n)) if self._max else n)
+    @property
+    def value(self):
+        return self._steps / self._max if self._max else 0
+    @value.setter
+    def value(self, v):
+        self._steps = int(max(-1, min(1, float(v))) * self._max)
+    max_steps = property(lambda self: self._max)
+    threshold_steps = property(lambda self: self._threshold)
+    wrap = property(lambda self: self._wrap)
+    @property
+    def is_active(self):
+        return self._threshold[0] <= self._steps <= self._threshold[1]
+    def _waits(self, count, timeout):
+        n, end = count(), None if timeout is None else time() + timeout
+        while count() == n:
+            if end is not None and time() >= end:
+                return False
+            sleep(0.001)
+        return True
+    def wait_for_rotate(self, timeout=None):
+        return self._waits(lambda: self._right + self._left, timeout)
+    def wait_for_rotate_clockwise(self, timeout=None):
+        return self._waits(lambda: self._right, timeout)
+    def wait_for_rotate_counter_clockwise(self, timeout=None):
+        return self._waits(lambda: self._left, timeout)
+
 )py" R"py(
 class TrafficLights(LEDBoard):
     def __init__(self, red=None, amber=None, green=None, pwm=False, initial_value=False, yellow=None, pin_factory=None):

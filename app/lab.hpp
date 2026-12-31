@@ -375,12 +375,19 @@ private:
     std::map<int, float> stress_;                                 // by part: how near it is to its limits (1: at one)
     std::map<int, float> shafts_;                                 // by part: where a motor's shaft is
     std::map<int, std::vector<Point>> trails_;                    // by part: where a pendulum's lower ball has been, the oldest first (steps from its middle)
-    struct Held {                                                 // a pendulum's ball that the mouse pulls
-        int   part = 0, ball = 0;
-        Point to{};
+    struct Held {                                                 // what the mouse holds: a pendulum's ball, a key, a knob, a stick
+        int    part = 0, ball = 0;
+        Point  to{};
+        double angle = 0.0, turned = 0.0, clicks = 0.0;           // of a knob: where the mouse is round it, how far it came, and how it was before
     } held_;
     int  ballAt(float x, float y, const ckt::Part& p) const;      // under the mouse: 1, 2, or 0
     void pullBall(float x, float y);
+    static constexpr int kPushes = 100;                           // what gripAt() says of a place where the hand only presses
+    int          gripAt(float x, float y, const ckt::Part& p) const;
+    double       knobAngle(float x, float y, const ckt::Part& p) const;
+    void         takeGrip(float x, float y, const ckt::Part& p, int grip);
+    void         pullGrip(float x, float y);
+    static Point seenFrom(const ckt::Part& p, const Point& onSheet);
     double             legendVolts_ = 1.0, legendField_ = 1e-6;
     float              toolsEnd_ = 0.0f;  // how far the row of tools at the sheet's foot reaches
     double             lastDots_ = 0.0;
@@ -412,6 +419,8 @@ private:
     void drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* only = nullptr, bool tiny = false);  // live: its place in the running circuit, or -1
     void drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
     void drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
+    void drawControl(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);  // (lab_controls.cpp)
+    void drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny, uint32_t mask);  // a small board with its pins and their names
     void drawKit(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha);
     void drawPendulum(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha);
     static void ballsOf(const ckt::Part& p, const ckt::Device* d, Point (&ball)[2]);  // in steps from its middle
@@ -700,7 +709,7 @@ private:
 };
 
 std::wstring labValue(double v, const char* unit, int digits = 3, bool trim = false);  // "4.7 kΩ"
-inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is) || is == ckt::Is::Camera || is == ckt::Is::Router; }  // drawn as the board that it is, in its colours
+inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is) || ckt::isControl(is) || is == ckt::Is::Camera || is == ckt::Is::Router; }  // drawn as the board that it is, in its colours
 std::wstring clipboardText(HWND window);
 bool         endsWith(const std::wstring& path, const wchar_t* end);  // whichever letters are capitals
 bool         readFile(const std::wstring& path, std::string& bytes);  // (64 MB of it at most)
