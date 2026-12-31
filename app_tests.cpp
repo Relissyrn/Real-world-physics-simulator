@@ -1299,8 +1299,9 @@ struct AppChecks {
                 return std::pair<double, double>{n > 0.0 ? x / n : -1.0, n};
             };
             // Its sketch wipes the needle out and draws it anew: a picture that is taken just then shows a piece of it. The fullest of some pictures counts.
+            // None of them may be a kept one: the sheet is drawn 25 times a second by this computer's clock, and a quick one calculates half a second in less time.
             auto whole = [&] {
-                auto best = needle();
+                std::pair<double, double> best{-1.0, 0.0};
                 for (int i = 0; i < 20; ++i) {
                     frame(a, 1.0 / 60.0, false);
                     if (const auto now = needle(); now.second > best.second) best = now;
