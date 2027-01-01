@@ -29,7 +29,7 @@ enum class Is {
     Coil, CoilPair, Plates, Wire, Line,
     Pi5, Pi4, PiZero, Pico, PicoW, Uno, Nano, Esp32, EspCam,
     Oled, TextLcd, Climate, Motion, Lux, Clock, Volts16, Power, Dac12, Expander, Servos16, Memory,  // on an I²C bus
-    Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square, Pendulum,        // on other wires
+    Lcd16, Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square, Pendulum, // on other wires
     Keypad, Encoder, Joystick, Pir, GearStepper, Uln2003, Stepper, A4988,                           // for hands, for people who walk past, for steps
     Camera,                                                                                         // on a ribbon
     Router,                                                                                         // on nothing at all

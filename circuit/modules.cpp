@@ -10,8 +10,8 @@
 // =============================================================================
 #include "modules.hpp"
 
-#include "font.hpp"
 #include "kit.hpp"
+#include "letters.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -269,113 +269,54 @@ private:
     int rows_ = 64;
 };
 
-// ---- HD44780: letters behind glass, here with a PCF8574 on its back that makes eight outputs of two wires ------------------------------------
+// ---- HD44780: letters behind glass (letters.hpp), here with a PCF8574 on its back that makes eight outputs of two wires ------------------------
 struct LettersState {
-    unsigned char text[128] = {}, own[64] = {};
-    int           at = 0, latch = 0xff, half = -1, shift = 0;
-    bool          eight = true, two = false, on = false, cursor = false, blinks = false, right = true, shifts = false, custom = false;
-    double        busy = 0.0, flips = 0.0;
-    bool          dark = false;  // of what blinks
-    Screen        screen;
+    int     latch = 0xff;  // P0 RS, P1 RW, P2 E, P3 the light, P4 to P7 the data
+    Letters chip;
+    Pane    pane;
+    double  since = 0.0;   // s since the last picture
 };
-class TextLcd : public Chip<LettersState> {
+class TextLcd : public Chip<LettersState>, public TextPanel {
 public:
     explicit TextLcd(const Part& p) : Chip(p, 3.6, 6.5) {}
     void set(const Part& p) override {
         Gear::set(p);
-        address_  = p.get("address") > 0.5 ? 0x3f : 0x27;
-        columns_  = p.get("size") > 0.5 ? 20 : 16, lines_ = columns_ == 20 ? 4 : 2;
-        contrast_ = p.get("contrast") / 100.0;
-        s_.screen.w = columns_ * 6 - 1, s_.screen.h = lines_ * 9 - 1;
-        s_.screen.dots.assign(static_cast<size_t>(s_.screen.w * s_.screen.h), 0);
-        draw();
+        address_ = p.get("address") > 0.5 ? 0x3f : 0x27;
+        s_.pane.resize(p.get("size") > 0.5 ? 20 : 16, p.get("size") > 0.5 ? 4 : 2);
+        share_ = screwGives(p.get("contrast") / 100.0);
     }
     bool called(int address, bool, double) override { return address == address_; }
     bool takes(int byte, double t) override {
-        const bool falls = (s_.latch & 4) != 0 && (byte & 4) == 0;
-        if (falls && (s_.latch & 2) == 0) strobe((s_.latch & 1) != 0, s_.latch >> 4, t);
-        s_.latch = byte;
-        s_.screen.back = (byte & 8) != 0 ? 1.0 : 0.0;
+        const int was = std::exchange(s_.latch, byte);
+        if ((was & 4) != 0 && (byte & 4) == 0) {  // E falls. (D0 to D3 of the chip are open, which it takes for high.)
+            if (was & 2) s_.chip.fetched((was & 1) != 0, t);
+            else s_.chip.write((was & 1) != 0, (was & 0xf0) | 0x0f, t);
+        }
+        s_.pane.screen.back = (byte & 8) != 0 ? 1.0 : 0.0;
         return true;
     }
-    int           gives(double) override { return s_.latch; }
-    const Screen* screen() const override { return &s_.screen; }
-    double        seen(Seen s) const override { return s == kGlow ? s_.screen.back : Gear::seen(s); }
+    int           gives(double t) override { return (s_.latch & 6) == 6 ? s_.latch & (0x0f | s_.chip.shows((s_.latch & 1) != 0, t)) : s_.latch; }
+    const Screen*  screen() const override { return &s_.pane.screen; }
+    const Letters& chip() const override { return s_.chip; }
+    double         seen(Seen s) const override { return s == kGlow ? s_.pane.screen.back : Gear::seen(s); }
+    bool           accept(const View& v, const double* amps) override {
+        const bool jump = Gear::accept(v, amps);
+        if ((s_.since += v.t1 - v.t0) >= kPicture) {
+            glass_ = share_ * std::max(0.0, volts_), air_ = ambient;
+            s_.chip.blink(v.t1);
+            s_.pane.pass(awake_ ? &s_.chip : nullptr, glass_ * glass_, best_, ambient, s_.since);
+            s_.since = 0.0;
+        }
+        return jump;
+    }
 
 private:
     void wakes(double t, bool on) override {
-        const Screen was = s_.screen;
-        s_ = LettersState{}, s_.screen = was;
-        std::memset(s_.text, ' ', sizeof s_.text);
-        s_.busy = t + 0.01, s_.screen.back = on ? 1.0 : 0.0;
-        draw();
+        s_.latch = 0xff, s_.chip.wake(t);
+        s_.pane.screen.back = on ? 1.0 : 0.0;
     }
-    double draws() const override { return 2e-3 + (s_.screen.back > 0.5 ? 0.02 : 0.0); }
-    double due() const override { return s_.on && s_.blinks ? s_.flips : kNever; }
-    bool   lives(const View& v) override {
-        if (s_.on && s_.blinks && v.t1 >= s_.flips) s_.dark = !s_.dark, s_.flips = v.t1 + 0.4, draw();
-        return false;
-    }
-    void strobe(bool letter, int nibble, double t) {
-        if (s_.eight) return obey(letter, nibble << 4, t);  // (its four other data pins are not connected)
-        if (s_.half < 0) return void(s_.half = nibble);
-        const int byte = s_.half << 4 | nibble;
-        s_.half = -1;
-        obey(letter, byte, t);
-    }
-    void obey(bool letter, int b, double t) {
-        if (t < s_.busy) return;  // it does not listen while it works
-        s_.busy = t + (!letter && b < 4 ? 1.52e-3 : 3.7e-5);
-        if (letter) {
-            if (s_.custom) s_.own[s_.at & 63] = static_cast<unsigned char>(b), s_.at = (s_.at + 1) & 63;
-            else {
-                s_.text[s_.at & 127] = static_cast<unsigned char>(b);
-                step(s_.right ? 1 : -1);
-                if (s_.shifts) s_.shift += s_.right ? 1 : -1;
-            }
-        } else if (b & 0x80) s_.at = b & 0x7f, s_.custom = false;
-        else if (b & 0x40) s_.at = b & 0x3f, s_.custom = true;
-        else if (b & 0x20) s_.eight = (b & 0x10) != 0, s_.two = (b & 8) != 0, s_.half = -1;
-        else if (b & 0x10) (b & 8) ? void(s_.shift += (b & 4) ? -1 : 1) : step((b & 4) ? 1 : -1);
-        else if (b & 8) s_.on = (b & 4) != 0, s_.cursor = (b & 2) != 0, s_.blinks = (b & 1) != 0, s_.flips = t + 0.4, s_.dark = false;
-        else if (b & 4) s_.right = (b & 2) != 0, s_.shifts = (b & 1) != 0;
-        else if (b & 2) s_.at = 0, s_.shift = 0, s_.custom = false;
-        else if (b & 1) std::memset(s_.text, ' ', sizeof s_.text), s_.at = 0, s_.shift = 0, s_.right = true, s_.custom = false;
-        draw();
-    }
-    void step(int by) {  // two rows of 40 places: 0 to 39 and 64 to 103
-        int n = (s_.at & 0x40 ? 40 : 0) + (s_.at & 0x3f) + by;
-        n     = (n % 80 + 80) % 80;
-        s_.at = n < 40 ? n : n - 40 + 0x40;
-    }
-    void draw() {
-        Screen& p = s_.screen;
-        p.words.clear();
-        for (int row = 0; row < lines_; ++row) {
-            for (int k = 0; k < columns_; ++k) {
-                const int  place = ((k + (row >= 2 ? 20 : 0) + s_.shift) % 40 + 40) % 40 + (row & 1 ? 0x40 : 0), c = s_.text[place];
-                const bool here = s_.on && !s_.custom && place == s_.at;
-                p.words += s_.on ? (c < 16 ? '#' : c < 32 || c > 126 ? (c == 0xdf ? '*' : '#') : static_cast<char>(c)) : ' ';
-                for (int y = 0; y < 8; ++y)
-                    for (int x = 0; x < 5; ++x) {
-                        bool dot = false;
-                        if (s_.on) {
-                            if (c < 16) dot = ((s_.own[(c & 7) * 8 + y] >> (4 - x)) & 1) != 0;
-                            else dot = ((letterDots(c == 0xdf ? 0xb0 : c == 0xe4 ? 0xb5 : c == 0xf4 ? 0x3a9 : c == 0x7e ? 0x2192 : c == 0x7f ? 0x2190 : c == 0xff ? 0x2588 : c)[x] >> y) & 1) != 0;
-                            if (here && s_.cursor && y == 7) dot = true;
-                            if (here && s_.blinks && s_.dark) dot = true;
-                        }
-                        // With too little contrast the letters fade; with too much, all dots darken.
-                        const double dark = std::clamp(dot ? 2.2 * contrast_ : (contrast_ - 0.72) * 2.5, 0.0, 1.0);
-                        p.dots[static_cast<size_t>((row * 9 + y) * p.w + k * 6 + x)] = static_cast<std::uint32_t>(255.0 * dark);
-                    }
-            }
-            if (row + 1 < lines_) p.words += '\n';
-        }
-        p.renew();
-    }
-    int    columns_ = 16, lines_ = 2;
-    double contrast_ = 0.5;
+    double draws() const override { return 2e-3 + (s_.pane.screen.back > 0.5 ? 0.02 : 0.0); }
+    double share_ = 0.9;
 };
 
 // ---- BME280: temperature, humidity and the pressure of the air -------------------------------------------------------------------------------
@@ -1216,6 +1157,7 @@ bool spare(const Part& p, int pin) {
         case Is::Keypad: return p.get("kind") > 0.5 && name == "C4";
         case Is::Encoder: return name == "SW" || name == "+";
         case Is::Joystick: return name != "GND" && name != "+5V";
+        case Is::Lcd16: return (name[0] == 'D' && name[1] < '4') || pin > 13;
         case Is::A4988: return name == "ENABLE" || name.compare(0, 2, "MS") == 0 || pin == 15;
         case Is::Pir: case Is::GearStepper: case Is::Uln2003: case Is::Stepper: return false;
         default: return isModule(p.is) && pin >= vitalPins(p.is);

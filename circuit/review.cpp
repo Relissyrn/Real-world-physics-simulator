@@ -4,6 +4,7 @@
 #include "review.hpp"
 
 #include "camera.hpp"
+#include "letters.hpp"
 #include "modules.hpp"
 
 #include <algorithm>
@@ -208,6 +209,36 @@ void openPins(const Map& m, int i, Writer& w) {
         case Is::Oled: case Is::TextLcd: case Is::Climate: case Is::Motion: case Is::Lux: case Is::Clock: case Is::Volts16: case Is::Power: case Is::Dac12: case Is::Expander: case Is::Servos16: case Is::Memory:
             supply({"VCC", "GND"}), input({"SCL", "SDA"}, "Both lines of the bus have to lead to the computer: over them the two talk.");
             break;
+        case Is::Lcd16: {
+            supply({"VDD", "VSS"}), wire({"E"}, "Each time that it goes down, the display takes what lies at its other pins: without it nothing gets in.");
+            input({"RS"}, "It tells letters from commands. Open, it is high, and every command becomes a letter.");
+            std::string missing;
+            int         lower = 0;
+            for (const char* pin : {"D4", "D5", "D6", "D7"})
+                if (open(pin)) missing += (missing.empty() ? "" : ", ") + std::string(pin);
+            for (const char* pin : {"D0", "D1", "D2", "D3"}) lower += !open(pin);
+            if (!missing.empty()) w.add(Finding::Warning, p.id, missing + " of " + n + (missing.size() > 2 ? " are" : " is") + " not connected.", "Every half byte comes over D4 to D7: an open line is always high.");
+            else if (lower > 0 && lower < 4) w.add(Finding::Warning, p.id, "Only some of D0 to D3 of " + n + " are connected.", "With eight data lines it needs all of them, with four none of these.");
+            if (open("RW")) {
+                Finding& f = w.add(Finding::Problem, p.id, "RW of " + n + " hangs in the air.", "Open, it is high: then the display waits for somebody to read from it, and takes nothing in. Nearly every program only writes: RW belongs to ground.");
+                f.fix = Finding::Ground, f.pin = p.kind().pin("RW"), f.offer = "Join RW to ground";
+            }
+            if (open("V0") && !open("VDD")) {
+                const TextPanel* t     = dynamic_cast<const TextPanel*>(m.l.device(i));
+                const double     best  = t ? t->contrast().best : p.get("glass");
+                const double     volts = m.l.time() > 0.0 ? m.l.volts(i, p.kind().pin("VDD")) - m.l.volts(i, p.kind().pin("VSS")) : 5.0, more = volts - best;
+                Finding&         f     = w.add(Finding::Warning, p.id, "V0 of " + n + " is not connected, so nothing can be seen on it.",
+                                               "What lies between VDD and V0 makes its dots show: " + showValue(best, "V", 2) + " for this one. Usually a potentiometer of 10 k" + kOhmSign + " between VDD and ground sets V0; one resistor to ground does it, too.");
+                if (more > 0.1 && !open("VSS")) f.fix = Finding::Pull, f.pin = p.kind().pin("V0"), f.pin2 = p.kind().pin("VSS"), f.value = nextE12(0.9 * more / best * kLadder), f.offer = "Put " + ohms(f.value) + " from V0 to VSS";
+                else f.fix = Finding::Ground, f.pin = p.kind().pin("V0"), f.offer = "Join V0 to ground";
+            }
+            if (open("A") && open("K")) {
+                if (p.get("colour") < 0.5) w.add(Finding::Note, p.id, "The light of " + n + " is not connected.", "White letters on blue are hardly to be read without the light behind them: A belongs to the plus, K to ground.");
+            } else if (open("A") || open("K")) {
+                w.add(Finding::Warning, p.id, std::string(open("A") ? "A" : "K") + " of " + n + " is not connected.", "The light behind the letters needs both, A and K.");
+            }
+            break;
+        }
         case Is::Gps: supply({"VCC", "GND"}), wire({"TX"}, "There it says where it is: TX leads to RX of the computer."); break;
         case Is::Damp: supply({"VCC", "GND"}), wire({"DATA"}, "Over this one wire the computer asks, and it answers."); break;
         case Is::Dallas: supply({"VCC", "GND"}), wire({"DQ"}, "Over this one wire the computer asks, and it answers."); break;
@@ -350,14 +381,15 @@ void drawing(const Map& m, Writer& w) {
 }
 
 // ---- What the running circuit tells --------------------------------------------------------------------------------------
-// Remedies for a part that has to bear too much. (pin: where an LED's current goes in, or that of one colour of three.)
+// Remedies for a part that has to bear too much. (pin: where an LED's current goes in, or that of one colour of three; or the light of a display.)
 void limitLed(const Map& m, int i, Finding& f, int pin = 0) {
     static const char* const kThree[3] = {"vr", "vg", "vb"};
     const Part&              p         = m.part(i);
-    const bool               three     = p.is == Is::Rgb;
+    const bool               three     = p.is == Is::Rgb, light = p.is == Is::Lcd16;
+    const int                out       = three ? 3 : light ? p.kind().pin("K") : 1;
     const auto               needs     = [&](int k) {
-        const double volts = std::max(m.behind(m.net(i, k), i), m.behind(m.net(i, three ? 3 : 1), i));
-        return nextE12(std::max(10.0, (volts - p.get(three ? kThree[k] : "volts")) / (0.7 * p.get("amps"))));
+        const double volts = std::max(m.behind(m.net(i, k), i), m.behind(m.net(i, out), i));
+        return nextE12(std::max(10.0, (volts - p.get(three ? kThree[k] : "volts")) / ((light ? 0.9 : 0.7) * p.get("amps")) - (light ? p.get("light") : 0.0)));
     };
     std::string each;
     for (int k = 0; three && k < 3; ++k)
@@ -367,10 +399,10 @@ void limitLed(const Map& m, int i, Finding& f, int pin = 0) {
         return;
     }
     const double want = needs(pin);
-    const int    r    = m.series(i, three ? pin : -1);
+    const int    r    = light ? std::max(m.series(i, pin), m.series(i, out)) : m.series(i, three ? pin : -1);
     if (r >= 0 && m.part(r).get("ohms") >= want) return;  // (it cannot have been that)
     if (r >= 0) f.fix = Finding::Set, f.other = m.part(r).id, f.key = "ohms", f.value = want, f.offer = "Make " + m.part(r).name + " " + ohms(want);
-    else f.fix = Finding::Series, f.pin = pin, f.value = want, f.offer = "Put " + ohms(want) + (three ? " before its " + std::string(p.kind().pins[static_cast<size_t>(pin)].name) : " in series");
+    else f.fix = Finding::Series, f.pin = pin, f.value = want, f.offer = "Put " + ohms(want) + (three || light ? " before its " + std::string(p.kind().pins[static_cast<size_t>(pin)].name) : " in series");
 }
 void largerResistor(double watts, Finding& f) {
     const double size = nextOf({0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0}, 1.5 * watts);
@@ -432,13 +464,21 @@ void running(const Map& m, Writer& w) {
             continue;
         }
         if (!m.wired(i) && !isBoard(p.is)) continue;
+        if (p.is == Is::Lcd16 && !d->fault.empty()) {  // only its light
+            Finding& f = w.add(Finding::Problem, p.id, p.name + ": " + d->fault, "It is an LED and does not limit its own current: a resistor in series does. Some displays have one on their back, others do not.");
+            f.fix = Finding::Replace, f.offer = "Put in a new one", f.renew = true;
+            limitLed(m, i, f, p.kind().pin("A"));
+        }
         if (p.is == Is::Rgb) threeColours(m, i, w);
         if (p.is == Is::Pendulum && d->celsius() > 0.7 * kMotorEnd)
             w.add(Finding::Warning, p.id, "A motor of " + p.name + " is at " + showValue(d->celsius(), kCelsius, 3) + ". At " + showValue(kMotorEnd, kCelsius, 3) + " it burns out.",
                   "Holding an arm that is not upright takes a current all the time, and all of it becomes heat in the winding.");
         for (const Limit& q : l.limits(i)) {
             const std::string what = q.what, now = showValue(what == "Voltage" ? q.most : q.mean, q.unit, 3), allowed = showValue(q.allowed, q.unit, 3, true);
-            if (p.is == Is::Led && q.lasting > 1.05 * q.allowed) {
+            if (p.is == Is::Lcd16) {
+                if (q.lasting > 1.3 * q.allowed && d->fault.empty())
+                    limitLed(m, i, w.add(Finding::Problem, p.id, "The light of " + p.name + " carries " + now + ". It is made for " + allowed + ".", "It is an LED and does not limit its own current: a resistor in series does. Some displays have one on their back, others do not."), p.kind().pin("A"));
+            } else if (p.is == Is::Led && q.lasting > 1.05 * q.allowed) {
                 limitLed(m, i, w.add(Finding::Problem, p.id, p.name + " carries " + now + ". It is made for " + allowed + ".", "An LED does not limit its own current: a resistor in series does."));
             } else if (p.is == Is::Rgb && q.lasting > 1.05 * q.allowed) {
                 limitLed(m, i, w.add(Finding::Problem, p.id, what + " of " + p.name + " carries " + now + ". It is made for " + allowed + ".", "An LED does not limit its own current: each colour needs a resistor."), what == "Red" ? 0 : what == "Green" ? 1 : 2);
@@ -539,14 +579,23 @@ int calledInVain(const Computer& c) {
     return -1;
 }
 
-// A module that has VCC and GND, and does not run all the same.
+// The two pins of a module's supply.
+struct Rails {
+    int plus, minus;
+    explicit Rails(const Part& p) : plus(p.kind().pin("VCC")), minus(p.kind().pin("GND")) {
+        if (plus < 0) plus = p.kind().pin("VDD");
+        if (minus < 0) minus = p.kind().pin("VSS");
+    }
+};
+// A module that has a supply, and does not run all the same.
 void asleep(const Map& m, int i, Writer& w) {
-    const Part&  p     = m.part(i);
-    const int    vcc   = p.kind().pin("VCC"), gnd = p.kind().pin("GND");
-    const double volts = m.l.volts(i, vcc) - m.l.volts(i, gnd);
-    if (m.l.time() > 1e-3 && !m.loose(i, vcc) && !m.loose(i, gnd))
-        w.add(Finding::Problem, p.id, p.name + " does not run: it has " + showValue(volts, "V", 3) + " between VCC and GND.",
-              volts < -0.5 ? "Its supply is the wrong way round. That destroys it in a moment." : "It needs " + showValue(leastVolts(m.l.device(i)), "V", 2) + " at least. Does VCC lead to the supply, and GND to ground?");
+    const Part&       p = m.part(i);
+    const Rails       r(p);
+    const std::string plus = p.kind().pins[static_cast<size_t>(r.plus)].name, minus = p.kind().pins[static_cast<size_t>(r.minus)].name;
+    const double      volts = m.l.volts(i, r.plus) - m.l.volts(i, r.minus);
+    if (m.l.time() > 1e-3 && !m.loose(i, r.plus) && !m.loose(i, r.minus))
+        w.add(Finding::Problem, p.id, p.name + " does not run: it has " + showValue(volts, "V", 3) + " between " + plus + " and " + minus + ".",
+              volts < -0.5 ? "Its supply is the wrong way round. That destroys it in a moment." : "It needs " + showValue(leastVolts(m.l.device(i)), "V", 2) + " at least. Does " + plus + " lead to the supply, and " + minus + " to ground?");
 }
 
 void buses(const Map& m, Writer& w) {
@@ -880,7 +929,7 @@ void modules(const Map& m, Writer& w) {
         const Part&     p    = m.part(i);
         const Listener* chip = dynamic_cast<const Listener*>(l.device(i));
         if ((!isModule(p.is) && p.is != Is::Pir) || !chip || l.device(i)->burnt) continue;
-        const int vcc = p.kind().pin("VCC"), gnd = p.kind().pin("GND");
+        const int vcc = Rails(p).plus, gnd = Rails(p).minus;
         if (m.loose(i, vcc) || m.loose(i, gnd)) continue;
         int computer = -1;  // the one that talks to it
         for (size_t c = 0; c < m.s.parts.size() && computer < 0; ++c) {
@@ -956,6 +1005,122 @@ void modules(const Map& m, Writer& w) {
                                    "The sensor and the computer can only pull the wire down. A resistor from it to the supply lifts it again: 4.7 k" + std::string(kOhmSign) + " is usual.");
         const double usual = p.kind().fields[static_cast<size_t>(p.kind().field("pull"))].start;
         f.fix = Finding::Set, f.key = "pull", f.value = usual, f.offer = "Switch on the pull-up of " + p.name;
+    }
+}
+
+// ---- Text displays ---------------------------------------------------------------------------------------------------------------------
+// The bare one stays empty for so many reasons that it gets a chapter of its own: nobody tells it anything, over other pins than
+// its own, or too early; or it has everything, and the glass does not show it.
+// Does the program name other pins than those that its wires lead to? 'c' is the computer.
+bool otherPins(const Map& m, int i, int c, Writer& w) {
+    static const char* const kWires[11] = {"D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "RS", "E", "RW"};
+    const Part&  p = m.part(i);
+    const Board& b = boardOf(m.part(c).is);
+    // The pin of the computer that a wire of the display leads to, or -1.
+    int leads[11];
+    for (int k = 0; k < 11; ++k) {
+        const int pin = p.kind().pin(kWires[k]);
+        leads[k]      = -1;
+        if (m.loose(i, pin) || m.feeds(m.net(i, pin))) continue;
+        for (int net : m.reach(m.net(i, pin)))
+            for (const Tap& t : m.on(net))
+                if (t.part == c && b.pins[static_cast<size_t>(t.pin)].gpio >= 0) leads[k] = b.pins[static_cast<size_t>(t.pin)].gpio;
+    }
+    const std::array<int, 11>* best = nullptr;  // (a program may have several displays: the one that fits most is meant)
+    int                        most = 0;
+    for (const std::array<int, 11>& q : m.l.computer(c)->displays()) {
+        int fits = 0;
+        for (int k = 0; k < 11; ++k) fits += q[static_cast<size_t>(k)] >= 0 && std::find(leads, leads + 11, q[static_cast<size_t>(k)]) != leads + 11;
+        if (fits > most) most = fits, best = &q;
+    }
+    if (!best) return false;
+    std::string text;
+    int         wrong = 0;
+    for (int k : {8, 9, 4, 5, 6, 7, 0, 1, 2, 3}) {
+        const int says = (*best)[static_cast<size_t>(k)];
+        if (says < 0 || says == leads[k] || ++wrong > 3) continue;
+        const int  at   = b.pinOf(says);
+        const auto name = [&](int pin) { return std::string(b.pins[static_cast<size_t>(pin)].name); };
+        text += std::string(kWires[k]) + (leads[k] < 0 ? " does not lead to a pin of " + m.part(c).name : " leads to " + name(b.pinOf(leads[k]))) + ", the program uses " + (at < 0 ? std::to_string(says) : name(at)) + " for it. ";
+    }
+    if (!wrong) return false;
+    w.add(Finding::Problem, p.id, "The program takes other pins for " + p.name + " than its wires do.", text + "Change the wires, or the numbers in the program.");
+    return true;
+}
+void letters(const Map& m, Writer& w) {
+    const Live& l = m.l;
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int        i = static_cast<int>(k);
+        const Part&      p = m.part(i);
+        const TextPanel* t = dynamic_cast<const TextPanel*>(l.device(i));
+        if (!t || l.device(i)->burnt || !m.wired(i)) continue;
+        const Letters&            chip  = t->chip();
+        const TextPanel::Contrast c     = t->contrast();
+        const Rails               r(p);
+        const double              volts = l.volts(i, r.plus) - l.volts(i, r.minus);
+        const bool                bare  = p.is == Is::Lcd16;
+        if (bare && l.volts(i, p.kind().pin("K")) - l.volts(i, p.kind().pin("A")) > 1.0)
+            w.add(Finding::Warning, p.id, "The light of " + p.name + " is the wrong way round.", "A belongs to the plus, K to ground: it is an LED, and the other way round no current flows.");
+        if (!dynamic_cast<const Listener*>(l.device(i))->ready()) continue;  // (that has been said already)
+        int computer = -1;
+        for (size_t q = 0; q < m.s.parts.size() && computer < 0 && bare; ++q) {
+            const std::vector<int>& mates = l.partners(static_cast<int>(q));
+            if (std::find(mates.begin(), mates.end(), i) != mates.end() && l.computer(static_cast<int>(q))->on()) computer = static_cast<int>(q);
+        }
+        if (computer >= 0) {
+            const Part& b  = m.part(computer);
+            const int   rw = p.kind().pin("RW");
+            const bool  waits = !m.loose(i, rw) && l.volts(i, rw) - l.volts(i, r.minus) > 0.33 * volts, fits = !otherPins(m, i, computer, w);
+            if (!m.loose(i, rw) && !m.feeds(m.net(i, rw)) && volts > boardOf(b.is).logic + 0.5)
+                w.add(Finding::Warning, p.id, p.name + " can answer " + b.name + " with " + showValue(volts, "V", 2) + ". " + b.name + " is made for " + showValue(boardOf(b.is).logic, "V", 2) + ".", "As soon as RW is high, D0 to D7 drive the pins of the computer. Nearly every program only writes: RW belongs to ground.");
+            else if (waits && chip.taken() == 0)
+                w.add(Finding::Problem, p.id, "RW of " + p.name + " is high: it waits for somebody to read from it, and takes nothing in.", "Nearly every program only writes: RW belongs to ground.");
+            else if (fits && !waits && chip.taken() == 0 && l.time() > 1.0 && l.computer(computer)->mistake().text.empty())
+                w.add(Finding::Warning, p.id, chip.early() ? "Everything came too early for " + p.name + "." : "Nothing has come to " + p.name + " yet.",
+                      chip.early() ? "When its supply comes, it needs 10 ms to set itself up, and takes nothing in meanwhile: a program has to wait so long." : "It takes something in whenever E goes down, and that has not happened. Does the program use the pins that its wires lead to?");
+            else if (fits && chip.taken() > 0 && !chip.on() && l.time() > 1.0)
+                w.add(Finding::Note, p.id, "Something has come to " + p.name + ", but nobody has switched it on.", "Libraries do that when the display is set up: lcd.begin(16, 2) in a sketch. Are D4 to D7 in the same order on both sides?");
+        }
+        if (chip.missed() > 0) {
+            const std::string n = std::to_string(chip.missed());
+            w.add(Finding::Warning, p.id, chip.missed() == 1 ? "Once " + p.name + " was still busy when the next byte came." : n + " times " + p.name + " was still busy when the next byte came.",
+                  "It does not take such a byte. Most things take it 37 \xC2\xB5s, and clearing it 1.5 ms: so long a program has to wait.");
+        }
+        if (!chip.on() || (bare && m.loose(i, p.kind().pin("V0")))) continue;
+        if (!chip.two()) {
+            w.add(Finding::Note, p.id, "The program drives only one line of " + p.name + ".", "It has to say how many there are: lcd.begin(16, 2) in a sketch. In the other ones nothing can be seen, and around the letters of the first one all the dots show.");
+        } else if (c.on < 0.3 || c.off > 0.5) {
+            const auto        reads = [&](double v) { const TextPanel::Contrast then = t->contrastAt(std::max(0.0, v)); return then.on >= 0.3 && then.off <= 0.5; };
+            const bool        pale = c.on < 0.3, enough = !pale || reads(std::min(volts, c.best));  // (with V0 at ground its glass has the whole supply)
+            const std::string now = showValue(c.volts, "V", 2), best = showValue(c.best, "V", 2), plus = p.kind().pins[static_cast<size_t>(r.plus)].name;
+            std::string       why = "It is read best at " + best + (std::fabs(c.best - c.usual) > 0.15 ? " in this air. " : ". ");
+            if (!enough && volts < 4.5) why += "That is more than its supply gives: connect " + plus + " to 5 V." + (bare ? " Its data pins understand 3.3 V all the same." : "");
+            else if (!enough) why += "In such a cold that is more than its supply gives." + (bare ? " V0 may be below ground, though: " + showValue(volts - c.best, "V", 2) + " there would do it." : std::string(" The little screw on its back does not help then."));
+            else why += !bare ? "The little screw on its back sets that." : std::string("It is what lies between VDD and V0: ") + (pale ? "V0 has to get closer to ground." : "V0 has to be higher.");
+            Finding& f = w.add(Finding::Warning, p.id, (pale ? "The letters of " : "Not only the letters of ") + p.name + (pale ? " can hardly be seen: its glass has only " : " show, but all of its dots: its glass has ") + now + ".", why);
+            if (!bare && enough) {
+                f.fix = Finding::Set, f.key = "contrast", f.value = std::round(100.0 * screwFor(c.best / std::max(volts, 1.0)));
+                f.offer = f.value == 50.0 ? "Turn the screw to the middle" : "Turn the screw to " + showValue(f.value, "%", 3, true);
+            }
+            for (const Tap& q : bare && enough ? m.on(m.net(i, p.kind().pin("V0"))) : std::vector<Tap>{}) {
+                const Part& pot = m.part(q.part);
+                if (pot.is != Is::Pot || q.pin != pot.kind().pin("wiper") || m.loose(q.part, 0) || m.loose(q.part, 1)) continue;
+                // Where does its slider have to be? (The ladder inside the display pulls V0 up.)
+                const double a = l.volts(q.part, 0) - l.volts(i, r.minus), z = l.volts(q.part, 1) - l.volts(i, r.minus), want = volts - c.best, whole = pot.get("ohms");
+                auto         gives = [&](double turn) {
+                    const double x = 1.0 / std::max(1.0, turn * whole), y = 1.0 / std::max(1.0, (1.0 - turn) * whole), up = 1.0 / kLadder;
+                    return (a * x + z * y + volts * up) / (x + y + up);
+                };
+                double low = 0.0, high = 1.0;
+                if ((gives(0.0) - want) * (gives(1.0) - want) > 0.0) low = high = std::fabs(gives(0.0) - want) < std::fabs(gives(1.0) - want) ? 0.0 : 1.0;  // (as close as it gets)
+                for (int round = 0; round < 40 && low < high; ++round) {
+                    const double half = 0.5 * (low + high);
+                    ((gives(half) - want) * (gives(low) - want) > 0.0 ? low : high) = half;
+                }
+                if (!reads(volts - gives(high))) continue;
+                f.fix = Finding::Set, f.other = pot.id, f.key = "turn", f.value = std::round(100.0 * high), f.offer = "Turn " + pot.name + " to " + showValue(f.value, "%", 3, true);
+            }
+        }
     }
 }
 
@@ -1434,7 +1599,7 @@ std::vector<Finding> review(const Live& l) {
     drawing(m, w);
     cameras(m, w);
     buses(m, w);
-    if (l.error().empty() || l.time() > 0.0) modules(m, w), controls(m, w), talks(m, w), radios(m, w);
+    if (l.error().empty() || l.time() > 0.0) modules(m, w), letters(m, w), controls(m, w), talks(m, w), radios(m, w);
     std::stable_sort(w.all.begin(), w.all.end(), [](const Finding& a, const Finding& b) { return a.level > b.level; });
     return std::move(w.all);
 }

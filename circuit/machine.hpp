@@ -964,6 +964,7 @@ const std::vector<Book>& signalBooks();   // books_signals.cpp
 const std::vector<Book>& wireBooks();     // books_wires.cpp
 const std::vector<Book>& boardBooks();    // books_board.cpp
 const std::vector<Book>& controlBooks();  // books_controls.cpp
+const std::vector<Book>& letterBooks();   // books_letters.cpp
 const std::vector<Book>& colourBooks();   // books_colour.cpp
 const std::vector<Book>& taskBooks();     // books_tasks.cpp
 const std::vector<Book>& espBooks();      // books_esp.cpp

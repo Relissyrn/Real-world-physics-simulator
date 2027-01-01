@@ -108,12 +108,30 @@ std::vector<Kind> moduleKinds() {
                   {"size", "Size", "", 0.0, 1.0, 0.0, sChoice, true, "", "128 x 64|128 x 32"},
                   address("0x3C|0x3D"), pullUps(4700.0)}, {},
                  "Each dot lights by itself. It has a memory of a kilobyte for them, which a program fills over the bus; before that it shows whatever happens to be in there. Libraries: ssd1306 (MicroPython), Adafruit_SSD1306 (Arduino), luma.oled or adafruit_ssd1306 (Raspberry Pi)."});
-    k.push_back({Is::TextLcd, "lcd", "Text display", "HD44780, two or four lines", "U", gDisplay, {{"VCC", -12, -1}, {"GND", -12, -3}, {"SCL", -12, 3}, {"SDA", -12, 1}}, -11.0f, -4.6f, 11.0f, 4.6f,
+    k.push_back({Is::TextLcd, "lcd", "Text display", "1602 or 2004, on two wires", "U", gDisplay, {{"VCC", -12, -1}, {"GND", -12, -3}, {"SCL", -12, 3}, {"SDA", -12, 1}}, -11.0f, -4.6f, 11.0f, 4.6f,
                  {{"size", "Size", "", 0.0, 1.0, 0.0, sChoice, true, "", "16 x 2|20 x 4"},
-                  {"contrast", "Contrast", "%", 0.0, 100.0, 50.0, sLinear, true, "The little screw on its back. Too little and there is nothing to be read, too much and all places turn dark."},
+                  {"contrast", "Contrast", "%", 0.0, 100.0, 50.0, sLinear, true, "The little screw on its back. Too little and there is nothing to be read, too much and all of its dots show."},
                   {"colour", "Colour", "", 0.0, 1.0, 0.0, sChoice, true, "", "White on blue|Black on green"},
                   address("0x27|0x3F"), pullUps(4700.0)}, {},
-                 "Knows its letters by itself. A second chip on its back, a PCF8574, needs just two wires instead of ten. It runs on 5 V, and so pulls the bus up to 5 V: more than the pins of a Raspberry Pi, a Pico or an ESP32 are made for. Libraries: LiquidCrystal_I2C (Arduino), RPLCD (Raspberry Pi), pico_i2c_lcd (MicroPython)."});
+                 "Knows its letters by itself. Its chip is an HD44780. A second one on its back, a PCF8574, needs just two wires instead of ten. It runs on 5 V, and so pulls the bus up to 5 V: more than the pins of a Raspberry Pi, a Pico or an ESP32 are made for. Libraries: LiquidCrystal_I2C (Arduino), RPLCD (Raspberry Pi), pico_i2c_lcd (MicroPython)."});
+    std::vector<Pin> sixteen;
+    for (const char* n : {"VSS", "VDD", "V0", "RS", "RW", "E", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "A", "K"}) sixteen.push_back({n, static_cast<int>(sixteen.size()) - 8, -7});
+    const auto sheets = [](double colour, double glass, double light, double volts, double amps) {
+        return std::vector<std::pair<const char*, double>>{{"size", 0.0}, {"colour", colour}, {"glass", glass}, {"light", light}, {"volts", volts}, {"amps", amps}};
+    };
+    k.push_back({Is::Lcd16, "lcd16", "Text display, 16 pins", "LCD 1602A or 2004A: HD44780", "U", gDisplay, sixteen, -11.0f, -6.0f, 11.0f, 5.0f,
+                 {{"size", "Size", "", 0.0, 1.0, 0.0, sChoice, true, "", "16 x 2|20 x 4"},
+                  {"colour", "Colour", "", 0.0, 1.0, 0.0, sChoice, true, "", "White on blue|Black on green"},
+                  {"glass", "Glass made for", "V", 3.0, 5.0, 4.5, sLinear, false, "The voltage between VDD and V0 at which one reads it best, at 25 \xC2\xB0" "C. In the cold it needs more, in the heat less."},
+                  {"light", "Resistor of its light", kOhm, 0.0, 1000.0, 100.0, sLogZero, true, "On its board, before A. Without one the light needs a resistor of yours: it is an LED."},
+                  {"volts", "Light's voltage", "V", 1.8, 6.0, 3.1, sLinear, false, "Between A and K at its usual current, without the resistor."},
+                  {"amps", "Light's current", "A", 1e-3, 0.3, 0.02, sLog, false, "At which it is as bright as its maker wants it. At several times as much it burns out."}},
+                 {{"1602A, blue", "100 \xCE\xA9 for its light", sheets(0.0, 4.5, 100.0, 3.1, 0.02)},
+                  {"Winstar WH1602B", "blue; no resistor", sheets(0.0, 3.7, 0.0, 3.5, 0.032)},
+                  {"Newhaven NHD-0216K1Z", "blue; 47 \xCE\xA9", sheets(0.0, 3.7, 47.0, 3.5, 0.032)},
+                  {"Sunlike SD1602H", "green; no resistor", sheets(1.0, 4.5, 0.0, 4.1, 0.04)}},
+                 "The display alone, without a second chip on its back. RS tells letters from commands, and the moment E goes down it takes what is at its data pins: eight bits at once, or two times four if only D4 to D7 are connected. RW belongs at ground unless a program reads from it. "
+                 "V0 sets the contrast: give it the slider of a potentiometer between 5 V and ground. A and K are the light behind the glass. Libraries: LiquidCrystal (Arduino), RPLCD or adafruit_character_lcd (Raspberry Pi), gpio_lcd (MicroPython)."});
     // ---- Sensors
     k.push_back({Is::Climate, "climate", "Climate", "BME280: warmth, humidity, air pressure", "U", gModule, pinsOf(-4, -3, 2, {"VCC", "GND", "SCL", "SDA"}), -3.0f, -4.0f, 3.0f, 4.0f,
                  {{"celsius", "Temperature", kCelsius, -40.0, 85.0, 21.5, sLinear, true, "Where the sensor is. With Shift, the wheel over the part changes it."},
@@ -276,7 +294,8 @@ const struct {
     {Is::Regulator, "ldo 7805"}, {Is::FlipFlop, "latch counter logic"}, {Is::Bridge, "h-bridge l298"}, {Is::Adc, "adc analog spi"}, {Is::Lamp, "bulb light"}, {Is::Motor, "fan"},
     {Is::Buzzer, "sound tone"}, {Is::Speaker, "sound tone"}, {Is::Ultrasonic, "sonar range sensor"}, {Is::Line, "cable coax"},
     {Is::Pi5, "linux python spi i2c wifi wi-fi"}, {Is::Pi4, "linux python spi i2c wifi wi-fi"}, {Is::PiZero, "linux python spi i2c wifi wi-fi"}, {Is::Pico, "rp2040 rp2350 micropython mcu"}, {Is::PicoW, "rp2040 rp2350 micropython mcu wifi wi-fi wlan network cyw43"}, {Is::Uno, "atmega328 mcu microcontroller"},
-    {Is::Nano, "atmega328 mcu microcontroller"}, {Is::Esp32, "micropython mcu microcontroller wifi wi-fi wlan network"}, {Is::EspCam, "micropython mcu microcontroller ov2640 picture photo wifi wi-fi"}, {Is::Oled, "screen i2c"}, {Is::TextLcd, "lcd screen i2c 1602 2004"},
+    {Is::Nano, "atmega328 mcu microcontroller"}, {Is::Esp32, "micropython mcu microcontroller wifi wi-fi wlan network"}, {Is::EspCam, "micropython mcu microcontroller ov2640 picture photo wifi wi-fi"}, {Is::Oled, "screen i2c"}, {Is::TextLcd, "lcd screen i2c 1602 2004 16x2 20x4 hd44780 pcf8574"},
+    {Is::Lcd16, "lcd screen parallel 1602 2004 16x2 20x4 hd44780 liquidcrystal"},
     {Is::Climate, "barometer hygrometer temperature i2c sensor"}, {Is::Motion, "gyroscope accelerometer imu mpu6050 i2c sensor"}, {Is::Lux, "brightness i2c sensor"},
     {Is::Clock, "rtc time date i2c"}, {Is::Volts16, "adc analog i2c"}, {Is::Power, "current voltage i2c sensor"}, {Is::Dac12, "dac analog i2c"}, {Is::Expander, "gpio port i2c"},
     {Is::Servos16, "pwm i2c"}, {Is::Memory, "eeprom i2c"}, {Is::Gps, "satellite position nmea serial uart sensor"}, {Is::Damp, "humidity temperature hygrometer sensor"},

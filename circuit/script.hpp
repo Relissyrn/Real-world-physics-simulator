@@ -23,6 +23,7 @@
 
 #include "files.hpp"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -127,6 +128,8 @@ public:
     virtual Inbox* heard(int port) { return (void)port, nullptr; }
     virtual bool   wired(int gpio) const { return (void)gpio, false; }        // something is connected to this pin
     virtual void   spoke(Spoken what) { (void)what; }
+    // A library says which pins it takes for the wires of a text display, as Listener::lead counts them; -1: none.
+    virtual void   displays(const std::array<int, 11>& wires) { (void)wires; }
     // The computer starts anew, as after its reset button.
     virtual void   reboot(double at) { (void)at; }
     // Why the program runs, and what a small board still knows after a restart, as long as it has electricity.

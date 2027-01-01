@@ -31,7 +31,7 @@ public:
     virtual ~Listener() = default;
     virtual bool ready() const = 0;                         // it has power
     virtual bool talks() const { return true; }             // false: it only has pins that are high or low
-    virtual char speaks() const { return 0; }               // 'I' I²C, 'S' SPI, 'L' the pulses of a string of lights; else it needs to see every edge
+    virtual char speaks() const { return 0; }               // 'I' I²C, 'S' SPI, 'L' the pulses of a string of lights, 'T' it only looks when one wire goes down; else it needs to see every edge
     virtual bool atOnce(size_t bytes) const { return (void)bytes, true; }  // nobody outside would see it if so many bytes came in one go
     // ---- I²C
     virtual bool answers(int address, bool reads) const { return (void)address, (void)reads, false; }              // it has this address
@@ -47,6 +47,9 @@ public:
     virtual bool replies() const { return false; }           // a computer wants to know what comes out
     // ---- A wire that only goes there: a serial port's bytes, the colours of a string of LEDs
     virtual void hears(int byte, double t) { (void)byte, (void)t; }
+    // ---- Many wires side by side (a text display): 0 to 7 carry data, 8 says what they mean, 9 goes down when they are to be
+    // read, and as long as 10 is high nothing goes in. It hears the levels of the first nine, and notes them in the hub.
+    virtual int  lead(int pin) const { return (void)pin, -1; }  // which of them a pin is
     virtual std::string puzzled() const { return {}; }       // why nothing comes of what a computer sends
 
     double told  = -1.0;  // s: when a computer last sent it something that it understood, or had something from it

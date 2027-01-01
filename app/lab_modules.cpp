@@ -17,6 +17,7 @@ CardLook lookOf(ckt::Is is) {
     switch (is) {
         case ckt::Is::Oled: return {0x14315E, L"SSD1306", 6.45f, -4.45f};
         case ckt::Is::TextLcd: return {0x1B6B3F, L"HD44780", 10.45f, -4.17f};
+        case ckt::Is::Lcd16: return {0x1B6B3F, L"HD44780", 10.3f, 4.25f};
         case ckt::Is::Climate: return {0x5A2E83, L"BME280", 2.5f, -3.5f};
         case ckt::Is::Motion: return {0x1B4B91, L"MPU-6050", 3.5f, -5.5f};
         case ckt::Is::Lux: return {0x1F5C8F, L"BH1750", 2.5f, -4.5f};
@@ -42,13 +43,18 @@ CardLook lookOf(ckt::Is is) {
     }
 }
 
-// An LCD's window, the places// An LCD's window, the places of its letters, and its darkest dots: with the light behind them, and without.
+// An LCD's window, the places of its letters, and its darkest dots: without the light behind them, and with it. (light: a share of
+// what it is made for. The eye takes a third of it for more than two thirds.)
 struct Glass {
     uint32_t window, place, dot;
 };
-Glass glassOf(bool green, bool lit) {
-    if (green) return lit ? Glass{0xA9C726, 0xA1BE20, 0x18250A} : Glass{0x77864B, 0x717F46, 0x27300F};
-    return lit ? Glass{0x2145C6, 0x274DD0, 0xF3F8FF} : Glass{0x0C1632, 0x0E1A3A, 0x33456F};
+constexpr int kLit = 32;  // so many steps its brightness has
+int   litOf(double light) { return static_cast<int>(std::lround(kLit * std::cbrt(std::clamp(light, 0.0, 1.0)))); }
+Glass glassOf(bool green, int lit) {
+    static const Glass kDark[2] = {{0x0C1632, 0x0E1A3A, 0x33456F}, {0x77864B, 0x717F46, 0x27300F}}, kBright[2] = {{0x2145C6, 0x274DD0, 0xF3F8FF}, {0xA9C726, 0xA1BE20, 0x18250A}};
+    const Glass &a = kDark[green ? 1 : 0], &b = kBright[green ? 1 : 0];
+    const double t = static_cast<double>(lit) / kLit;
+    return {blend(a.window, b.window, t), blend(a.place, b.place, t), blend(a.dot, b.dot, t)};
 }
 constexpr uint32_t kOledPaper = 0x05070A, kOledInks[3] = {0xE9F3FF, 0x46BDFF, 0xFFDF45};  // white, blue, yellow
 
@@ -61,26 +67,27 @@ void Lab::drawScreen(const Pen& pen, const ckt::Part& p, const ckt::Screen& s, f
     if (p.flip) x1 = -std::exchange(x0, -x1);  // (a board seen from its other side still has letters that can be read)
     D2D1_MATRIX_3X2_F was;
     a_.dc_->GetTransform(&was);
-    const bool  letters = p.is == ckt::Is::TextLcd, green = letters && p.get("colour") > 0.5, lit = s.back > 0.5, leds = p.is == ckt::Is::Matrix || p.is == ckt::Is::Banner;
+    const bool  letters = p.is == ckt::Is::TextLcd || p.is == ckt::Is::Lcd16, green = letters && p.get("colour") > 0.5, leds = p.is == ckt::Is::Matrix || p.is == ckt::Is::Banner;
+    const int   lit  = litOf(p.is == ckt::Is::Lcd16 ? live_.seenLight(livePart(p.id)) : s.back);
     const float dot  = (x1 - x0) * kStep * std::hypot(was._11, was._12) * a_.dpi_ / 96.0f / static_cast<float>(s.w);
-    const int   cell = std::clamp(static_cast<int>(std::ceil(dot - 0.05f)), 1, leds ? 20 : 6), look = static_cast<int>(p.get("colour")) * 2 + (lit ? 1 : 0), w = s.w * cell, h = s.h * cell;
+    const int   cell = std::clamp(static_cast<int>(std::ceil(dot - 0.05f)), 1, leds ? 20 : 6), shade = static_cast<int>(p.get("colour")), look = shade * (kLit + 1) + lit, w = s.w * cell, h = s.h * cell;
     Shown&      q    = screens_[p.id];
     q.frame          = screenFrame_;
     if (!q.bitmap || q.cell != cell || q.picture != s.changed || q.look != look) {
         // The colours of all brightnesses, for the strip at the top and for the rest.
         uint32_t    inks[2][256];
         const Glass glass = glassOf(green, lit);
-        const int   strip = !letters && look / 2 == 2 ? 16 : 0;
+        const int   strip = !letters && shade == 2 ? 16 : 0;
         for (int v = 0; v < 256; ++v) {
             const double t = v / 255.0;
             inks[0][v]     = 0xFF000000u | (letters ? blend(glass.place, glass.dot, t) : blend(kOledPaper, kOledInks[2], t));
-            inks[1][v]     = letters ? inks[0][v] : 0xFF000000u | blend(kOledPaper, kOledInks[look / 2 == 0 ? 0 : 1], t);
+            inks[1][v]     = letters ? inks[0][v] : 0xFF000000u | blend(kOledPaper, kOledInks[shade == 0 ? 0 : 1], t);
         }
         const uint32_t gap = 0xFF000000u | (leds ? kLedPaper : letters ? glass.window : kOledPaper);
         pixels_.assign(static_cast<size_t>(w * h), gap);
         const int wide = cell >= 3 && !s.colour ? cell - 1 : cell;
         if (leds) {  // round ones: how much of each pixel does one cover?
-            const uint32_t lamp = kLedInks[std::clamp(look / 2, 0, 3)];
+            const uint32_t lamp = kLedInks[std::clamp(shade, 0, 3)];
             double         cover[20 * 20];
             for (int k = 0; k < cell * cell; ++k) cover[k] = cell < 3 ? 1.0 : std::clamp(0.44 * cell + 0.5 - std::hypot(k % cell + 0.5 - 0.5 * cell, k / cell + 0.5 - 0.5 * cell), 0.0, 1.0);
             for (int y = 0; y < s.h; ++y)
@@ -125,11 +132,12 @@ void Lab::drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bo
     const uint32_t       print = p.is == ckt::Is::Pendulum && theme::light ? 0x1F2328 : 0xFFFFFF;  // (its board is pale there)
     const Colour         white = paint(print, 0.92f), dim = paint(print, 0.5f), gold = paint(0xD0A85C);
     const uint32_t       bright = 0xFFC14D;
-    const int            ground = k.pin("GND");
+    const bool           wide   = p.is == ckt::Is::Lcd16;  // (sixteen pins side by side, with names of their own)
+    const int            ground = k.pin(wide ? "VSS" : "GND");
     auto                 loose  = [&](size_t i) { return live < 0 || live_.nets().loose[static_cast<size_t>(live)][i]; };
     auto                 volts  = [&](size_t i) { return live < 0 ? 0.0 : live_.volts(live, static_cast<int>(i)) - (ground < 0 ? 0.0 : live_.volts(live, ground)); };
     // From here on a pin is high: half of what the board gets. (What hands work may have no supply; and not each of its pins knows only two levels.)
-    double half = hand ? 1.5 : 0.5 * volts(0);
+    double half = hand ? 1.5 : 0.5 * volts(wide ? 1 : 0);
     for (const char* plus : {"+", "VDD"})
         if (const int i = hand ? k.pin(plus) : -1; i >= 0 && !loose(static_cast<size_t>(i))) half = std::max(1.0, 0.5 * volts(static_cast<size_t>(i)));
     auto tellsLevel = [&](const std::string& name) {
@@ -137,6 +145,7 @@ void Lab::drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bo
             case Is::Joystick: return name == "SW";
             case Is::Uln2003: return name[0] == 'I';
             case Is::A4988: return name[0] != '1' && name[0] != '2';
+            case Is::Lcd16: return name != "V0" && name != "A";
             default: return name != "VIN+" && name != "VIN-";
         }
     };
@@ -156,7 +165,7 @@ void Lab::drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bo
             continue;
         }
         const bool out = (p.is == Is::Expander && i >= 5) || (p.is == Is::Servos16 && i >= 6);
-        if (name == "GND") {
+        if (name == "GND" || name == "VSS" || name == "K") {
             pen.disc(x, y, 0.27f, paint(0x0A0C0F)), pen.ring(x, y, 0.27f, gold, kFine);
         } else if (name == "VCC" || name == "V+" || name == "+" || name == "+5V" || name == "VDD" || name == "VMOT") {
             const bool there = volts(i) > 1.5;
@@ -172,7 +181,8 @@ void Lab::drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bo
         }
         const std::wstring word = pinWord(name);
         const Colour       tone = loose(i) && live >= 0 ? dim : white;
-        if (p.is == Is::Tft) pen.label(word, x, y + 0.72f, 0, kFontPin, tone);
+        if (wide) pen.label(word, x, y + 0.5f, 1, kFontPin, tone, true);
+        else if (p.is == Is::Tft) pen.label(word, x, y + 0.72f, 0, kFontPin, tone);
         else if (py > k.y1) pen.label(word, x, y - 0.72f, 0, kFontPin, tone);
         else if (py < k.y0) name == "GND" ? pen.label(word, x - 0.42f, y, -1, kFontPin, tone) : pen.label(word, x + 0.42f, y, 1, kFontPin, tone);  // (they stand close)
         else pen.label(word, px < k.x0 ? x + 0.45f : x - 0.45f, y, px < k.x0 ? 1 : -1, kFontPin, tone);
@@ -242,22 +252,28 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
             pen.label(look.chip, -6.55f, 4.08f, 1, kFontPin, soft), pen.label(address, 6.55f, 4.08f, -1, kFontPin, white);
             break;
         }
-        case Is::TextLcd: {
+        case Is::TextLcd:
+        case Is::Lcd16: {
+            // The bare one's glass is in the middle, below its pins; the other's pins are at the left.
+            const bool         bare  = p.is == Is::Lcd16;
+            const float        x     = bare ? 0.0f : 1.1f, y = bare ? 0.6f : 0.0f;
             const ckt::Screen* s     = d ? d->screen() : nullptr;
-            const Glass        glass = glassOf(p.get("colour") > 0.5, s ? s->back > 0.5 : tiny);
-            pen.box(-8.45f, -3.75f, 10.65f, 3.75f, 3.0f, paint(0x15181C), paint(0x000000, 0.6f), 1.2f);
-            pen.box(-7.95f, -3.1f, 10.15f, 3.1f, 1.5f, paint(glass.window), paint(0x000000, 0.7f), 1.0f);
+            const Glass        glass = glassOf(p.get("colour") > 0.5, litOf(!d ? (tiny ? 1.0 : 0.0) : bare ? live_.seenLight(live) : s->back));
+            pen.box(x - 9.55f, y - (bare ? 3.55f : 3.75f), x + 9.55f, y + (bare ? 3.2f : 3.75f), 3.0f, paint(0x15181C), paint(0x000000, 0.6f), 1.2f);
+            pen.box(x - 9.05f, y - (bare ? 3.0f : 3.1f), x + 9.05f, y + (bare ? 2.75f : 3.1f), 1.5f, paint(glass.window), paint(0x000000, 0.7f), 1.0f);
             if (s && !tiny) {
                 const float w = static_cast<float>(s->w), h = static_cast<float>(s->h), dx = std::min(17.1f / w, 5.0f / h), dy = std::min(1.14f * dx, 5.4f / h);
-                drawScreen(pen, p, *s, 1.1f - 0.5f * w * dx, -0.5f * h * dy, 1.1f + 0.5f * w * dx, 0.5f * h * dy, alpha);
+                drawScreen(pen, p, *s, x - 0.5f * w * dx, y - 0.5f * h * dy, x + 0.5f * w * dx, y + 0.5f * h * dy, alpha);
             } else if (tiny) {
+                const float left = x - 8.1f;
                 for (int i = 0; i < 13; ++i)
-                    if (i != 5) pen.box(-7.0f + 1.25f * static_cast<float>(i), -1.9f, -6.1f + 1.25f * static_cast<float>(i), -0.4f, 0.5f, paint(glass.dot, 0.9f), paint(glass.dot, 0.0f), 0.1f);
-                for (int i = 0; i < 9; ++i) pen.box(-7.0f + 1.25f * static_cast<float>(i), 0.5f, -6.1f + 1.25f * static_cast<float>(i), 2.0f, 0.5f, paint(glass.dot, 0.9f), paint(glass.dot, 0.0f), 0.1f);
+                    if (i != 5) pen.box(left + 1.25f * static_cast<float>(i), y - 1.9f, left + 0.9f + 1.25f * static_cast<float>(i), y - 0.4f, 0.5f, paint(glass.dot, 0.9f), paint(glass.dot, 0.0f), 0.1f);
+                for (int i = 0; i < 9; ++i) pen.box(left + 1.25f * static_cast<float>(i), y + 0.5f, left + 0.9f + 1.25f * static_cast<float>(i), y + 2.0f, 0.5f, paint(glass.dot, 0.9f), paint(glass.dot, 0.0f), 0.1f);
             }
             if (tiny) break;
-            if (dead) pen.label(L"no power", 1.1f, 0.0f, 0, kFontPin, amber);
-            pen.label(L"HD44780 + PCF8574", -8.3f, 4.17f, 1, kFontPin, soft), pen.label(address, 10.5f, 4.17f, -1, kFontPin, white);
+            if (dead) pen.label(L"no power", x, y, 0, kFontPin, amber);
+            pen.label(bare ? L"HD44780" : L"HD44780 + PCF8574", x - 9.4f, bare ? 4.25f : 4.17f, 1, kFontPin, soft);
+            if (!bare) pen.label(address, 10.5f, 4.17f, -1, kFontPin, white);
             break;
         }
         case Is::Climate:

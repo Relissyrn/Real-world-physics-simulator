@@ -117,9 +117,9 @@ struct Lab::Pen {
         const Point q = at(x, y);
         l.words(s, q.x, q.y, f, c, 0);
     }
-    // Words along the part's own x axis, readable however it is turned. side 1: they begin at (x, y); -1: they end there.
-    void label(const std::wstring& s, float x, float y, int side, FontId f, const Colour& c) const {
-        const Point q = at(x, y), e = at(x + 1.0f, y);
+    // Words along the part's own x axis, or down its y axis, readable however it is turned. side 1: they begin at (x, y); -1: they end there.
+    void label(const std::wstring& s, float x, float y, int side, FontId f, const Colour& c, bool down = false) const {
+        const Point q = at(x, y), e = down ? at(x, y + 1.0f) : at(x + 1.0f, y);
         if (std::fabs(e.x - q.x) > std::fabs(e.y - q.y)) return l.words(s, q.x, q.y, f, c, e.x > q.x ? side : -side);
         D2D1_MATRIX_3X2_F was;
         a.dc_->GetTransform(&was);

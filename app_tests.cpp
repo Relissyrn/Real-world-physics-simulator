@@ -1376,6 +1376,10 @@ struct AppChecks {
         std::printf("Keys, knobs and motors in the circuit lab\n");
         elsewhere([](const std::wstring&) { labHands(), labColours(); });
     }
+    static void labSixteenPins() {
+        std::printf("A text display in the circuit lab\n");
+        elsewhere([](const std::wstring&) { labLetters(); });
+    }
     // An RGB LED has the colour that its crystals mix, on the sheet and in words; without resistors it dies, and a click gives each colour its own.
     static void labColours() {
         App a;
@@ -1496,6 +1500,158 @@ struct AppChecks {
             press(a, c), run(0.1), letGo(a), run(0.2);
             if (said().find("The knob sets the saturation") == std::string::npos) bad += " its middle: " + said();
             check(bad.empty(), "a Raspberry Pi's knob picks the colour of an RGB LED", bad.substr(0, 900).c_str());
+        }
+    }
+    // The display with sixteen pins: its letters on the glass, the light behind them, and what the panel says about it and mends.
+    static void labLetters() {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for a display with sixteen pins");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {
+            const double end = l.live_.time() + seconds;
+            for (int i = 0; i < 20000 && l.live_.time() < end - 1e-9; ++i) frame(a, 1.0 / 60.0, false);
+        };
+        auto set    = [&](const char* name, const char* field, double v) { l.setField(part(a, name)->id, part(a, name)->kind().field(field), v); };
+        auto device = [&](const std::string& name) { return static_cast<const ckt::Live&>(l.live_).device(l.livePart(part(a, name.c_str())->id)); };
+        auto words  = [&](const std::string& name) {
+            std::string t = device(name)->screen()->words;
+            std::replace(t.begin(), t.end(), '\n', '|');
+            return t;
+        };
+        // How light the picture is where its dots are: those that are on and those that are off, and how many look like the other kind.
+        struct Glass {
+            double on = 0.0, off = 0.0;
+            int    wrong = 0, lit = 0;
+        };
+        auto glass = [&](const std::string& name, double over = 0.5) {
+            const ckt::Part&           p = *part(a, name.c_str());
+            const ckt::Screen&         s = *device(name)->screen();
+            const std::vector<uint8_t> dots = pixels(a);
+            const size_t               wide = a.target_->GetPixelSize().width;
+            const float                step = 0.18f, high = 0.2052f;
+            std::vector<double>        all;
+            std::vector<char>          is;
+            Glass                      g;
+            int                        none = 0;
+            for (int y = 0; y < s.h; ++y)
+                for (int x = 0; x < s.w; ++x) {
+                    if (x % 6 == 5 || y % 9 == 8) continue;
+                    Point q{step * (static_cast<float>(x) + 0.4f - 0.5f * static_cast<float>(s.w)), 0.6f + high * (static_cast<float>(y) + 0.4f - 0.5f * static_cast<float>(s.h))};
+                    for (int i = 0; i < (p.turn & 3); ++i) q = {-q.y, q.x};
+                    const Point  w = l.toWindow(static_cast<float>(p.at.x) + q.x, static_cast<float>(p.at.y) + q.y);
+                    const size_t i = (static_cast<size_t>(w.y) * wide + static_cast<size_t>(w.x)) * 4;
+                    all.push_back(i + 2 < dots.size() ? (dots[i] + dots[i + 1] + dots[i + 2]) / 3.0 : 0.0), is.push_back(s.dots[static_cast<size_t>(y) * static_cast<size_t>(s.w) + static_cast<size_t>(x)] > 255.0 * over);
+                    if (is.back()) g.on += all.back(), ++g.lit;
+                    else g.off += all.back(), ++none;
+                }
+            g.on /= std::max(1, g.lit), g.off /= std::max(1, none);
+            for (size_t k = 0; k < all.size(); ++k) g.wrong += std::fabs(all[k] - (is[k] ? g.on : g.off)) > std::fabs(all[k] - (is[k] ? g.off : g.on));
+            return g;
+        };
+        auto says = [&](const char* name, const std::string& want) {  // the panel, whose readings are renewed five times a second by the clock on the wall
+            std::string side;
+            l.picked_ = {part(a, name)->id};
+            for (int i = 0; i < 60; ++i, Sleep(10)) {
+                frame(a), side = wordsOn(a.overlayLayer_, l.side_);
+                if (side.find(want) != std::string::npos) return std::string();
+            }
+            return " the panel does not say '" + want + "': " + side.substr(0, 400) + ";";
+        };
+        auto mended = [&](const char* name, const std::string& offer) {  // the button with these words is pressed
+            l.picked_ = {part(a, name)->id};
+            for (int i = 0; i < 100; ++i, Sleep(10)) {
+                frame(a);
+                for (size_t k = 0; k < l.findings_.size(); ++k)
+                    if (l.findings_[k].part == part(a, name)->id && l.findings_[k].offer.find(offer) == 0) return clickWidget(a, Lab::wFinding, static_cast<int>(k), 1);
+            }
+            return false;
+        };
+        // Blue and green ones, turned and mirrored in all ways, at the same wires of one Uno. Each dot is where it belongs.
+        {
+            std::string bad;
+            for (int half = 0; half < 2; ++half) {
+                ckt::Draft d("Eight ways", "");
+                ckt::Part& p = d.put(ckt::Is::Uno, "PC1", 0, 0);
+                p.text = "#include <LiquidCrystal.h>\nLiquidCrystal lcd(12, 11, 5, 4, 3, 2);\nvoid setup() { lcd.begin(16, 2); lcd.print(\"Hello, way up!\"); lcd.setCursor(0, 1); lcd.print(\"gjpqy 0123456789\"); }\nvoid loop() {}\n";
+                auto join = [&](const std::string& pin, const std::string& net) {
+                    ckt::Spot at;
+                    if (!d.sheet.pinAt(pin, at)) bad += " there is no pin " + pin + ";";
+                    else if (net == "GND") d.ground(at.x, at.y);
+                    else d.label(net.c_str(), at.x, at.y);
+                };
+                const char* const kPairs[][2] = {{"RS", "12"}, {"E", "~11"}, {"D4", "~5"}, {"D5", "4"}, {"D6", "~3"}, {"D7", "2"}, {"VDD", "5V"}, {"VSS", "GND"}, {"V0", "GND"}, {"RW", "GND"}, {"A", "5V"}, {"K", "GND"}};
+                for (const auto& q : kPairs)
+                    if (std::string(q[1]) != "GND") join(std::string("PC1.") + q[1], q[0] == std::string("A") ? "VDD" : q[0]);
+                join("PC1.GND", "GND");
+                for (int k = 0; k < 4; ++k) {
+                    const std::string n = "U" + std::to_string(k + 1);
+                    d.put(ckt::Is::Lcd16, n.c_str(), 30 + 30 * (k % 2), k < 2 ? -14 : 14, 4 * half + k, {{"glass", 4.9}, {"colour", k & 1 ? 1.0 : 0.0}});
+                    for (const auto& q : kPairs) join(n + "." + q[0], std::string(q[1]) == "GND" ? "GND" : q[0] == std::string("A") ? "VDD" : q[0]);
+                }
+                d.set("window", 1.0), d.set("speed", 1.0);
+                l.load(d.done(), L"eight ways"), l.fit(), run(0.9);
+                for (int k = 0; k < 4; ++k) {
+                    const std::string n = "U" + std::to_string(k + 1);
+                    const Glass       g = glass(n);
+                    const bool        green = k & 1;  // (on it a dot that is on is dark)
+                    if (words(n) != "Hello, way up!  |gjpqy 0123456789" || g.lit < 200 || g.wrong > 0 || (green ? g.off - g.on : g.on - g.off) < 60.0)
+                        bad += fmt(" turned %d%s: %d dots are on, %.0f and %.0f bright, %d look wrong, '", k, half ? ", mirrored" : "", g.lit, g.on, g.off, g.wrong) + words(n) + "';";
+                }
+            }
+            check(bad.empty(), "every dot of a display with sixteen pins is where it belongs, however it lies", bad.substr(0, 900).c_str());
+        }
+        // The knob for its glass and the light behind it: seen, said, and mended.
+        {
+            std::string bad;
+            openExample(a, "hello"), l.fit(), run(0.9);
+            const Glass right = glass("LCD1");
+            if (right.wrong > 0 || right.on - right.off < 60.0) bad += fmt(" right: %.0f and %.0f bright, %d wrong;", right.on, right.off, right.wrong);
+            bad += says("LCD1", "Between VDD and V0|4.4") + says("LCD1", "Best read at|4.50 V") + says("LCD1", "Light behind it|6.");
+            set("RV1", "turn", 40.0), run(1.2);
+            if (const Glass pale = glass("LCD1", 0.1); pale.lit > 0) bad += fmt(" pale: %d dots are still to be seen;", pale.lit);
+            bad += says("LCD1", "The letters of LCD1 can hardly be seen");
+            if (!mended("LCD1", "Turn RV1")) bad += " no button for the knob;";
+            run(1.2);
+            if (const Glass again = glass("LCD1"); again.wrong > 0 || again.on - again.off < 60.0 || again.lit < 100) bad += fmt(" mended: %.0f and %.0f bright, %d wrong, the knob at %.0f %%;", again.on, again.off, again.wrong, part(a, "RV1")->get("turn"));
+            set("RV1", "turn", 0.0), set("LCD1", "glass", 3.7), run(1.2);
+            if (const Glass all = glass("LCD1"); all.off > 0.0 || all.lit < 1000) bad += fmt(" too much: only %d dots are on;", all.lit);
+            // Its light: less current, less light; far too much, and it is dark until somebody takes a larger resistor.
+            set("LCD1", "glass", 4.5), set("RV1", "turn", 6.0), run(0.9);
+            const Glass bright = glass("LCD1");
+            set("R1", "ohms", 1e4), run(0.9);
+            const Glass dim = glass("LCD1");
+            set("R1", "ohms", 1e9), run(0.9);
+            const Glass none = glass("LCD1");
+            if (bright.on < dim.on + 15.0 || dim.on < none.on + 15.0) bad += fmt(" its light: %.0f, with 10 k\xCE\xA9 %.0f, without %.0f;", bright.on, dim.on, none.on);
+            set("LCD1", "light", 0.0), set("R1", "ohms", 1.0), run(5.0), bad += says("LCD1", "Light behind it|burnt out");
+            if (device("LCD1")->burnt || words("LCD1").find("hello, world!") != 0) bad += " without its light it does not go on: '" + words("LCD1") + "';";
+            if (!mended("LCD1", "Make R1 ")) bad += " no button for its resistor;";
+            run(0.9);
+            if (const Glass fresh = glass("LCD1"); fresh.on < dim.on + 15.0) bad += fmt(" a new one is only %.0f bright, R1 has %.0f ohms;", fresh.on, part(a, "R1")->get("ohms"));
+            check(bad.empty(), "its knob and its light are seen on the glass, explained at the side and mended by a click", bad.substr(0, 1200).c_str());
+        }
+        // What one types runs along it; and somebody plays with the mouse.
+        {
+            std::string bad;
+            openExample(a, "typed"), run(1.0);
+            l.picked_ = {part(a, "PI1")->id}, frame(a);
+            Point at{};
+            if (!widget(a, Lab::wConsole, 0, 0, at)) bad += " there is no line to type into;";
+            clickOn(a, at), type(a, L"made by hand"), strike(a, VK_RETURN);
+            bool ran = false;
+            for (int k = 0; k < 60 && !ran; ++k) run(0.1), ran = words("LCD1").find("|made by hand") != std::string::npos;
+            if (!ran) bad += " what was typed does not run along it: '" + words("LCD1") + "';";
+            openExample(a, "jump"), l.fit(), run(1.0);
+            const ckt::Part& s1 = *part(a, "S1");
+            const Point      b  = l.toWindow(static_cast<float>(s1.at.x), static_cast<float>(s1.at.y));
+            press(a, b), run(0.25);
+            const std::string up = words("LCD1");
+            letGo(a), run(1.2);
+            const std::string down = words("LCD1");
+            if (up.size() < 20 || up[2] != '#' || up[19] == '#') bad += " he does not jump: '" + up + "';";
+            if (down.size() < 20 || down[2] == '#' || down[19] != '#') bad += " he does not come down: '" + down + "';";
+            check(bad.empty(), "what one types runs along the display, and its runner jumps under the mouse", bad.substr(0, 900).c_str());
         }
     }
     // Keys, a knob, a stick, a dome and a pendulum's balls, worked with the mouse where they lie on the sheet.
@@ -2857,7 +3013,8 @@ int main(int argc, char** argv) {
         {"undo", &AppChecks::undo},         {"poincare", &AppChecks::poincare}, {"settings", &AppChecks::settings},
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
         {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"cameras", &AppChecks::labSights},
-        {"wifi", &AppChecks::labWireless},  {"hands", &AppChecks::labByHand},      {"map", &AppChecks::map},
+        {"wifi", &AppChecks::labWireless},  {"hands", &AppChecks::labByHand},      {"letters", &AppChecks::labSixteenPins},
+        {"map", &AppChecks::map},
     };
     for (const auto& part : parts)
         if (argc < 2 || std::any_of(argv + 1, argv + argc, [&](const char* name) { return std::strcmp(name, part.name) == 0; })) part.run();
