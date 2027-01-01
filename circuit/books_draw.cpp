@@ -294,7 +294,7 @@ class PWMOut:
     def frequency(self, value):
         self._hz = value
         _wires.pwm(self._id, value, self._duty / 65535)
-    def deinit(self): _wires.pwm(self._id, self._hz, 0)
+    def deinit(self): _wires.input(self._id, 0)
 )py", nullptr},
 
     // ---- Python's datetime

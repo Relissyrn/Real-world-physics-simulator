@@ -542,7 +542,7 @@ const char* const kErrors[][2] = {  // each with what it is a special case of
     {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidProtobuf", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.ModelLoaded", "Exception"},
     {"onnxruntime.capi.onnxruntime_pybind11_state.NotImplemented", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidGraph", "Exception"},
     {"onnxruntime.capi.onnxruntime_pybind11_state.EPFail", "Exception"},
-    {"GPIOPinInUse", "Exception"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
+    {"GPIOPinInUse", "Exception"}, {"GPIOPinMissing", "ValueError"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
 
 Value native(Machine& m, NativeFn fn, const char* name) { return Value::of(static_cast<Object*>(m.make<Native>(fn, name))); }
 
@@ -1778,7 +1778,7 @@ std::string moduleHint(const Machine& m, const std::string& name) {
 // The book that is the other half of a native module, if the program has it.
 static std::string halfNamed(const Machine& m, const Module& mod) {
     for (const auto& k : kModules)
-        if (k.id == mod.id) {
+        if (k.id == mod.id && k.where != (m.language == Language::Python ? 2 : 1)) {
             const Book* const b = halfOf(k.name, m.language);
             return b ? b->name : "";
         }
@@ -1836,7 +1836,7 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
     if (mod.id == mGpiozero && m.language == Language::Python) {
         for (const Entry& e : gpiozeroEntries())
             if (name == e.name) return out = native(m, e.fn, e.name), true;
-        if (name == "GPIOPinInUse" || name == "PinInvalidPin" || name == "OutputDeviceBadValue" || name == "InputDeviceError" || name == "DistanceSensorNoEcho") return builtin(m, m.name(name), out);
+        if (name == "GPIOPinInUse" || name == "GPIOPinMissing" || name == "PinInvalidPin" || name == "OutputDeviceBadValue" || name == "InputDeviceError" || name == "DistanceSensorNoEcho") return builtin(m, m.name(name), out);
         out = m.globals[static_cast<size_t>(m.name("_zero:" + name))];
         return !out.nothing() || moduleNamed(m, "gpiozero." + name, out);
     }
@@ -1852,14 +1852,16 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
     }
     if (mod.id == mMath && name == "nan") return out = Value::of(std::nan("")), true;
     if (mod.id == mBuiltins) return name[0] != '_' && builtin(m, m.name(name), out);
+    const std::string half   = halfNamed(m, mod);
+    const auto        theirs = [&] { return !half.empty() && !(out = m.globals[static_cast<size_t>(m.name(half + ":" + name))]).nothing(); };
+    if (mod.id == mGpiozero && theirs()) return true;  // (picozero has an RGBLED of its own)
     for (const std::vector<Entry>* all : {&entriesOf(mod.id), mod.id == mMachine ? &machinePorts() : &kNone})
         for (const Entry& e : *all) {
             if (name != e.name) continue;
             out = e.fn ? native(m, e.fn, e.name) : number(e.number, e.kind);
             return true;
         }
-    const std::string half = halfNamed(m, mod);
-    return !half.empty() && !(out = m.globals[static_cast<size_t>(m.name(half + ":" + name))]).nothing();
+    return theirs();
 }
 bool moduleSet(Machine& m, const Module& mod, const std::string& name, const Value& to) {
     if (mod.id == kBook && mod.name == "__main__") return m.globals[static_cast<size_t>(m.name(name))] = to, true;

@@ -22,7 +22,7 @@ enum class Is {
     Ground, Label, Note, Probe, Voltmeter, Ammeter,
     Resistor, Capacitor, Electrolytic, Inductor, Pot, Switch, Button, Changeover, Transformer, Thermistor, Photoresistor, Fuse, Crystal,
     Battery, Supply, Sine, Generator, CurrentSource, Solar, VoltageGain, CurrentGain,
-    Diode, Zener, Led,
+    Diode, Zener, Led, Rgb,
     Npn, Pnp, Nmos, Pmos,
     OpAmp, Comparator, Timer, Regulator, Not, And, Or, Nand, Nor, Xor, Schmitt, FlipFlop, Bridge, Adc,
     Lamp, Motor, Servo, Relay, Buzzer, Speaker, Ultrasonic,

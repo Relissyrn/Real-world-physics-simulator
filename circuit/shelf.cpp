@@ -271,6 +271,7 @@ const struct {
     {Is::Pot, "knob dial trimmer"}, {Is::Switch, "toggle"}, {Is::Button, "key tactile"}, {Is::Changeover, "toggle spdt"}, {Is::Thermistor, "ntc sensor"},
     {Is::Photoresistor, "photoresistor brightness sensor"}, {Is::Fuse, "protection"}, {Is::Crystal, "quartz oscillator"}, {Is::Battery, "cell power source"}, {Is::Supply, "power source voltage"},
     {Is::Sine, "alternating signal mains voltage"}, {Is::Generator, "signal oscillator pwm"}, {Is::Solar, "photovoltaic pv cell"}, {Is::Diode, "rectifier"}, {Is::Led, "light diode"},
+    {Is::Rgb, "light diode rgb tricolour tricolor multicolour multicolor colour color full-colour ky016 common cathode anode"},
     {Is::Npn, "bipolar bjt"}, {Is::Pnp, "bipolar bjt"}, {Is::Nmos, "transistor fet"}, {Is::Pmos, "transistor fet"}, {Is::OpAmp, "operational amplifier"}, {Is::Timer, "ne555 oscillator"},
     {Is::Regulator, "ldo 7805"}, {Is::FlipFlop, "latch counter logic"}, {Is::Bridge, "h-bridge l298"}, {Is::Adc, "adc analog spi"}, {Is::Lamp, "bulb light"}, {Is::Motor, "fan"},
     {Is::Buzzer, "sound tone"}, {Is::Speaker, "sound tone"}, {Is::Ultrasonic, "sonar range sensor"}, {Is::Line, "cable coax"},

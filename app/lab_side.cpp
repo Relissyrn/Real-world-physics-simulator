@@ -2,6 +2,7 @@
 // mini-computer with its console; and, with nothing picked, the circuit as a whole: what is wrong with it, and its energy.
 #include "lab.hpp"
 
+#include "../circuit/light.hpp"
 #include "../circuit/modules.hpp"
 #include "../circuit/runner.hpp"
 
@@ -478,6 +479,19 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
         case Is::Battery: say(L"Charge", share(seen(ckt::kCharge))); break;
         case Is::Led:
         case Is::Lamp: say(L"Brightness", share(live_.seenLight(live))); break;
+        case Is::Rgb: {
+            double       light[3];
+            std::wstring each, gone;
+            for (int k = 0; k < 3; ++k) {
+                light[k] = live_.seenColour(live, k), each += (k ? L", " : L"") + share(light[k]);
+                if (static_cast<int>(seen(ckt::kLost)) >> k & 1) gone += (gone.empty() ? L"" : L", ") + fromUtf8(ckt::kCrystals[k].name);
+            }
+            const ckt::Mix m = ckt::mixOf(light[0] * p.get("lr"), light[1] * p.get("lg"), light[2] * p.get("lb"));
+            say(L"Its light", fromUtf8(m.name) + (m.candela > 1e-6 ? L", " + labValue(m.candela, "cd") : L""));
+            say(L"Red, green, blue", each);
+            if (!gone.empty()) say(L"Burnt out", gone);
+            break;
+        }
         case Is::Relay: say(L"Contact", seen(ckt::kClosed) > 0.99 ? L"pulled in" : seen(ckt::kClosed) < 0.01 ? L"at rest" : L"moving"); break;
         case Is::Thermistor:
         case Is::Photoresistor: say(L"Resistance", labValue(seen(ckt::kResistance), ckt::kOhm)); break;
@@ -596,7 +610,7 @@ void Lab::drawReadings(const ckt::Part& p, int live, float& y) {
         volts = widthOf(L"Voltage " + between, kFontBody) + 66.0f > c1 - sideX_ ? between : L"Voltage " + between;
     }
     row(0, volts, noughted(live_.across(live), "V", m.rmsVolts), noughted(m.volts, "V", m.rmsVolts), m.rmsVolts, "V");
-    row(1, L"Current", noughted(live_.through(live), "A", m.rmsAmps), noughted(m.amps, "A", m.rmsAmps), m.rmsAmps, "A");
+    row(1, p.is == ckt::Is::Rgb ? L"Current, all three" : L"Current", noughted(live_.through(live), "A", m.rmsAmps), noughted(m.amps, "A", m.rmsAmps), m.rmsAmps, "A");
     row(2, watts < 0.0 || m.watts < 0.0 ? L"Power (gives: " U_MINUS L")" : L"Power", watts, noughted(m.watts, "W", m.rmsVolts * m.rmsAmps), none, "W");
     int k = 3;
     for (const auto& s : seenOf(p, live)) {
@@ -614,10 +628,9 @@ void Lab::drawLimits(int live, float& y) {
     for (size_t i = 0; i < all.size(); ++i) {
         const ckt::Limit& l     = all[i];
         // Heat and currents harm by what they are on average; a voltage or a pin at once.
-        const bool        slow  = std::strcmp(l.what, "Heat") == 0 || std::strcmp(l.what, "Current") == 0;
-        const double      now   = slow ? l.mean : std::max(l.now, 0.0), share = l.allowed > 0.0 ? now / l.allowed : 0.0, most = l.allowed > 0.0 ? l.most / l.allowed : 0.0;
+        const double      now   = l.slow ? l.mean : std::max(l.now, 0.0), share = l.allowed > 0.0 ? now / l.allowed : 0.0, most = l.allowed > 0.0 ? l.most / l.allowed : 0.0;
         const uint32_t    c     = share > 1.0 ? theme::kBad : share > 0.7 ? theme::kWarn : theme::kAccent;
-        write(fromUtf8(l.what) + (slow ? L", on average" : L""), boxOf(sideX_, y, sideW_, 17.0f), kFontBody, hex(theme::kMuted));
+        write(fromUtf8(l.what) + (l.slow ? L", on average" : L""), boxOf(sideX_, y, sideW_, 17.0f), kFontBody, hex(theme::kMuted));
         write(steady({wLimit, sideFor_, static_cast<int>(i)}, [&] { return labValue(noughted(now, l.unit, 1e-3 * l.allowed), l.unit) + L" of " + labValue(l.allowed, l.unit, 3, true) + (share > 1.0 ? L"  too much" : L""); }), boxOf(sideX_, y, sideW_, 17.0f), kFontSmallRight, hex(share > 1.0 ? theme::kBad : theme::kText));
         const Box bar = boxOf(sideX_, y + 18.0f, sideW_, 5.0f);
         round(bar, 2.5f, hex(theme::kTrack));

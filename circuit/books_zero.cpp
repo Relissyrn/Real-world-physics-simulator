@@ -38,6 +38,10 @@ def _feed(d, s):
             return
         d.value = v
         sleep(d.source_delay)
+def _colour(d, part):  # an RGBLED's color, red, green and blue are what colorzero makes of its value
+    import colorzero
+    c = colorzero.Color(*d.value)
+    return c if part == "color" else getattr(c, part)
 def _call(f, d):
     if f is not None:
         f(d) if _core.takes(f) else f()

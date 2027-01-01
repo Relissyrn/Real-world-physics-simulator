@@ -176,6 +176,7 @@ public:
         if (slips_ != 0) s += "\n" + std::to_string(4 * std::labs(slips_)) + " steps lost";
         return s;
     }
+    bool resumes(const Device&) const override { return true; }
     void inherit(const Device& d) override {
         const Stepper& o = static_cast<const Stepper&>(d);
         phase_ = o.phase_, turns_ = o.turns_, speed_ = o.speed_, now_ = o.now_, body_ = o.body_, burnt = o.burnt, fault = o.fault;
@@ -296,6 +297,7 @@ public:
     double celsius() const override { return ambient + body_.above(); }
     int    digital(int pin) const override { return pin < Gnd ? 1 : pin >= Out && pin < Com ? 2 : 0; }
     double share(int pin) const override { return pin >= Out && pin < Com ? std::clamp(shine_[pin - Out], 0.0, 1.0) : 0.0; }
+    bool   resumes(const Device&) const override { return true; }
     void   inherit(const Device& d) override {
         const Darlingtons& o = static_cast<const Darlingtons&>(d);
         body_ = o.body_, strain_ = o.strain_, burnt = o.burnt, fault = o.fault;
@@ -438,6 +440,7 @@ public:
         if (sees_[Enable]) return mode + "\noff: ENABLE is high";
         return mode + "\n" + showValue(flows_[0], "A", 2) + ", " + showValue(flows_[1], "A", 2);
     }
+    bool resumes(const Device&) const override { return true; }
     void inherit(const Device& d) override {
         const Chopper& o = static_cast<const Chopper&>(d);
         for (int k = 0; k < kInputs; ++k) sees_[k] = o.sees_[k];

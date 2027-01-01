@@ -1995,7 +1995,7 @@ private:
             flush();
             value(*k.kids[0]);
             line_ = k.line;
-            emit(oBinary, 0, 0, kAdd, 1);
+            emit(oBinary, 0, 0, kAdd, 2);  // (2: what is in it, even if it has an __radd__)
         }
         flush();
     }

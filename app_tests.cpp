@@ -1374,7 +1374,129 @@ struct AppChecks {
 
     static void labByHand() {
         std::printf("Keys, knobs and motors in the circuit lab\n");
-        elsewhere([](const std::wstring&) { labHands(); });
+        elsewhere([](const std::wstring&) { labHands(), labColours(); });
+    }
+    // An RGB LED has the colour that its crystals mix, on the sheet and in words; without resistors it dies, and a click gives each colour its own.
+    static void labColours() {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for an RGB LED");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {
+            const double end = l.live_.time() + seconds;
+            for (int i = 0; i < 20000 && l.live_.time() < end - 1e-9; ++i) frame(a, 1.0 / 60.0, false);
+        };
+        auto set = [&](const char* name, const char* field, double v) { l.setField(part(a, name)->id, part(a, name)->kind().field(field), v); };
+        struct Dot {
+            int c[3];  // red, green, blue
+        };
+        auto dot = [&](float x, float y) {  // at this place of D1
+            const std::vector<uint8_t> p  = pixels(a);
+            const Point                at = l.toWindow(static_cast<float>(part(a, "D1")->at.x) + x, static_cast<float>(part(a, "D1")->at.y) + y);
+            const size_t               i  = (static_cast<size_t>(at.y) * a.target_->GetPixelSize().width + static_cast<size_t>(at.x)) * 4;
+            return i + 2 < p.size() ? Dot{{p[i + 2], p[i + 1], p[i]}} : Dot{{0, 0, 0}};
+        };
+        auto says = [&](const std::string& words) {  // the panel, whose readings are renewed five times a second by the clock on the wall
+            std::string side;
+            l.picked_ = {part(a, "D1")->id};
+            for (int i = 0; i < 60; ++i, Sleep(10)) {
+                frame(a), side = wordsOn(a.overlayLayer_, l.side_);
+                if (side.find(words) != std::string::npos) return std::string();
+            }
+            return " the panel does not say '" + words + "': " + side.substr(0, 400) + ";";
+        };
+        auto shines = [](const Dot& d, const std::string& colours, int by) {  // these of R, G and B are more than the others
+            bool so = true;
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k)
+                    if (colours.find("RGB"[i]) != std::string::npos && colours.find("RGB"[k]) == std::string::npos) so = so && d.c[i] > d.c[k] + by;
+            return so;
+        };
+        {
+            std::string bad;
+            openExample(a, "mixer"), l.fit();
+            const struct {
+                double      red, green, blue;
+                const char *name, *colours;
+            } kTries[] = {{100, 0, 0, "red", "R"}, {0, 100, 0, "green", "G"}, {0, 0, 100, "blue", "B"}, {100, 100, 0, "yellow", "RG"}, {100, 0, 100, "magenta", "RB"}, {0, 100, 100, "light blue", "GB"}, {100, 100, 90, "white", "RGB"}};
+            for (const auto& t : kTries) {
+                set("RV1", "turn", t.red), set("RV2", "turn", t.green), set("RV3", "turn", t.blue), run(0.3);
+                const Dot d = dot(-1.2f, 1.0f);
+                if (!shines(d, t.colours, 50) || (std::string(t.colours) == "RGB" && std::min({d.c[0], d.c[1], d.c[2]}) < 215)) bad += fmt(" %s looks like %d %d %d;", t.name, d.c[0], d.c[1], d.c[2]);
+                bad += says(std::string("Its light|") + t.name + ", ");
+            }
+            // Through a clear housing each crystal is seen by itself.
+            set("D1", "lens", 1.0), set("RV2", "turn", 0.0), run(0.3);
+            const Dot red = dot(-0.3f, -2.0f), green = dot(-0.3f, 0.0f), blue = dot(-0.3f, 2.0f), housing = dot(-1.2f, 1.0f);
+            if (!shines(red, "R", 100) || !shines(blue, "B", 100) || green.c[1] > 150 || std::max({housing.c[0], housing.c[1], housing.c[2]}) > 150)
+                bad += fmt(" clear: red %d %d %d, green %d %d %d, blue %d %d %d, housing %d %d %d;", red.c[0], red.c[1], red.c[2], green.c[0], green.c[1], green.c[2], blue.c[0], blue.c[1], blue.c[2], housing.c[0], housing.c[1], housing.c[2]);
+            check(bad.empty(), "an RGB LED looks as its three crystals mix, and the panel names the colour", bad.substr(0, 900).c_str());
+        }
+        {
+            std::string bad;
+            auto        mended = [&](const std::string& offer) {  // the button with these words is pressed
+                l.picked_ = {part(a, "D1")->id};
+                for (int i = 0; i < 100; ++i, Sleep(10)) {
+                    frame(a);
+                    for (size_t k = 0; k < l.findings_.size(); ++k)
+                        if (l.findings_[k].part == part(a, "D1")->id && l.findings_[k].offer.find(offer) == 0) return clickWidget(a, Lab::wFinding, static_cast<int>(k), 1);
+                }
+                return false;
+            };
+            // One crystal dies, the others go on.
+            openExample(a, "mixer"), l.fit(), set("RV2", "turn", 100.0), set("R1", "ohms", 1.0), run(0.5);
+            const Dot without = dot(-1.2f, 1.0f);
+            if (!shines(without, "G", 50)) bad += fmt(" without red it looks like %d %d %d;", without.c[0], without.c[1], without.c[2]);
+            bad += says("Burnt out|red");
+            if (!mended("Make R1 ")) bad += " no button for R1;";
+            run(0.5);
+            const Dot with = dot(-1.2f, 1.0f);
+            if (!shines(with, "RG", 50)) bad += fmt(" mended it looks like %d %d %d;", with.c[0], with.c[1], with.c[2]);
+            // An Uno's pins straight at its legs.
+            ckt::Draft d("No resistors", "");
+            d.put(ckt::Is::Uno, "UNO1", 10, 12).text = "void setup() { for (int p = 9; p < 12; p++) { pinMode(p, OUTPUT); digitalWrite(p, HIGH); } }\nvoid loop() {}\n";
+            d.put(ckt::Is::Rgb, "D1", 34, 9);
+            d.wire("UNO1.~11 29,8 29,7 D1.R"), d.wire("UNO1.~10 D1.G"), d.wire("UNO1.~9 29,10 29,11 D1.B"), d.wire("D1.COM 39,9 39,11"), d.ground(39, 11), d.wire("UNO1.GND 1,10"), d.ground(1, 10);
+            d.set("window", 0.5), d.set("speed", 1.0);  // (its limits are about the mean over the window)
+            l.load(d.done(), L"no resistors"), l.fit(), run(1.0);
+            const std::string was = text(a);
+            auto              resistors = [&] { return std::count_if(l.sheet_.parts.begin(), l.sheet_.parts.end(), [](const ckt::Part& p) { return p.is == ckt::Is::Resistor; }); };
+            if (!mended("Give each colour its resistor")) bad += " no button for three resistors;";
+            if (resistors() != 3) bad += fmt(" %d resistors, and it says: ", static_cast<int>(resistors())) + toUtf8(a.notice_) + ";";
+            l.live_.replace(part(a, "UNO1")->id), run(1.0);
+            double most = 0.0, least = 1e9;
+            for (const ckt::Limit& q : l.live_.limits(l.livePart(part(a, "D1")->id))) most = std::max(most, q.now / q.allowed), least = std::min(least, q.now / q.allowed);
+            if (most > 0.9 || least < 0.3) bad += fmt(" then the colours have %.2f to %.2f of their current;", least, most);
+            l.undoRedo(false), frame(a);
+            if (text(a) != was) bad += " undo does not take them away again;";
+            check(bad.empty(), "a crystal burns out by itself, and one click gives each colour its resistor", bad.substr(0, 900).c_str());
+        }
+        // The colour picker: half a turn of its knob is a quarter of the circle of colours.
+        {
+            std::string bad;
+            auto        said = [&] { return static_cast<const ckt::Live&>(l.live_).computer(l.livePart(part(a, "PI1")->id))->program().printed(); };
+            openExample(a, "picker"), l.fit(), run(1.0);
+            const Dot   first = dot(-1.2f, 1.0f);
+            const ckt::Part& knob = *part(a, "EN1");
+            const Point c = l.toWindow(static_cast<float>(knob.at.x) + (knob.flip ? -1.2f : 1.2f), static_cast<float>(knob.at.y));
+            auto        at = [&](double degrees) { return Point{c.x + 30.0f * static_cast<float>(std::cos(degrees * kPi / 180.0)), c.y + 30.0f * static_cast<float>(std::sin(degrees * kPi / 180.0))}; };
+            press(a, at(10.0));
+            for (int i = 1; i <= 10; ++i) aimAt(a, at(10.0 + 18.0 * i)), run(0.03);
+            letGo(a), run(0.8);
+            const Dot then = dot(-1.2f, 1.0f);
+            int       jumps = 0;  // (red comes in 100 pulses a second, and a picture takes in less than two)
+            for (int i = 0; i < 12; ++i) {
+                frame(a, 1.0 / 60.0, false);
+                const Dot now = dot(-1.2f, 1.0f);
+                for (int k = 0; k < 3; ++k) jumps = std::max(jumps, std::abs(now.c[k] - then.c[k]));
+            }
+            if (jumps > 12) bad += fmt(" its light jumps by %d of 255;", jumps);
+            if (!shines(first, "R", 60) || !shines(then, "G", 30) || said().find("hue 0.25 #80ff00\n") == std::string::npos)
+                bad += fmt(" first %d %d %d, then %d %d %d: ", first.c[0], first.c[1], first.c[2], then.c[0], then.c[1], then.c[2]) + said();
+            press(a, c), run(0.1), letGo(a), run(0.2);
+            if (said().find("The knob sets the saturation") == std::string::npos) bad += " its middle: " + said();
+            check(bad.empty(), "a Raspberry Pi's knob picks the colour of an RGB LED", bad.substr(0, 900).c_str());
+        }
     }
     // Keys, a knob, a stick, a dome and a pendulum's balls, worked with the mouse where they lie on the sheet.
     static void labHands() {

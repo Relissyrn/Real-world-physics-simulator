@@ -44,10 +44,10 @@ inline double awake(double v, double v0, double v1, double& slope) {
     return x * x * (3.0 - 2.0 * x);
 }
 // A step of Newton's method up a diode's curve is made shorter, much as SPICE does: the curve is far steeper there than here.
-// (A step down is harmless, and beyond e^60 the curve is straight.)
-inline double stepUp(double v, double was, double nvt, double critical, bool& limited) {
+// (A step down is harmless, and beyond e to 'most' the curve is straight.)
+inline double stepUp(double v, double was, double nvt, double critical, bool& limited, double most = 60.0) {
     const double up = (v - was) / nvt;
-    if (v <= critical || v <= 0.0 || up <= 2.0 || was > 60.0 * nvt) return v;
+    if (v <= critical || v <= 0.0 || up <= 2.0 || was > most * nvt) return v;
     limited = true;
     return was > 0.0 ? was + nvt * (2.0 + std::log(up - 1.0)) : nvt * std::log(v / nvt);
 }

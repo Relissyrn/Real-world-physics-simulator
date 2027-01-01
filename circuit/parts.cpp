@@ -4,6 +4,8 @@
 //  Where the numbers come from: the makers' data sheets. circuit_tests.cpp ("makers") measures the parts the way these
 //  sheets do and compares the results with their limits and typical values.
 //    diodes        Vishay 1N4148, 1N4007, 1N5408, UF4007, 1N5819, BAT85S, BZX55, 1N4728A to 1N4761A
+//    RGB LEDs      Young Sun YSL-R596CR4G3B5W (SparkFun COM-09264), YSL-R596CR3G4B5C and YSL-R596AR3G4B5C; Adafruit 302;
+//                  Kingbright WP154A4SUREQBFZGC and WP154A4SEJ3VBDZGW/CA (see light.hpp)
 //    transistors   Fairchild's SPICE models (2N3904, 2N3906, 2N2222A) and Philips' (BC547B, BC557B), changed where they do
 //                  not agree with the data sheets: onsemi 2N3906, PZT2222A, BC547B, BC557B, BD139, BD140, TIP31C, TIP32C,
 //                  2N7000; National 2N3904; Diodes Inc. BS250P
@@ -320,6 +322,32 @@ std::vector<Kind> makeCatalogue() {
                   {"White, 5 mm", "3.2 V, 20 mA", {{"colour", 5.0}, {"volts", 3.2}, {"amps", 0.02}, {"rs", 8.0}, {"rise", 300.0}}},
                   {"Infrared, 940 nm", "1.2 V, 50 mA", {{"colour", 6.0}, {"volts", 1.2}, {"amps", 0.05}, {"rs", 1.5}, {"rise", 300.0}}}},
                  "Glows as current flows through it. It takes its voltage and no more: without a resistor the current has no limit."});
+    // Its models differ in little but the voltages and the light of their three crystals.
+    auto three = [](double anode, double clear, double vr, double vg, double vb, double lr, double lg, double lb, double board = 0.0) {
+        return std::vector<std::pair<const char*, double>>{{"common", anode}, {"lens", clear}, {"amps", 0.02}, {"vr", vr}, {"vg", vg}, {"vb", vb}, {"lr", lr}, {"lg", lg}, {"lb", lb}, {"board", board}, {"rise", 50.0}};
+    };
+    k.push_back({Is::Rgb, "rgbled", "RGB LED", "mixes any colour", "D", gDiode, {{"R", -3, -2}, {"G", -3, 0}, {"B", -3, 2}, {"COM", 3, 0}}, -1.8f, -3.5f, 2.4f, 2.9f,
+                 {{"common", "Common leg", "", 0.0, 1.0, 0.0, sChoice, true, "All three colours share it. A cathode goes to ground, and a colour lights when its leg is high. An anode goes to the supply, and a colour lights when its leg is pulled low.",
+                   "Cathode (\xE2\x88\x92)|Anode (+)"},
+                  {"lens", "Housing", "", 0.0, 1.0, 0.0, sChoice, true, "A milky one mixes the colours. Through a clear one you see three dots of light: they mix only on what they shine at.", "Milky|Clear"},
+                  {"amps", "Rated current", "A", 1e-3, 1.0, 0.02, sLog, true, "Of each colour, for full brightness. At several times as much its crystal burns out."},
+                  {"vr", "Red: forward voltage", "V", 1.0, 4.0, 2.0, sLinear, false, "At its rated current."},
+                  {"vg", "Green: forward voltage", "V", 1.0, 4.0, 3.2, sLinear, false, "At its rated current."},
+                  {"vb", "Blue: forward voltage", "V", 1.0, 4.0, 3.2, sLinear, false, "At its rated current."},
+                  {"lr", "Red: light", "cd", 1e-3, 100.0, 2.8, sLog, false, "Straight ahead, at its rated current. White needs about 29 % of it from red, 65 % from green and 6 % from blue."},
+                  {"lg", "Green: light", "cd", 1e-3, 100.0, 6.5, sLog, false, "Straight ahead, at its rated current."},
+                  {"lb", "Blue: light", "cd", 1e-3, 100.0, 1.2, sLog, false, "Straight ahead, at its rated current. The eye sees blue badly: a few candelas are a lot."},
+                  {"board", "Resistors on its board", kOhm, 0.0, 1e4, 0.0, sLogZero, false, "One for each colour, as modules have them. 0: there are none, and you have to add them."},
+                  {"rise", "Cooling", "K/W", 1.0, 1000.0, 50.0, sLog, false, "How much hotter than the air its housing gets for each watt. The crystals are hotter still: by 120 K/W the red one, 270 the green one, 170 the blue one."}},
+                 {{"Milky, common cathode", "YSL-R596CR4G3B5W, 20 mA", three(0, 0, 2.0, 3.2, 3.2, 2.8, 6.5, 1.2)},
+                  {"Milky, common anode", "like Adafruit\xE2\x80\x99s 302, 20 mA", three(1, 0, 2.1, 3.2, 3.2, 3.0, 5.0, 0.9)},
+                  {"Clear, common cathode", "YSL-R596CR3G4B5C, 20 mA", three(0, 1, 2.0, 3.2, 3.2, 0.8, 4.0, 0.9)},
+                  {"Clear, common anode", "YSL-R596AR3G4B5C, 20 mA", three(1, 1, 2.0, 3.2, 3.2, 0.8, 4.0, 0.9)},
+                  {"WP154A4SUREQBFZGC", "Kingbright, clear, cathode", three(0, 1, 1.9, 3.3, 3.3, 1.3, 1.7, 1.1)},
+                  {"WP154A4SEJ3VBDZGW/CA", "Kingbright, milky, anode", three(1, 0, 2.2, 3.3, 3.3, 2.7, 1.5, 0.4)},
+                  {"KY-016", "module, with 150 \xCE\xA9 for each", three(0, 1, 2.0, 3.2, 3.2, 0.8, 4.0, 0.9, 150.0)}},
+                 "Three LEDs in one housing; they share one leg. Each colour needs a resistor of its own: red takes 2 V, green and blue more than 3 V, so behind one resistor for all red would take nearly the whole current. "
+                 "Different currents, or PWM, mix every colour. On a real one the longest leg is the common one; how the others are ordered differs from maker to maker."});
 
     // ---- Transistors -------------------------------------------------------------------------------------------
     const std::vector<Pin> bjt = {{"C", 1, -2}, {"B", -2, 0}, {"E", 1, 2}}, fet = {{"D", 1, -2}, {"G", -2, 0}, {"S", 1, 2}};

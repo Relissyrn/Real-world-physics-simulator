@@ -77,7 +77,7 @@ int byteOf(const Fiber& f, int k) {
 // 17, "GPIO17", "BCM17", "BOARD11" or "J8:11"; false: there is none, and the exception is on its way.
 bool pinIn(Call& c, const Value* v, int& gpio) {
     gpio = -1;
-    if (!given(v)) return c.raise("TypeError", "a pin is missing"), false;
+    if (!given(v)) return c.raise("GPIOPinMissing", "a pin is missing"), false;
     std::string said = c.m.show(*v);
     if (v->whole()) gpio = static_cast<int>(v->i);
     else if (isText(v)) {
@@ -167,28 +167,59 @@ Did  zClose(Call& c) {
     return c.f.clock += kLibrary, unclaim(c.m, mine(c), c.f.clock), c.nothing();
 }
 Did zEnter(Call& c) { return c.give(c.self); }
+// Three numbers from 0 to 1: what an RGBLED is to shine with. Without PWM each of them is 0 or 1.
+bool colourIn(Call& c, const Value& v, bool pwm, double* rgb) {
+    std::vector<Value> x;
+    if (isText(&v)) return c.raise("ValueError", "a colour needs three values: (red, green, blue). One with a name: from colorzero import Color, then Color(\"" + text(v) + "\")"), false;
+    if (!c.m.iterate(v, x)) return false;
+    if (x.size() != 3) return c.raise("ValueError", "a colour needs three values: (red, green, blue)"), false;
+    for (size_t k = 0; k < 3; ++k) {
+        if (Value said; x[k].is(Sort::Instance) && c.m.asks(x[k], "__float__", {}, said)) x[k] = said;  // (colorzero's Red(0.5))
+        if (!shareIn(c, &x[k], rgb[k])) return false;
+        if (!pwm && rgb[k] > 0.0 && rgb[k] < 1.0) return c.raise("OutputDeviceBadValue", "without PWM (pwm=False) each part of a colour must be 0 or 1"), false;
+    }
+    return true;
+}
+// An LED that blinks or fades: how far it is on its way from off to on. An RGBLED goes from one colour to another: call[2].
+void shine(Machine& m, Gadget& g, double share, double at) {
+    if (g.thing != Thing::Rgb || g.call[2].nothing()) return setAll(m, g, share, at);
+    const std::vector<Value>& two = static_cast<List*>(g.call[2].o)->v;
+    for (size_t k = 0; k < 3; ++k) set(m, g, static_cast<int>(k), two[3 + k].real() + (two[k].real() - two[3 + k].real()) * share, at);
+}
 // blink and pulse go on in the background, unless background=False.
 Did blink(Call& c, bool pulse) {
     Gadget& g = mine(c);
     if (c.f.stage == 0) {
-        Job j;
+        const bool three = g.thing == Thing::Rgb, faded = pulse || three || g.flag[1];
+        int        next  = faded && !pulse ? 4 : 2;  // the first argument after the times
+        Job        j;
         j.gadget = c.self;
         if (pulse) j.part[0] = c.num(0, "fade_in_time", 1.0), j.part[2] = c.num(1, "fade_out_time", 1.0);
         else {
             j.part[1] = c.num(0, "on_time", 1.0), j.part[3] = c.num(1, "off_time", 1.0);
-            if (g.flag[1]) j.part[0] = c.num(2, "fade_in_time", 0.0), j.part[2] = c.num(3, "fade_out_time", 0.0);
+            if (faded) j.part[0] = c.num(2, "fade_in_time", 0.0), j.part[2] = c.num(3, "fade_out_time", 0.0);
         }
         for (double p : j.part)
             if (!(p >= 0.0)) return c.raise("ValueError", "a time cannot be negative");
+        if (three && !g.flag[1] && j.part[0] + j.part[2] > 0.0) return c.raise("ValueError", "without PWM (pwm=False) it cannot fade: fade_in_time and fade_out_time must be 0");
         if (j.part[0] + j.part[1] + j.part[2] + j.part[3] < 1e-4) return c.raise("ValueError", "it cannot blink that fast");
-        const bool    faded = pulse || g.flag[1];
-        const Value*  n     = c.get(pulse ? 2 : faded ? 4 : 2, "n");
+        if (three) {
+            double             two[2][3] = {{1.0, 1.0, 1.0}, {0.0, 0.0, 0.0}};
+            std::vector<Value> both;
+            for (int k = 0; k < 2; ++k)
+                if (const Value* v = c.get(next + k, k ? "off_color" : "on_color"); given(v) && !colourIn(c, *v, g.flag[1], two[k])) return Did::Raise;
+            for (const auto& row : two)
+                for (double x : row) both.push_back(Value::of(x));
+            g.call[2] = c.m.list(both, Sort::Tuple);
+            next += 2;
+        }
+        const Value* n = c.get(next, "n");
         c.f.clock += kLibrary;
         j.when = c.f.clock;
         j.left = given(n) ? static_cast<int>(n->real()) : -1;
         c.m.stopJobs(&g);
         if (j.left != 0) c.m.addJob(j);
-        if (c.yes(pulse ? 3 : faded ? 5 : 3, "background", true)) return c.nothing();
+        if (c.yes(next + 1, "background", true)) return c.nothing();
         c.f.stage = 1;
     }
     if (c.m.hasJob(&g)) return parks(c.f, kForever), Did::Again;
@@ -198,25 +229,19 @@ Did blink(Call& c, bool pulse) {
 Did zBlink(Call& c) { return blink(c, false); }
 Did zPulse(Call& c) { return blink(c, true); }
 
-bool colourIn(Call& c, const Value& v, double* rgb) {
-    std::vector<Value> x;
-    if (!c.m.iterate(v, x)) return false;
-    if (x.size() != 3) return c.raise("ValueError", "a colour needs three values: (red, green, blue)"), false;
-    for (size_t k = 0; k < 3; ++k)
-        if (!shareIn(c, &x[k], rgb[k])) return false;
-    return true;
-}
 Did zRgb(Call& c) {
     int                      gpio[3];
     static const char* const kNames[] = {"red", "green", "blue"};
     for (int k = 0; k < 3; ++k)
+        if (!given(c.get(k, kNames[k]))) return c.raise("GPIOPinMissing", "an RGBLED needs three pins: red, green and blue");
+    for (int k = 0; k < 3; ++k)
         if (!pinIn(c, c.get(k, kNames[k]), gpio[k]) || !claim(c, gpio[k], "RGBLED")) return Did::Raise;
     double       start[3] = {};
     const Value* v        = c.get(4, "initial_value");
-    if (given(v) && !colourIn(c, *v, start)) return Did::Raise;
+    const bool   high = c.yes(3, "active_high", true), pwm = c.yes(5, "pwm", true);
+    if (given(v) && !colourIn(c, *v, pwm, start)) return Did::Raise;
     c.f.clock += kLibrary;
-    const bool high = c.yes(3, "active_high", true), pwm = c.yes(5, "pwm", true);
-    Gadget*    g    = fresh(c, Thing::Rgb, "RGBLED");
+    Gadget* g  = fresh(c, Thing::Rgb, "RGBLED");
     g->flag[0] = high, g->flag[1] = pwm, g->num[4] = 100.0;
     for (int k = 0; k < 3; ++k) g->pins[k] = gpio[k], set(c.m, *g, k, start[k], c.f.clock);
     return Did::Done;
@@ -1748,13 +1773,15 @@ Did      gadgetAttribute(Machine& m, Fiber& f, Gadget& g, const std::string& nam
             if (is({"active_high"})) return give(Value::of(g.flag[0]));
             if (is({"frequency"}) && g.thing == Thing::Pwm) return give(Value::of(g.num[4]));
             break;
-        case Thing::Rgb:
-            if (is({"value", "color"})) return give(m.list({Value::of(g.num[0]), Value::of(g.num[1]), Value::of(g.num[2])}, Sort::Tuple));
+        case Thing::Rgb: {
+            const auto part = [&g](int k) { return g.flag[1] ? Value::of(g.num[k]) : Value::of(g.num[k] > 0.5 ? 1 : 0); };
+            if (is({"value"})) return give(m.list({part(0), part(1), part(2)}, Sort::Tuple));
             if (is({"is_lit", "is_active"})) return give(Value::of(g.num[0] + g.num[1] + g.num[2] > 0.0));
-            if (is({"red"})) return give(Value::of(g.num[0]));
-            if (is({"green"})) return give(Value::of(g.num[1]));
-            if (is({"blue"})) return give(Value::of(g.num[2]));
-            break;
+            if (!is({"color", "red", "green", "blue"})) break;
+            const Value make = m.globals[static_cast<size_t>(m.name("_zero:_colour"))];  // (these are colorzero's: books_zero.cpp)
+            if (make.nothing()) break;
+            return m.callNow(f, make, {Value::of(static_cast<Object*>(&g)), m.str(name)}, out) ? Did::Done : Did::Raise;
+        }
         case Thing::Tonal:
             if (is({"is_active"})) return give(Value::of(g.num[0] > 0.0));
             if (is({"tone", "value"})) return give(g.num[0] > 0.0 ? Value::of(g.num[0]) : Value::none());
@@ -1857,23 +1884,21 @@ Did gadgetSet(Machine& m, Fiber& f, Gadget& g, const std::string& name, const Va
             }
             break;
         case Thing::Rgb: {
+            if (!is({"color", "value", "red", "green", "blue"})) break;
             const int one = name == "red" ? 0 : name == "green" ? 1 : name == "blue" ? 2 : -1;
-            if (one >= 0) {
-                if (!share(0.0, x)) return oops("OutputDeviceBadValue", "the value must be from 0 to 1");
-                f.clock += kLibrary;
-                m.stopJobs(&g);
-                return set(m, g, one, x, f.clock), Did::Done;
+            Call      c{m, f, nullptr, 0, nullptr, Value(), Value()};
+            double    rgb[3];
+            Value     all = v;
+            if (one >= 0) {  // (the other two stay)
+                std::vector<Value> three{Value::of(g.num[0]), Value::of(g.num[1]), Value::of(g.num[2])};
+                three[static_cast<size_t>(one)] = v;
+                all = m.list(three, Sort::Tuple);
             }
-            if (is({"color", "value"})) {
-                Call   c{m, f, nullptr, 0, nullptr, Value(), Value()};
-                double rgb[3];
-                if (!colourIn(c, v, rgb)) return Did::Raise;
-                f.clock += kLibrary;
-                m.stopJobs(&g);
-                for (int k = 0; k < 3; ++k) set(m, g, k, rgb[k], f.clock);
-                return Did::Done;
-            }
-            break;
+            if (!colourIn(c, all, g.flag[1], rgb)) return Did::Raise;
+            f.clock += kLibrary;
+            m.stopJobs(&g);
+            for (int k = 0; k < 3; ++k) set(m, g, k, rgb[k], f.clock);
+            return Did::Done;
         }
         case Thing::Button: {
             const int which = is({"when_pressed", "when_activated", "when_motion", "when_line"})                 ? 0
@@ -1992,11 +2017,11 @@ double Machine::work(Job& j) {
             const int n = part > 0.0 ? std::max(1, static_cast<int>(part * 25.0 + 0.5)) : 0;
             if (j.step < n) {
                 const double share = static_cast<double>(j.step++) / n;
-                setAll(*this, *g, j.stage == 0 ? share : 1.0 - share, now);
+                shine(*this, *g, j.stage == 0 ? share : 1.0 - share, now);
                 return now + part / n;
             }
         } else if (j.step++ == 0) {
-            setAll(*this, *g, j.stage == 1 ? 1.0 : 0.0, now);
+            shine(*this, *g, j.stage == 1 ? 1.0 : 0.0, now);
             if (part > 0.0) return now + part;
         }
         j.step  = 0;
