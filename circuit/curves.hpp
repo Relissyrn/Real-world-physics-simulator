@@ -89,11 +89,11 @@ inline double level(double x, double& slope) {
     slope = 1.0 - t * t;
     return x > 0.0 ? t : -t;
 }
-// e^x and its slope; beyond e^60 it goes on as a straight line, so that nothing overflows on the way to a solution.
-inline double steep(double x, double& slope) {
-    if (x > 60.0) {
-        slope = 1.1420073898156842e26;
-        return slope * (1.0 + x - 60.0);
+// e^x and its slope; beyond 'most' it goes on as a straight line, so that nothing overflows on the way to a solution.
+inline double steep(double x, double& slope, double most = 60.0) {
+    if (x > most) {
+        slope = quickExp(most);
+        return slope * (1.0 + x - most);
     }
     return slope = quickExp(x);
 }

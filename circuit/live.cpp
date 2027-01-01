@@ -748,6 +748,10 @@ void Live::build(bool keep) {
         for (int k = 0; k < engine_->count(); ++k) {
             const int o = kept[static_cast<size_t>(k)];
             if (o < 0 || typeid(engine_->device(k)) != typeid(old->device(o))) continue;
+            if (!engine_->device(k).resumes(old->device(o))) {  // (what burnt is a new part now: its heat and the voltage across its gap are gone)
+                kept[static_cast<size_t>(k)] = -1;
+                continue;
+            }
             engine_->device(k).inherit(old->device(o));
             from[static_cast<size_t>(k)] = old->local(o);
         }
@@ -771,7 +775,7 @@ void Live::build(bool keep) {
 
 void Live::settleDown() {
     // Two moments, so short that nothing but the jump itself happens in them.
-    for (int i = 0; i < 2 && error().empty() && engine_->count() > 0; ++i) engine_->step(engine_->time() + 2.0 * engine_->accuracy.finest * engine_->accuracy.longest);
+    for (int i = 0; i < 2 && error().empty() && engine_->count() > 0; ++i) engine_->step(engine_->time() + 2.0 * engine_->accuracy.finest());
 }
 
 void Live::update(const Sheet& s) {

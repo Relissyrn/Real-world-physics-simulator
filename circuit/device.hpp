@@ -215,6 +215,7 @@ public:
     virtual bool    anchors() const { return false; }         // its own ground leads nowhere: what hangs on it is best measured from there
     virtual void    anchor(bool) {}                           // that is how it is measured
     virtual Unknown unknown(int) const { return {1e-9, false}; }
+    virtual void    suit(double*) const {}                    // it has other values: brings its unknowns to where they suit them (its terminals' voltages, then its unknowns)
     virtual void    plan(Plan& p) = 0;
     virtual void    load(Load& c) = 0;
     virtual void    rest(double*) const {}                    // its voltages and unknowns as it is switched on
@@ -237,6 +238,7 @@ public:
     virtual double  seen(Seen) const { return 0.0; }
     virtual bool    coloured() const { return false; }        // its light has a colour that changes: see kRed
     virtual void    inherit(const Device&) {}                 // the circuit was changed: goes on from where the old one was
+    virtual bool    resumes(const Device& was) const { return !was.burnt; }  // false: this is a new one instead, cold and without a charge
     virtual void    hold(int what, double x, double y) { (void)what, (void)x, (void)y; }  // a hand pulls something of it towards this place (its own steps of the grid); 0: lets go
     virtual void    join(Hub&) {}                             // where it meets those that it talks to over a bus
     virtual void    wired(const std::vector<char>&) {}        // which of its terminals a wire leads to

@@ -458,6 +458,29 @@ void testLines() {
     q.e.response(s, 2.0 * kPi / (4.0 * time), x);
     const double z = 1.0 / std::abs(x[static_cast<size_t>(q.nets + 1)]);
     result(ok && std::fabs(z - 25.0) < 0.01, "Waves on a cable: they need their time, and come back from a wrong end", say("arrives after %.2f ns; at the start then ", 1e9 * time) + said + say("; quarter wave: %.3f \xCE\xA9", z));
+
+    // What arrives is what set out, and so is the picture of it, which has straight lines from step to step: with every corner of
+    // edges that rise and fall within less than a step.
+    double       bent  = 0.0;
+    size_t       steps = 0;
+    const double way = 2.0 * time, pace = 5e-9;
+    for (double rise : {2e-9, 4e-9, 1.3e-8}) {
+        Rig p;
+        p.part(Is::Generator, {{"shape", 4}, {"low", 0.0}, {"high", 10.0}, {"hertz", 5e6}, {"duty", 20.0}, {"rise", rise}, {"ohms", 50.0}}, {1, 0});
+        p.part(Is::Line, {{"metres", 20.0}, {"ohms", 50.0}, {"speed", 66.0}, {"loss", 0.0}}, {1, 0, 2, 0}), p.resistor(50.0, 2, 0);
+        p.build(pace);
+        std::vector<std::array<double, 3>> seen;
+        p.run(way + 4e-7, [&] { seen.push_back({p.e.time(), p.v(1), p.v(2)}); });
+        const auto at = [&seen](double t, size_t k) {
+            const size_t n = static_cast<size_t>(std::lower_bound(seen.begin() + 1, seen.end() - 1, t, [](const std::array<double, 3>& a, double b) { return a[0] < b; }) - seen.begin());
+            const auto  &a = seen[n - 1], &b = seen[n];
+            return a[k] + (b[k] - a[k]) * (t - a[0]) / (b[0] - a[0]);
+        };
+        for (double t = way + 1e-9; t < way + 4e-7; t += 1e-10) bent = std::max(bent, std::fabs(at(t, 2) - at(t - way, 1)));
+        steps = std::max(steps, seen.size());
+    }
+    result(bent < 0.02 && steps < 800, "A pulse arrives with the corners of its edges",
+           say("5 V, edges of 2 to 13 ns, steps of %.0f ns: what arrives is what set out within %.1f mV, in %d steps at most", 1e9 * pace, 1e3 * bent, static_cast<int>(steps)));
 }
 
 void testPlatesAndWires() {
@@ -510,6 +533,18 @@ void testDiodes() {
         w.rest();
         worst = std::max(worst, std::fabs(w.v(1) - q.get("volts")));
     }
+    // The makers' coefficients, from the coldest to the hottest air. (A blue crystal needs e^75 times its smallest current at -40 degrees.)
+    const double falls[] = {1.9, 1.9, 2.0, 2.0, 3.0, 3.0, 1.2};
+    double       strays  = 0.0;
+    for (const Model& m : kindOf(Is::Led).models)
+        for (double celsius : {-40.0, -10.0, 10.0, 85.0}) {
+            Rig        w;
+            const Part q = Rig::make(Is::Led, {}, m.name);
+            w.ambient    = celsius;
+            w.add(q, {1, 0}), w.part(Is::CurrentSource, {{"amps", q.get("amps")}}, {1, 0});
+            w.rest();
+            strays = std::max(strays, std::fabs(1e3 * (w.v(1) - q.get("volts")) / (celsius - 25.0) + falls[static_cast<size_t>(q.get("colour"))]));
+        }
     for (const Model& m : kindOf(Is::Zener).models) {
         double v[2];
         Part   q = Rig::make(Is::Zener, {}, m.name);
@@ -521,7 +556,8 @@ void testDiodes() {
         }
         worst = std::max({worst, std::fabs(v[0] - q.get("volts")), 0.1 * off((v[1] - v[0]) / (0.01 * q.get("at")), q.get("ohms"))});
     }
-    result(slope < -1.4 && slope > -2.6 && worst < 0.02, "Its voltage falls with the temperature; LEDs and Zener diodes keep theirs", say("%.2f mV/K; worst deviation of a named one %.3f V", slope, worst));
+    result(slope < -1.4 && slope > -2.6 && worst < 0.02 && strays < 0.05, "Its voltage falls with the temperature; LEDs and Zener diodes keep theirs",
+           say("%.2f mV/K; worst deviation of a named one %.3f V; LEDs from -40 to 85 \xC2\xB0" "C: within %.2f mV/K of their sheets", slope, worst, strays));
 }
 
 void testRectifier() {
@@ -2357,6 +2393,107 @@ void testLive(int seeds, int from) {
     result(stopped == 0 && worst < 1e-2, "Changing random circuits while they run", say("%d sheets, %d changes, %d stopped %s; currents in %d corners of the wires add up to %.1g A", seeds, rounds, stopped, words.c_str(), corners, worst));
 }
 
+// A part that conducts, "X1", at 5 V or behind a resistor. Nothing ties the circuit to its ground: what is left of sums that are not exact
+// cannot flow off there, and currents beyond all measure show at once.
+struct Afloat {
+    struct Way {
+        Is                       is;
+        std::vector<std::string> plus, minus;
+        const char*              weak = nullptr;  // the value that lets it burn out at 5 V
+        double                   value = 0.0;
+    };
+    Sheet s;
+    Live  l;
+    int   x = -1;
+
+    Afloat(const Way& w, bool straight) {
+        Draft      d("", "");
+        const auto join = [&](const std::string& pin, const char* net) {
+            Spot at;
+            if (d.sheet.pinAt(pin, at)) d.label(net, at.x, at.y);
+        };
+        d.put(Is::Supply, "V1", 0, 0, 0, {{"volts", 5.0}, {"amps", 50.0}}), d.put(Is::Resistor, "R1", 40, 20, 0, {{"ohms", 100.0}});
+        d.put(Is::Resistor, "R8", 40, 0), d.put(Is::Resistor, "R9", 40, 10), d.ground(60, 0);
+        join("V1.+", "PLUS"), join("V1.-", "MINUS"), join("R1.1", "PLUS"), join("R1.2", "BEHIND");
+        d.put(w.is, "X1", 20, 0);
+        for (const std::string& pin : w.plus) join("X1." + pin, straight ? "PLUS" : "BEHIND");
+        for (const std::string& pin : w.minus) join("X1." + pin, "MINUS");
+        s = d.done(), x = placeOf(s, "X1");
+        l.window(0.01);
+    }
+    Part&         part() { return s.parts[static_cast<size_t>(x)]; }
+    const Device* device() { return l.device(placeOf(s, "X1")); }
+    double        across() { return l.across(placeOf(s, "R1")); }
+};
+const std::vector<Afloat::Way>& waysAfloat() {
+    static const std::vector<Afloat::Way> ways = {
+        {Is::Diode, {"A"}, {"K"}},      {Is::Led, {"A"}, {"K"}},      {Is::Zener, {"K"}, {"A"}, "ohms", 5.0}, {Is::Zener, {"A"}, {"K"}, "ohms", 5.0}, {Is::Rgb, {"R"}, {"COM"}},
+        {Is::Rgb, {"G"}, {"COM"}},      {Is::Rgb, {"B"}, {"COM"}},    {Is::Npn, {"B", "C"}, {"E"}},           {Is::Pnp, {"E"}, {"B", "C"}}, {Is::Nmos, {"G", "D"}, {"S"}},
+        {Is::Nmos, {"S"}, {"G", "D"}, "rise", 1e3}, {Is::Pmos, {"S"}, {"G", "D"}}, {Is::Resistor, {"1"}, {"2"}, "ohms", 1.0}, {Is::Fuse, {"1"}, {"2"}}};
+    return ways;
+}
+
+// With other values, or as another model, a part goes on with what flows through it; the same voltage might be far too much for it.
+void testNewValues() {
+    std::string bad;
+    int         changes = 0;
+    double      worst   = 0.0;
+    for (const Afloat::Way& w : waysAfloat()) {
+        const Kind& k = kindOf(w.is);
+        struct Other { std::string name; Part part; };
+        std::vector<Other> others;
+        Afloat             start(w, false);
+        const Part         first = start.part();
+        for (size_t f = 0; f < k.fields.size(); ++f)
+            for (double v : {k.fields[f].lo, k.fields[f].hi}) others.push_back({std::string(k.fields[f].key) + " " + say("%g", v), first}), others.back().part.v[f] = v;
+        for (const Model& m : k.models) {
+            others.push_back({m.name, first});
+            for (const auto& v : m.values) others.back().part.put(v.first, v.second);
+        }
+        auto a = std::make_unique<Afloat>(w, false);
+        a->l.update(a->s), a->l.run(1e-3, kPatience);
+        for (const Other& o : others)
+            for (const Part* p : {&o.part, &first}) {
+                a->part() = *p, a->l.update(a->s), a->l.run(2e-4, kPatience), ++changes;
+                Afloat fresh(w, false);
+                fresh.part() = *p, fresh.l.update(fresh.s), fresh.l.run(1e-3, kPatience);
+                const double gap = std::fabs(a->across() - fresh.across());
+                const bool   dead = !a->l.error().empty() || !fresh.l.error().empty();
+                if (dead || gap > 0.05) bad += std::string(" ") + k.name + ", " + o.name + (p == &first ? " and back" : "") + ": " + (dead ? a->l.error() + fresh.l.error() : say("%.3f V off", gap)) + ";";
+                else worst = std::max(worst, gap);
+                if (!dead && !a->device()->burnt) continue;
+                a = std::make_unique<Afloat>(w, false);
+                a->l.update(a->s), a->l.run(1e-3, kPatience);
+            }
+    }
+    result(bad.empty(), "Other values and models, while it conducts", bad.empty() ? say("%d changes: %.1f mV at most from a circuit that began with them", changes, 1e3 * worst) : bad.substr(1, 1500));
+}
+
+// What burnt is a new part as soon as the circuit is changed: cold, and without the voltage that lay across its gap.
+void testNewParts() {
+    std::string bad;
+    int         burnt = 0;
+    for (const Afloat::Way& w : waysAfloat()) {
+        const std::string name = kindOf(w.is).name;
+        Afloat            a(w, true);
+        if (w.weak) a.part().put(w.weak, w.value);
+        a.l.update(a.s);
+        for (int k = 0; k < 200 && a.l.error().empty() && !a.device()->burnt; ++k) a.l.run(0.01, kPatience);
+        for (const char* other : {"R8", "R9"}) {  // at once, and when the burnt one is cold
+            if (!a.device()->burnt) {
+                bad += " " + name + ": does not burn" + (a.l.error().empty() ? ";" : ", " + a.l.error());
+                break;
+            }
+            a.s.erase({partOf(a.s, other).id}), a.l.update(a.s);
+            const bool fresh = !a.device()->burnt && a.device()->celsius() < 26.0;
+            a.l.run(0.3, kPatience);
+            if (!fresh || !a.l.error().empty()) bad += " " + name + (fresh ? ": " + a.l.error() : ": not a new one;");
+            else ++burnt;
+        }
+    }
+    result(bad.empty(), "What burnt is new in a changed circuit", bad.empty() ? say("%d times: cold, whole, and it goes on", burnt) : bad.substr(1, 1500));
+}
+
 // A change must not disturb what goes on: charges, currents, programs.
 void testChanges() {
     Sheet s = exampleNamed("lowpass")->make();
@@ -3233,7 +3370,7 @@ int main(int argc, char** argv) {
         {"plates", testPlatesAndWires}, {"diodes", testDiodes}, {"rectifier", testRectifier}, {"transistors", testTransistors}, {"mosfets", testMosfets}, {"opamps", testOpAmps}, {"logic", testTimerAndLogic},
         {"power", testPower}, {"motors", testMotors}, {"relay", testRelayLampFuse}, {"transformers", testTransformers}, {"battery", testBatteryAndHeat}, {"speaker", testSpeakerAndCrystal}, {"python", testPython}, {"sketch", testSketch}, {"programs", testPrograms}, {"greedy", testGreedy}, {"boards", testBoards}, {"limits", testBoardLimits}, {"catalogue", testCatalogue}, {"catalogue", testSearch}, {"catalogue", testSoldValues},
         {"makers", testDiodeSheets}, {"makers", testTransistorSheets}, {"makers", testMosfetSheets}, {"makers", testChipSheets}, {"makers", testPowerSheets}, {"makers", testPinSheets},
-        {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges},
+        {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges}, {"changes", testNewValues}, {"changes", testNewParts},
         {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview},
         {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"faults", testChangesAmid}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
         {"boards", testPorts}, {"boards", testDimming}, {"boards", testBeside}, {"boards", testAnew}, {"boards", testAlone}, {"boards", testBoardWords}, {"boards", testSideBySide}, {"chip", testInstructions}, {"chip", testOtherInstructions}, {"chip", testChipPorts}, {"chip", testCompiled}, {"files", testFiles},

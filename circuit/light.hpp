@@ -4,9 +4,13 @@
 // =============================================================================
 #pragma once
 
+#include <algorithm>
 #include <string>
 
 namespace ckt {
+
+// The resistance inside an ordinary LED takes no more than half of its voltage: the 4 ohms of a small one, in one for 1 A, would need 4 V.
+inline double ledOhms(double volts, double amps, double ohms) { return std::min(ohms, 0.5 * volts / amps); }
 
 // What a maker shows only as curves: Kingbright's WP154A4SUREQBFZGC (voltages, capacitances) and WP154A4SEJ3VBDZGW/CA
 // (temperatures). At x times its rated current a crystal's voltage is that of a junction (n = 2) and

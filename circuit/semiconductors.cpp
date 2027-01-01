@@ -35,16 +35,30 @@ struct Junction {
     double cj = 0.0, vj = 0.75, transit = 0.0;
     bool   diffused = false;                          // (see gradual)
     double was = 0.0;                                 // V: where the last round was
+    double most = 60.0;                               // beyond e to this its curve is straight
 
     void shape(double current, double slope) {
         is = current, nvt = slope;
         critical = nvt * std::log(nvt / (std::sqrt(2.0) * is));
+        most     = std::max(60.0, std::log(1e3 / is));  // (1000 A: a blue crystal at 20 mA is at e^55, and in the cold at e^75)
     }
+    // With other values it goes on with the current, and so with the charge, that it had. The same voltage may be far too much for it: a
+    // blue LED's 3.2 V, across a red one's crystal, are more amperes than there are in the world.
+    double flowing() const {
+        double slope;
+        return is * (steep(was / nvt, slope, most) - 1.0);
+    }
+    void follow(double amps) {
+        if (amps > 0.0) was = std::min(was, nvt * std::log1p(amps / is));
+    }
+    void   after(const Junction& o) { was = o.was, follow(o.flowing()); }
+    double least() const { return std::max(0.0, was); }       // V: where it goes on
+    bool   past(double v) const { return v > least() + nvt; }  // v is beyond that
     // Current and its slope at the voltage v, or at one nearer to the last if that is too far to go in one round.
     double at(double v, double& g, bool& limited) {
-        was = stepUp(v, was, nvt, critical, limited);
+        was = stepUp(v, was, nvt, critical, limited, most);
         double       slope;
-        const double e = steep(was / nvt, slope);
+        const double e = steep(was / nvt, slope, most);
         g              = is * slope / nvt;
         return is * (e - 1.0) + g * (v - was);
     }
@@ -74,13 +88,13 @@ class Diode : public Device {
 public:
     explicit Diode(const Part& p) : is_(p.is) { curved = true; }
     void set(const Part& p) override {
-        const double vt = thermalVolts(25.0);
+        const double vt = thermalVolts(25.0), flowed = j_.flowing();
         double       cool = p.get("rise");
         switch (is_) {
             case Is::Zener: {
                 // In reverse: the curve goes through its voltage at the test current with its dynamic resistance there.
-                const double r = p.get("ohms");
-                const double at = p.get("at");
+                // (That can take no more than a part of its voltage.)
+                const double at = p.get("at"), r = std::min(p.get("ohms"), 0.5 * p.get("volts") / at);
                 nz_ = std::min(1.0, 0.5 * r * at / vt);
                 rs_ = std::max(0.05, r - nz_ * vt / at);
                 back_.volts = p.get("volts") - at * rs_, back_.amps = at;
@@ -90,11 +104,14 @@ public:
                 break;
             }
             case Is::Led: {
-                static const double kGap[] = {1.95, 2.05, 2.15, 2.25, 2.75, 2.75, 1.35};
+                // V/K: so much less for each degree more (Kingbright: WP7113SURDK, ND, YD, SGD, QBC/D, QWC/D and F3C).
+                static const double kFalls[] = {1.9e-3, 1.9e-3, 2e-3, 2e-3, 3e-3, 3e-3, 1.2e-3};
                 colour_ = std::clamp(static_cast<int>(p.get("colour")), 0, 6);
-                amps_   = p.get("amps"), rs_ = p.get("rs"), gap_ = kGap[colour_];
+                amps_   = p.get("amps"), rs_ = ledOhms(p.get("volts"), amps_, p.get("rs"));
                 n_      = 2.0;
-                isAt25_ = amps_ / (std::exp((p.get("volts") - amps_ * rs_) / (n_ * vt)) - 1.0);
+                const double v = p.get("volts") - amps_ * rs_;  // of the junction alone
+                isAt25_ = amps_ / (std::exp(v / (n_ * vt)) - 1.0);
+                gap_    = v - 3.0 * vt + (25.0 + kKelvin) * kFalls[colour_];
                 back_.volts = 5.0 * 1.3, back_.amps = 1e-5;
                 j_.cj = 3e-11, j_.transit = 1e-8;
                 rated_ = 3.0 * amps_ * p.get("volts");
@@ -109,7 +126,10 @@ public:
         }
         const double inner = std::min(0.4 * cool, 60.0 / std::max(0.2, rated_));
         body_.set(inner, cool - inner, 0.02 / inner, 40.0 / cool);
-        warm();
+        warm(), j_.follow(flowed);
+    }
+    void suit(double* x) const override {
+        if (!burnt && j_.past(x[2] - x[1])) x[2] = x[1] + j_.least();
     }
     int     unknowns() const override { return 1; }  // the voltage inside, behind the series resistance
     Unknown unknown(int) const override { return {1e-6, true}; }
@@ -154,8 +174,8 @@ public:
     double seen(Seen s) const override { return s == kGlow && is_ == Is::Led && !burnt ? std::max(0.0, flows_ / amps_) : 0.0; }
     void   inherit(const Device& d) override {
         const Diode& o = static_cast<const Diode&>(d);
-        body_ = o.body_, j_.was = o.j_.was, back_.was = o.back_.was;
-        warm();
+        body_ = o.body_, back_.was = o.back_.was;
+        warm(), j_.after(o.j_);
     }
 
 private:
@@ -187,13 +207,17 @@ public:
         sign_ = p.get("common") > 0.5 ? -1.0 : 1.0, amps_ = p.get("amps"), ohms_ = p.get("board"), outer_ = p.get("rise");
         for (int k = 0; k < 3; ++k) {
             One&         o = one_[k];
-            const double v = p.get(kVolts[k]) - contactVolts(kCrystals[k], 1.0);  // of the junction alone
+            const double v = p.get(kVolts[k]) - contactVolts(kCrystals[k], 1.0), flowed = o.j.flowing();  // v: of the junction alone
             o.isAt25  = amps_ / (std::exp(v / (2.0 * vt)) - 1.0);
             o.gap     = v - 3.0 * vt + (25.0 + kKelvin) * kCrystals[k].falls;     // so that it falls with the temperature as it should
             o.j.cj    = kCrystals[k].farads, o.j.transit = 1e-8;
             o.back.volts = 5.0 * 1.3, o.back.amps = 1e-5;
-            warm(k);
+            warm(k), o.j.follow(flowed);
         }
+    }
+    void suit(double* x) const override {
+        for (int k = 0; k < 3; ++k)
+            if (!one_[k].gone && one_[k].j.past(sign_ * (x[In + k] - x[Com]))) x[In + k] = x[Com] + sign_ * one_[k].j.least();
     }
     int     unknowns() const override { return 3; }
     Unknown unknown(int) const override { return {1e-6, true}; }
@@ -262,7 +286,10 @@ public:
     void inherit(const Device& d) override {
         const RgbLed& o = static_cast<const RgbLed&>(d);
         house_ = o.house_;
-        for (int k = 0; k < 3; ++k) one_[k].above = o.one_[k].above, one_[k].j.was = o.one_[k].j.was, one_[k].back.was = o.one_[k].back.was, one_[k].share = o.one_[k].share, warm(k);
+        for (int k = 0; k < 3; ++k) {
+            one_[k].above = o.one_[k].above, one_[k].back.was = o.one_[k].back.was, one_[k].share = o.one_[k].share;
+            warm(k), one_[k].j.after(o.one_[k].j);
+        }
     }
 
 private:
@@ -292,11 +319,13 @@ private:
         const double   u = std::fabs(v), line = kWire + amps_ * ohms_, grow = c.deep / c.soft;
         double         x = o.share, slope = 1.0;
         for (int round = 0; round < 60; ++round) {
-            const double y = x * grow;
-            slope          = c.deep / std::sqrt(1.0 + y * y) + line;
-            const double next = std::max(0.0, x - (c.soft * std::asinh(y) + line * x - u) / slope), moved = std::fabs(next - x);
+            // asinh(y), with the root that its slope needs anyway; where the logarithm would lose digits, its series.
+            const double y = x * grow, z = y * y, root = std::sqrt(1.0 + z);
+            const double bent = y < 0.03 ? y * (1.0 - z * (1.0 / 6.0 - z * (3.0 / 40.0 - z * (5.0 / 112.0)))) : std::log(y + root);
+            slope             = c.deep / root + line;
+            const double next = std::max(0.0, x - (c.soft * bent + line * x - u) / slope), moved = std::fabs(next - x);
             x = next;
-            if (moved <= 1e-13 * x) break;
+            if (moved <= 1e-7 * x) break;  // (what is left is the square of that)
         }
         o.share = x, o.siemens = amps_ / slope;
         return v < 0.0 ? -amps_ * x : amps_ * x;
@@ -313,6 +342,7 @@ class Bipolar : public Device {
 public:
     explicit Bipolar(const Part& p) : sign_(p.is == Is::Pnp ? -1.0 : 1.0) { curved = true; }
     void set(const Part& p) override {
+        const double forth = be_.flowing(), back = bc_.flowing();
         beta25_ = p.get("beta"), is25_ = p.get("is"), leak25_ = p.get("leak"), ne_ = p.get("slope"), early_ = p.get("early"), knee_ = p.get("knee"), back_ = p.get("back");
         rb_ = std::max(0.01, p.get("rb")), rc_ = std::max(1e-3, p.get("rc")), re_ = std::max(1e-3, p.get("re"));
         be_.cj = p.get("cbe"), be_.transit = p.get("transit"), bc_.cj = p.get("cbc"), bc_.transit = p.get("recover");
@@ -320,7 +350,12 @@ public:
         volts_ = p.get("volts"), amps_ = p.get("amps"), zener_.volts = 1.25 * p.get("ebo"), zener_.amps = 1e-5;
         const double cool = p.get("rise"), inner = std::min(0.4 * cool, 125.0 / p.get("heat"));
         body_.set(inner, cool - inner, 0.02 / inner, 60.0 / cool);
-        warm();
+        warm(), be_.follow(forth), bc_.follow(back);
+    }
+    void suit(double* x) const override {
+        if (burnt) return;
+        if (be_.past(sign_ * (x[Bi] - x[Ei]))) x[Bi] = x[Ei] + sign_ * be_.least();
+        if (bc_.past(sign_ * (x[Bi] - x[Ci]))) x[Ci] = x[Bi] - sign_ * bc_.least();
     }
     int     unknowns() const override { return 3; }
     Unknown unknown(int) const override { return {1e-6, true}; }
@@ -393,8 +428,8 @@ public:
     double celsius() const override { return ambient + body_.above(); }
     void   inherit(const Device& d) override {
         const Bipolar& o = static_cast<const Bipolar&>(d);
-        body_ = o.body_, be_.was = o.be_.was, bc_.was = o.bc_.was, zener_.was = o.zener_.was;
-        warm();
+        body_ = o.body_, zener_.was = o.zener_.was;
+        warm(), be_.after(o.be_), bc_.after(o.bc_);
     }
 
 private:
@@ -423,11 +458,15 @@ public:
     void set(const Part& p) override {
         threshold25_ = p.get("threshold"), gain25_ = p.get("gain"), ohms25_ = std::max(1e-5, p.get("ohms")), lambda_ = p.get("lambda");
         cgs_ = p.get("cgs"), cgd_ = p.get("cgd"), rg_ = std::max(0.01, p.get("rg")), volts_ = p.get("volts"), most_ = p.get("gate");
+        const double flowed = diode_.flowing();
         body25_ = p.get("is");
         diode_.cj = p.get("cds"), diode_.transit = 3e-8;
         const double cool = p.get("rise"), inner = std::min(0.4 * cool, 125.0 / p.get("heat"));
         heat2_.set(inner, cool - inner, 0.02 / inner, 60.0 / cool);
-        warm();
+        warm(), diode_.follow(flowed);
+    }
+    void suit(double* x) const override {
+        if (!burnt && diode_.past(sign_ * (x[S] - x[Di]))) x[Di] = x[S] - sign_ * diode_.least();
     }
     int     unknowns() const override { return 2; }
     Unknown unknown(int) const override { return {1e-6, true}; }
@@ -502,8 +541,8 @@ public:
     double celsius() const override { return ambient + heat2_.above(); }
     void   inherit(const Device& d) override {
         const Mosfet& o = static_cast<const Mosfet&>(d);
-        heat2_ = o.heat2_, diode_.was = o.diode_.was, back_ = o.back_;
-        warm();
+        heat2_ = o.heat2_, back_ = o.back_;
+        warm(), diode_.after(o.diode_);
     }
 
 private:

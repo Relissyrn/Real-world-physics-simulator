@@ -1172,11 +1172,17 @@ public:
         m.t = v.t1;
         for (int k = 0; k < 2; ++k) m.wave[k] = v.v(2 * k, 2 * k + 1) + (z_ - r_) * v.v(4 + k);
         heat_ = r_ * (v.v(4) * v.v(4) + v.v(5) * v.v(5));
-        // A jump at one end arrives at the other as a jump.
-        const Moment& last = past_.back();
-        double        jump = 0.0;
-        for (int k = 0; k < 2; ++k) jump = std::max(jump, std::fabs(m.wave[k] - last.wave[k])), most_ = std::max(most_, std::fabs(m.wave[k]));
-        if (v.t1 - v.t0 <= 1.01 * finest && jump > 1e-3 * most_) breaks_.push_back(v.t0 + time_);
+        // A jump at one end arrives at the other as a jump, and a bend (where a pulse begins to rise, say) as a bend: there the
+        // engine has to look as closely again. What a bend is worth: how far the wave leaves its old way within a usual step.
+        const Moment &last = past_.back(), &older = past_[past_.size() > 1 ? past_.size() - 2 : 0];
+        const double  h = std::max(v.t1 - v.t0, 0.1 * finest), usual = std::min(1e3 * finest, time_);
+        double        news = 0.0;
+        for (int k = 0; k < 2; ++k) {
+            const double change = m.wave[k] - last.wave[k], was = last.t > older.t ? (last.wave[k] - older.wave[k]) / (last.t - older.t) : 0.0;
+            news                = std::max({news, std::fabs(change), std::fabs(change / h - was) * usual});
+            most_               = std::max(most_, std::fabs(m.wave[k]));
+        }
+        if (v.t1 - v.t0 <= 1.01 * finest && news > 1e-3 * most_) breaks_.push_back(v.t0 + time_);
         past_.push_back(m);
         while (past_.size() > 2 && past_[1].t < v.t1 - time_) past_.pop_front();
         bool now = false;

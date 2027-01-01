@@ -1014,6 +1014,7 @@ public:
     }
     double light() const override { return lit(b_.led, b_.sinks); }
     double flash() const override { return lit(b_.flash, false); }
+    bool resumes(const Device&) const override { return true; }
     void inherit(const Device& d) override {
         const Mini& o = static_cast<const Mini&>(d);
         if (&o.b_ != &b_) return;

@@ -143,9 +143,11 @@ private:
                 two('D', n[0], n[1], model(p, "D(IS=" + num(v("is")) + " N=" + num(v("n")) + " RS=" + num(v("rs")) + " CJO=" + num(v("cj")) + " TT=" + num(v("transit")) + " BV=" + num(1.1 * v("volts")) + ")"));
                 break;
             case Is::Zener: two('D', n[0], n[1], model(p, "D(IS=1e-14 RS=" + num(0.2 * v("ohms")) + " CJO=" + num(v("cj")) + " BV=" + num(v("volts")) + " IBV=" + num(v("at")) + ")")); break;
-            case Is::Led:
-                two('D', n[0], n[1], model(p, "D(N=2 RS=" + num(v("rs")) + " IS=" + num(v("amps") / (std::exp((v("volts") - v("amps") * v("rs")) / (2.0 * volt)) - 1.0)) + ")"));
+            case Is::Led: {
+                const double ohms = ledOhms(v("volts"), v("amps"), v("rs"));
+                two('D', n[0], n[1], model(p, "D(N=2 RS=" + num(ohms) + " IS=" + num(v("amps") / (std::exp((v("volts") - v("amps") * ohms) / (2.0 * volt)) - 1.0)) + ")"));
                 break;
+            }
             case Is::Rgb:  // for each colour its junction, before it its contact (one diode for each way), and a resistance
                 for (int k = 0; k < 3; ++k) {
                     static const char* const kTails[3][3] = {{"vr", "_red", "_red_contact"}, {"vg", "_green", "_green_contact"}, {"vb", "_blue", "_blue_contact"}};

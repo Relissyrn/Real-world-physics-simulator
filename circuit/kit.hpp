@@ -39,6 +39,7 @@ public:
     double heat() const override { return heat_; }
     double stored(const double* x) const override { return 0.5e-6 * (x[Vcc] - x[Gnd]) * (x[Vcc] - x[Gnd]); }
     double seen(Seen s) const override { return s == kLevel ? (awake_ ? 1.0 : 0.0) : 0.0; }
+    bool   resumes(const Device&) const override { return true; }
     void   inherit(const Device& d) override {
         const Powered& o = static_cast<const Powered&>(d);
         awake_ = o.awake_, burnt = o.burnt, fault = o.fault, strain_ = o.strain_, draw_ = o.draw_, volts_ = o.volts_, told = o.told, drops = o.drops;

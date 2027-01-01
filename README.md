@@ -538,7 +538,9 @@ internet behind the lab's router, and the programs that the lab runs itself neve
 panel says what is wrong and why (an LED without a resistor, a chip without a supply, a coil that is switched off
 without a diode, two outputs joined, a short circuit, 5 V at a 3.3 V pin, a bus without pull-ups, SDA and SCL swapped,
 nobody at the address that a program asks, a camera that is not plugged in, a program that listens at another speed than a
-module speaks, a Wi-Fi password that is not the router's, a call to a board that does not listen there …), and many of its findings have a button that puts them right: it adds the missing part and wires it.
+module speaks, a Wi-Fi password that is not the router's, a call to a board that does not listen there …), and many of its
+findings have a button that puts them right: it adds the missing part and wires it. What has burnt out is a new part as
+soon as you change the circuit; a computer, a module or a stepper motor stays burnt until you press *Put in a new one*.
 
 **Keeping it.** `Ctrl`+`S` saves the circuit, its programs and their files as one text file (`.circuit`), and `Ctrl`+`C`
 copies what is picked as text, to paste into another circuit or a message. *More* exports the circuit for SPICE (ngspice, LTspice) and the
@@ -1018,7 +1020,8 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
   since diodes and transistors are not straight lines.
 * **In time** they are solved with an implicit method of second order (TR-BDF2) that keeps every charge. It measures its
   error at every step and sets the length of the next one by it, between a 400th of the time that the scope shows and a
-  picosecond, and a step ends exactly where something switches.
+  picosecond, and a step ends exactly where something switches. Only what is over within a 400,000th of that time, or
+  sooner, is jumped over.
 * **The parts** follow their own laws, with what real ones add to them: Shockley's equation, and the charge stored in a
   junction, for diodes; the models of Gummel and Poon for bipolar transistors and of Enz, Krummenacher and Vittoz for
   MOSFETs; series resistance and leakage for capacitors; a core that fills up and its losses for coils; two travelling
@@ -1092,13 +1095,14 @@ These are the latest results:
 | Biot and Savart | the field in the middle of a square of wire, 10 cm wide, at 1 A | 11.3137 µT (exact: 11.3137) |
 | Neumann's integral, Nagaoka's table | two coils in the air; a coil from its shape | within 2·10⁻¹⁴ of the integral; within 0.004 % of the table |
 | Skin effect | 2 mm of copper at 1 MHz | 42.9 mΩ/m instead of 5.5 |
-| Heaviside's telegraph equations | a pulse in a 50 Ω cable | arrives after 50.54 ns; the echo from an open, a short-circuited and a 150 Ω end makes 1 V into 2.000, 0.000 and 1.500 V; a quarter of a wave turns 100 Ω into 25.000 Ω |
+| Heaviside's telegraph equations | a pulse in a 50 Ω cable | arrives after 50.54 ns; the echo from an open, a short-circuited and a 150 Ω end makes 1 V into 2.000, 0.000 and 1.500 V; a quarter of a wave turns 100 Ω into 25.000 Ω; sloped edges of 2 to 13 ns arrive with their corners, within 6 mV of 5 V |
 | Gauss | two plates | 88.542 pF, as ε₀A/d; a spark at 3 kV/mm |
-| Shockley | a diode behind a resistor; transistors | 4.351061 mA (exact: 4.351061), −2.06 mV/K; 59.2 mV for ten times the current |
+| Shockley | a diode behind a resistor; transistors; LEDs in seven colours from −40 to 85 °C | 4.351061 mA (exact: 4.351061), −2.06 mV/K; 59.2 mV for ten times the current; the voltages of the LEDs fall as in Kingbright's sheets, within 0.03 mV/K |
+| Changes while it runs | eight kinds of semiconductor, resistors and fuses in a circuit without a ground: each value to both its ends, each model, and back; and what has burnt | 718 changes: 15 mV at most from a circuit that began with the new values; 28 times what burnt is new as soon as something else is changed |
 | Transistors | a differential pair, an amplifier, a MOSFET | within 0.0007 of tanh; gain 40.6 (g·R: 40.7); the square law within 0.00 %, 59.8 mV per tenfold below the threshold |
 | Johnson and Nyquist | the noise of a resistor beside a capacitor | 4.06 nV/√Hz for 1 kΩ, as √(4kTR); 2.029 µV in all, as √(kT/C) |
 | Frequency response | an RC filter; a resonant circuit from 100 Hz to 10 MHz | 0.707106 and −45.0000° at the corner; within 0.0003 of R/(R + jωL + 1/jωC) |
-| RGB LED | the curves from 1 to 29 mA and the temperature coefficients in Kingbright's sheets; three currents and one leg for all; sweep, frequency response and noise against the slope of its curve; 2000 mixes of its light against the spectra of its crystals; pulses for 10, 50 and 100 % of the time, and how much they flicker; the same colour from five libraries | 9 mV (red), 35 mV (green) and 23 mV (blue) off at most, −2.00, −3.00 and −3.00 mV/K; the common leg carries the sum; 10⁻⁷ dB and 0.001 %; within 0.0002 of the eye's numbers; 10, 50 and 100 % of the light; 100 pulses a second look steady within 1.6 %; 94 examples from the documentation of `colorzero` give what it says there |
+| RGB LED | the curves from 1 to 29 mA and the temperature coefficients in Kingbright's sheets; three currents and one leg for all; sweep, frequency response and noise against the slope of its curve; 2000 mixes of its light against the spectra of its crystals; pulses for 10, 50 and 100 % of the time, and how much they flicker; the same colour from five libraries | 9 mV (red), 35 mV (green) and 23 mV (blue) off at most, −2.00, −3.00 and −3.00 mV/K from −40 to 85 °C; the common leg carries the sum; 10⁻⁷ dB and 0.001 %; within 0.0002 of the eye's numbers; 10, 50 and 100 % of the light; 100 pulses a second look steady within 1.6 %; 94 examples from the documentation of `colorzero` give what it says there |
 | Motors | speed, starting current, run-up, load | 9600 rpm, 1.47 A, 28 ms, 5628 rpm at 3 mN·m, as in the formulas |
 | Stepper motors | a 28BYJ-48 with its ULN2003 board, a NEMA 17 with an A4988: their steps, their currents, how fast they start and what they can carry | 510 steps of the small one turn its shaft by 90.09° (2038 for a turn, as its gear says); it keeps up or loses steps at 10 of 10 rates and loads as its data sheet has them; the A4988's currents keep to its table within 1.8 mA at 258 places; the NEMA 17 swings about a step at 196 Hz, and a mass at such a spring at 198; what the supply gives is heat and moving mass within 0.24 % |
 | Heat | a lamp, a fuse, a resistor | the cold filament takes 14 times its current; a 1 A fuse melts after 26.6 ms at 3 A; 2.5 W burn a ¼ W resistor in 1.9 s |

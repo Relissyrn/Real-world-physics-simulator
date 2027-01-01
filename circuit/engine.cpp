@@ -387,8 +387,8 @@ double Engine::lastingError(double h) {
 bool Engine::step(double until) {
     if (!error_.empty() || until <= t_) return false;
     const Dust   swept;
-    const double finest = accuracy.finest * accuracy.longest, sharp = std::min(finest, kSharp), tiny = std::max(1e-12, 32.0 * 2.3e-16 * std::fabs(t_));
-    const double loose  = std::max(sharp, 0.01 * finest);  // the most that matters in this picture
+    const double finest = accuracy.finest(), sharp = std::min(finest, kSharp), tiny = std::max(1e-12, 32.0 * 2.3e-16 * std::fabs(t_));
+    const double loose  = std::max(sharp, 1e-6 * accuracy.longest);  // the most that matters in this picture
     double longest = accuracy.longest, limit = std::max(until, t_ + tiny);
     for (auto& d : devices_) {
         longest        = std::min(longest, d->longestStep());
@@ -573,8 +573,10 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
         x.assign(m + 1, 0.0);
         row.resize(m);
         for (int k = 0; k < m; ++k) row[k] = k + 1;
-        if (i < static_cast<int>(from.size()) && static_cast<int>(from[i].size()) == m) std::copy(from[i].begin(), from[i].end(), x.begin() + 1);
-        else {
+        if (i < static_cast<int>(from.size()) && static_cast<int>(from[i].size()) == m) {
+            std::copy(from[i].begin(), from[i].end(), x.begin() + 1);
+            d.suit(x.data() + 1);
+        } else {
             d.rest(x.data() + 1);
             for (int k = 0; d.follows() && k < d.pins; ++k) x[k + 1] = x_[rows_[d.base + k]];
         }
@@ -614,6 +616,14 @@ void Engine::recall() {
 void Engine::refresh() {
     forgive();
     if (tooLarge()) return;
+    std::vector<double> x;
+    for (const auto& d : devices_) {
+        const int m = d->pins + d->unknowns();
+        x.resize(static_cast<size_t>(m));
+        for (int k = 0; k < m; ++k) x[static_cast<size_t>(k)] = x_[rows_[d->base + k]];
+        d->suit(x.data());
+        for (int k = d->pins; k < m; ++k) x_[rows_[d->base + k]] = x[static_cast<size_t>(k)];
+    }
     recall();
     f0_   = f1_;
     q0_   = q1_;

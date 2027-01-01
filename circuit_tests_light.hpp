@@ -47,11 +47,11 @@ void testCrystals() {
     for (const Point& q : {Point{0, 1, 1.70}, {0, 4, 1.79}, {0, 20, 1.90}, {0, 29, 1.94}, {1, 1, 2.64}, {1, 4, 2.90}, {1, 9, 3.09}, {1, 20, 3.28}, {1, 29, 3.365}, {2, 1, 2.52}, {2, 4, 2.74}, {2, 9, 2.96}, {2, 20, 3.28}, {2, 29, 3.48}})
         curve[q.colour] = std::max(curve[q.colour], std::fabs(crystalVolts(kingbright, q.colour, 1e-3 * q.ma) - q.volts));
     if (curve[0] > 0.02 || curve[1] > 0.04 || curve[2] > 0.04) bad += " a curve is not the maker's;";
-    // Warmer: 2, 3 and 3 mV less for each degree at 20 mA.
+    // Warmer: 2, 3 and 3 mV less for each degree at 20 mA, from the coldest to the hottest air.
     std::string slopes;
     const Part  anode = Rig::make(Is::Rgb, {}, "WP154A4SEJ3VBDZGW/CA");
     for (int k = 0; k < 3; ++k) {
-        const double slope = 1e3 * (crystalVolts(anode, k, 0.02, 50.0) - crystalVolts(anode, k, 0.02, 0.0)) / 50.0;
+        const double slope = 1e3 * (crystalVolts(anode, k, 0.02, 85.0) - crystalVolts(anode, k, 0.02, -40.0)) / 125.0;
         slopes += say(k ? ", %.2f" : "%.2f", slope);
         if (std::fabs(slope + (k ? 3.0 : 2.0)) > 0.1) bad += say(" %s: %.2f mV/K;", kCrystals[k].name, slope);
     }
@@ -657,6 +657,8 @@ void testColourCircuits() {
         std::string all;
         for (const std::string& n : names) all += (all.empty() ? "" : ", ") + n;
         reads("rainbow", all, "red, orange red, orange, amber, yellow, yellowish green, green, bluish green, turquoise, light blue, blue, violet, purple, magenta, pink, red");
+        // It has to run as fast as the real one: each of the 1471 edges in a second may take a few steps only.
+        check("rainbow", "thousands of steps a second", 1e-3 * static_cast<double>(r.l.engine()->steps()) / r.l.time(), 20.0, 3.0);
         over(r);
     }
     {

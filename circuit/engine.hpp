@@ -34,6 +34,7 @@
 
 #include "device.hpp"
 
+#include <algorithm>
 #include <complex>
 #include <memory>
 #include <string>
@@ -46,8 +47,10 @@ struct Accuracy {
     double relative = 1e-4;   // error of a step, compared with the largest value so far
     double volts    = 1e-6;   // and besides, of a voltage
     double longest  = 1e-3;   // s: no step longer than this
-    double finest   = 1e-4;   // changes quicker than this share of the longest step are passed over, not followed
-                              // (but what a chip notices, and when, is found as exactly as it matters to it whatever the steps are: Device::slack())
+    // s: changes quicker than this are passed over, not followed. (But what a chip notices, and when, is found as exactly as it
+    // matters to it whatever the steps are: Device::slack().) With 400 of the longest steps in a picture it is a 400,000th of that,
+    // or 0.1 us where that is less; but in the longest pictures, where even this would be many steps, a 4,000,000th.
+    double finest() const { return std::max(1e-4 * longest, std::min(1e-3 * longest, 1e-7)); }
 };
 
 class Engine {
