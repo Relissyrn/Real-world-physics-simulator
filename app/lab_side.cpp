@@ -2,6 +2,7 @@
 // mini-computer with its console; and, with nothing picked, the circuit as a whole: what is wrong with it, and its energy.
 #include "lab.hpp"
 
+#include "../circuit/letters.hpp"
 #include "../circuit/light.hpp"
 #include "../circuit/modules.hpp"
 #include "../circuit/runner.hpp"
@@ -266,7 +267,9 @@ void Lab::drawPart(const ckt::Part& p, float& y) {
         edge(boxOf(sideX_, y, sideW_, 26.0f), 4.0f, hex(theme::kLine));
         y += 36.0f;
     }
-    if (const ckt::Device* d = live >= 0 ? live_.device(live) : nullptr; d && d->burnt) {  // what became of it
+    const ckt::Device* d      = live >= 0 ? live_.device(live) : nullptr;
+    const bool         ruined = d && d->burnt;
+    if (ruined) {  // what became of it
         const float top = y;
         const std::vector<std::wstring> lines = a_.wrapText(fromUtf8(d->fault), sideW_ - 24.0f, kFontBody);
         const Box   r   = boxOf(sideX_, y, sideW_, 26.0f + 17.0f * static_cast<float>(lines.size()) + 34.0f);
@@ -279,7 +282,7 @@ void Lab::drawPart(const ckt::Part& p, float& y) {
     }
     // What the review says about it.
     for (size_t i = 0; i < findings_.size(); ++i)
-        if (findings_[i].part == id && !(findings_[i].renew && findings_[i].fix == ckt::Finding::Replace)) drawFinding(static_cast<int>(i), y);
+        if (findings_[i].part == id && !(ruined && findings_[i].renew && findings_[i].fix == ckt::Finding::Replace)) drawFinding(static_cast<int>(i), y);
     if (p.is == ckt::Is::Router) drawCell(p, y);
     drawFields(p, y);
     if (p.is == ckt::Is::Router) drawNet(p, y);
@@ -531,7 +534,16 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
             break;
         }
         case Is::Oled: say(L"Display", seen(ckt::kGlow) > 0.0 ? L"on" : L"off"); break;
-        case Is::TextLcd: say(L"Light behind it", seen(ckt::kGlow) > 0.5 ? L"on" : L"off"); break;
+        case Is::TextLcd:
+        case Is::Lcd16:
+            if (const ckt::TextPanel* const glass = dynamic_cast<const ckt::TextPanel*>(d); glass && dynamic_cast<const ckt::Listener*>(d)->ready()) {
+                const ckt::TextPanel::Contrast c = glass->contrast();
+                say(L"Between VDD and V0", labValue(c.volts, "V", 3)), say(L"Best read at", labValue(c.best, "V", 3));
+            }
+            if (p.is == Is::TextLcd) say(L"Light behind it", seen(ckt::kGlow) > 0.5 ? L"on" : L"off");
+            else if (!d->fault.empty() && !d->burnt) say(L"Light behind it", L"burnt out");
+            else say(L"Light behind it", live_.seenLight(live) > 1e-3 ? labValue(live_.seenLight(live) * p.get("amps"), "A", 3) + L" of " + labValue(p.get("amps"), "A", 3, true) : std::wstring(L"off"));
+            break;
         case Is::Motion: say(L"State", d->words().empty() ? L"measures" : L"asleep: a program must wake it"); break;
         case Is::Clock: say(L"Its time", oneLine(d->words())); break;
         case Is::Volts16: say(L"Last measured", d->words().empty() ? L"nothing yet" : oneLine(d->words())); break;

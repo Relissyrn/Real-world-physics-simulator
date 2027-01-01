@@ -339,10 +339,34 @@ struct Ear : public Listener {
     }
 };
 
+// The wires of a text display at a board's pins. Its chip looks at the others whenever E goes down, and at no other time, and
+// nobody else is there to see what they do meanwhile. So once it has understood exactly what a program puts out, with every wire up
+// and down, the edges that follow stay on the board: the chip hears what lay at its pins each time that E went down, and when, and
+// the wires catch up with the program every 20 ms. After a second, after every change of the circuit, and as long as a probe looks
+// at one of the wires, the edges are real ones again.
+struct Panel {
+    enum { kRs = 8, kE = 9, kRw = 10, kWires = 11 };
+    static constexpr double kTrust = 1.0, kBlock = 0.02;  // s
+    struct Stroke {  // of E
+        double   at;
+        unsigned levels;  // of D0 to D7 and RS
+    };
+    Listener* who = nullptr;
+    int       wire[kWires] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};  // the GPIO at each: -1 none
+    unsigned  used = 0;                   // which of D0 to D7 and RS hang at a GPIO
+    unsigned  now  = 0;                   // the levels that the program has put out last
+    unsigned  up = 0, down = 0, beside = 0;  // those that have been understood so far; and what the chip sees at the wires that are not used
+    double    until = -1.0;               // s: so long that holds
+    int       hub   = 0, block = 0;
+    bool      hides = false;              // the edges stay here just now
+    std::vector<Stroke> sent, kept;       // over the wires, but it is not yet known how they were understood; and not over the wires
+    bool high(int w) const { return (now >> w & 1) != 0; }
+};
+
 class Brain : public PinHost {
 public:
     explicit Brain(const Board& b) : board(b) {
-        for (int g = 0; g < 64; ++g) lines[g].pull = usual(g);
+        for (int g = 0; g < 64; ++g) lines[g].pull = usual(g), lead[g] = -1;
     }
     const Board& board;
     Program      program;
@@ -385,6 +409,10 @@ public:
         double seconds = 0.0, fine = 0.0, at = 0.0, ends = 0.0;
     };
     Hurry            hurry[64];       // the last bytes that have gone by without their edges
+    Panel            panel;
+    double           past = 0.0;      // s: so far the circuit has got
+    int              lead[64];        // which of its wires a GPIO is, or -1
+    std::vector<std::array<int, 11>> shows_;  // what the program takes for the wires of text displays
     bool             always = false;  // every edge over a bus is to be a real one
     bool             anew   = false;  // the program wants the computer to start again
     std::vector<Camera*> cameras;     // at its connectors
@@ -424,7 +452,8 @@ public:
         if (good || !chip) asks = false;
     }
     void quiet() {  // the pins as they are without a program
-        acts.clear(), dues.clear(), said.clear(), anew = asleep = false, films = 0.0, wants = 1.0;
+        if (panel.hides) catchUp(kNever);
+        acts.clear(), dues.clear(), said.clear(), shows_.clear(), anew = asleep = false, films = 0.0, wants = 1.0;
         for (Ear& e : ears) e.quiet();
         for (int g = 0; g < 64; ++g) {
             if (origin().frozen >> g & 1) continue;
@@ -497,11 +526,15 @@ public:
     }
     bool output(int g, bool high, double at) override {
         if (beyond(g)) return false;
+        const int w = lead[g];
+        if (w >= 0 && panel.hides && panel.high(w) == high) return false;
         Line l = latest(g);
-        if (l.mode == PinLook::Output && l.high == high) return false;
+        if ((w < 0 || !panel.hides) && l.mode == PinLook::Output && l.high == high) return false;
         l      = Line();
         l.mode = PinLook::Output, l.high = high;
-        return act(g, l, at);
+        if (w < 0) return act(g, l, at);
+        const int block = panel.block;
+        return keeps(w, high, at) ? panel.block != block : act(g, l, at);
     }
     bool pwm(int g, double hertz, double duty, double at) override {
         if (beyond(g)) return false;
@@ -577,6 +610,7 @@ public:
     }
     void freeze(int g, bool on, double at) override {
         if (beyond(g)) return;
+        if (panel.hides) shows(at);
         later(at, at, [this, g, on, at] {
             if (on) origin().frozen |= 1ull << g, meant[g] = lines[g];
             else if (origin().frozen >> g & 1) origin().frozen &= ~(1ull << g), put(meant[g], g, at);
@@ -627,6 +661,9 @@ public:
         said.insert(after, std::move(what));
         if (said.size() > 500) said.pop_front();
     }
+    void displays(const std::array<int, 11>& wires) override {
+        if (std::find(shows_.begin(), shows_.end(), wires) == shows_.end() && shows_.size() < 16) shows_.push_back(wires);
+    }
     const std::vector<Listener*>& at(int g) const override { return beyond(g) ? there[0] : there[g]; }
     // (With 3000 bytes across a scope's picture nobody can tell one from the next.)
     static constexpr double kEnough = 3000.0;  // so many of them on the scope are too many to be seen
@@ -652,6 +689,7 @@ public:
     bool   level(int g, double at) override {
         if (beyond(g)) return false;
         if (foot[g] < 0) return alone(lines[g], at);
+        if (panel.hides && lead[g] >= 0) return panel.high(lead[g]);
         const bool s = lines[g].state, half = turns(g, s, view.t0, view.tm) <= at ? !s : s;
         return turns(g, half, view.tm, view.t1) <= at ? !half : half;  // (so that it agrees with edge() to the last bit)
     }
@@ -688,6 +726,99 @@ public:
     }
     bool follow(bool s, double v) const { return s ? v >= board.falls : v > board.rises; }
 
+    // ---- The wires of a text display
+    // Who hangs at which pin now. True: the pins had to catch up with the program.
+    bool faces(const std::vector<int>& leads) {
+        const bool late = panel.hides;
+        if (late) catchUp(-1.0);
+        Panel p;
+        p.kept = std::move(panel.kept), p.beside = panel.beside, p.block = panel.block;
+        for (int g = 0; g < 64; ++g) {
+            const int k = board.pinOf(g), w = k >= 0 && static_cast<size_t>(k) < leads.size() && there[g].size() == 1 ? leads[static_cast<size_t>(k)] : -1;
+            lead[g]     = -1;
+            if (w < 0 || p.wire[w] >= 0 || (p.who && p.who != there[g].front())) continue;
+            p.who = there[g].front(), p.wire[w] = g, lead[g] = w;
+            if (w <= Panel::kRs) p.used |= 1u << w;
+            if (const Line l = latest(g); l.mode == PinLook::Output && l.high) p.now |= 1u << w;
+        }
+        panel = std::move(p);
+        tells();
+        return late;
+    }
+    // What its chip has to know of what stayed here.
+    void tells() {
+        for (const Panel::Stroke& s : panel.kept)
+            if (panel.who) panel.who->hears(static_cast<int>(s.levels | panel.beside), s.at);
+        panel.kept.clear();
+    }
+    // The pins take on the levels that they have for the program: between two steps, when nothing is under way any more. 't' is
+    // when: at kNever they are to change anyway, and below 0 the chip will be told later.
+    void catchUp(double t) {
+        panel.hides = false;
+        for (int w = 0; w < Panel::kWires; ++w)
+            if (const int g = panel.wire[w]; g >= 0 && t < kNever) lines[g].high = panel.high(w);
+        if (t >= 0.0) tells();
+    }
+    // The same while the program goes on: then it is an act like any other.
+    void shows(double at) {
+        panel.hides = false;
+        for (int w = 0; w < Panel::kWires; ++w) {
+            const int g = panel.wire[w];
+            if (g < 0) continue;
+            Line l = latest(g);
+            if (l.high != panel.high(w)) l.high = !l.high, queue({at, g, l});
+        }
+        later(at, at, [this] { tells(); });
+    }
+    // Nobody would see an edge at its wires, and it understands them all.
+    bool sure(double at) {
+        const Panel& p = panel;
+        if (!p.who || always || !meets || meets->id != p.hub || at > p.until || (p.up & p.down) != p.used || p.high(Panel::kRw) || !meets->here(p.who) || !p.who->ready()) return false;
+        for (int g : p.wire)
+            if (g >= 0 && (!lonely[g] || looks[g] > 0.0 || lines[g].dead || (origin().frozen >> g & 1) || latest(g).mode != PinLook::Output)) return false;
+        return true;
+    }
+    // Has it understood what has gone over the wires?
+    void learns() {
+        Panel&       p    = panel;
+        const double by   = past - 1e-6;  // (what has only just happened is still on its way)
+        size_t       ripe = 0;
+        while (ripe < p.sent.size() && p.sent[ripe].at < by) ++ripe;
+        if (ripe == 0 || !meets) return;
+        if (p.hub != meets->id) p.hub = meets->id, p.up = p.down = 0;
+        const double after = ripe < p.sent.size() ? p.sent[ripe].at : kNever;
+        const auto   first = p.sent.begin();
+        size_t       k     = ripe;
+        bool         same  = true;
+        for (auto n = meets->notes.rbegin(); same && n != meets->notes.rend() && n->at >= first->at; ++n) {
+            if (n->who != p.who || n->at >= after) continue;
+            const unsigned levels = static_cast<unsigned>(n->byte);
+            same = k > 0 && ((levels ^ p.sent[--k].levels) & p.used) == 0 && (!(p.up | p.down) || (levels & ~p.used) == p.beside);
+            if (same) p.up |= levels & p.used, p.down |= ~levels & p.used, p.beside = levels & ~p.used;
+        }
+        if (same && k == 0) p.until = past + Panel::kTrust;
+        else p.up = p.down = 0, p.until = -1.0;
+        p.sent.erase(first, first + static_cast<std::ptrdiff_t>(ripe));
+    }
+    // An edge at one of its wires. True: the circuit need not know of it.
+    bool keeps(int w, bool high, double at) {
+        Panel&     p   = panel;
+        const bool was = p.high(Panel::kE);
+        if (!p.sent.empty()) learns();
+        if (was) {  // (a pulse of E ends as it has begun)
+        } else if (p.hides && !sure(at)) {
+            shows(at);
+        } else if (!p.hides && sure(at)) {
+            p.hides = true;
+            later(at + Panel::kBlock, at, [this, at, n = ++p.block] {
+                if (panel.hides && panel.block == n) catchUp(at + Panel::kBlock);
+            });
+        }
+        p.now = high ? p.now | 1u << w : p.now & ~(1u << w);
+        if (w == Panel::kE && was && !high) (p.hides ? p.kept : p.sent).push_back({at, p.now & p.used});
+        return p.hides;
+    }
+
     void expect(double at, std::function<void()> what) {
         auto after = dues.begin();
         while (after != dues.end() && after->at <= at) ++after;
@@ -702,6 +833,7 @@ private:
         return lines[g];
     }
     bool act(int g, const Line& l, double at) {
+        if (panel.hides && lead[g] >= 0) shows(at);
         if (foot[g] < 0 && g != board.led && g != board.flash) return put(l, g, at), false;  // nothing is connected: nobody else has to know
         queue({at, g, l});
         return true;
@@ -897,6 +1029,7 @@ public:
         Brain&     m    = *brain_;
         bool       jump = false;
         const auto dt   = v.t1 - v.t0;
+        m.past          = v.t1;
         // What the program did up to now, and the edges of the PWM signals.
         jumped      = 0;
         size_t done = 0;
@@ -1028,6 +1161,7 @@ public:
         Hub* const meets = brain_->meets;
         leave();
         brain_ = o.brain_;  // the program goes on
+        brain_->panel.who = nullptr;  // (until somebody has looked at the wires)
         std::copy(foot, foot + 64, brain_->foot);
         brain_->ground = ground, brain_->rail = rail, brain_->aref = aref, brain_->always = every_;
         if (meets) join(*meets);
@@ -1041,9 +1175,10 @@ public:
         brain_->meets = &hub;
         for (Ear& e : brain_->ears) e.hub = &hub, hub.all.push_back(&e);
     }
-    void watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<std::vector<Listener*>>& there) override {
+    bool watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<int>& leads, const std::vector<std::vector<Listener*>>& there) override {
         for (size_t k = 0; k < b_.pins.size() && k < looks.size(); ++k)
             if (const int g = b_.pins[k].gpio; g >= 0) brain_->looks[g] = looks[k], brain_->lonely[g] = lonely[k], brain_->there[g] = there[k];
+        return brain_->faces(leads);
     }
 
     bool sees(const std::vector<Camera*>& cameras) override {
@@ -1101,6 +1236,7 @@ public:
     int                restarts() const override { return fell_; }
     double             lowest() const override { return lowest_; }
     const std::deque<Spoken>& spoken() const override { return brain_->said; }
+    const std::vector<std::array<int, 11>>& displays() const override { return brain_->shows_; }
     Unseen             hidden(int pin, double now) const override {
         const int g = b_.pins[static_cast<size_t>(pin)].gpio;
         if (g < 0 || brain_->looks[g] <= 0.0 || !brain_->quick(g, brain_->hurry[g].fine) || now <= brain_->hurry[g].at - 1.0 || now >= brain_->hurry[g].at + 3.0) return {};
@@ -1270,7 +1406,7 @@ Kind boardKind(const Board& b) {
     k.fields.push_back({"draws", "Needs for itself", "A", 1e-3, 3.0, b.draws, sLog, false, "Without anything connected to its pins."});
     k.fields.push_back({"ohms", "Resistance of an output", kOhm, 5.0, 500.0, b.ohms, sLog, false, "Of the transistor that joins the pin to its supply or to ground."});
     k.fields.push_back({"boot", "Time to start", "s", 1e-3, 60.0, 0.0, sLogZero, false, "From power to the first line of the program. A real Raspberry Pi takes about 20 s."});
-    k.fields.push_back({"buses", "Buses", "", 0.0, 1.0, 0.0, sChoice, false, "I\xc2\xb2" "C, SPI and serial ports are simulated edge by edge. Quick: once a conversation has gone over the wires that way, and both sides have understood each other, what follows is handed over in one go: it takes just as long, but your computer has far less to do. While a probe looks closely at a wire, every edge is a real one anyway.", "Quick|Edge by edge"});
+    k.fields.push_back({"buses", "Buses", "", 0.0, 1.0, 0.0, sChoice, false, "I\xc2\xb2" "C, SPI, serial ports and the wires of text displays are simulated edge by edge. Quick: once a conversation has gone over the wires that way, and both sides have understood each other, what follows is handed over in one go: it takes just as long, but your computer has far less to do. While a probe looks closely at a wire, every edge is a real one anyway.", "Quick|Edge by edge"});
     if (b.radio.maker) k.fields.push_back({"metres", "Distance to the router", "m", 0.1, 1000.0, 3.0, sLog, false, "The farther it is away the weaker is the Wi-Fi: beyond 100 m it gets slow, and beyond 250 m it is gone."});
     k.fields.push_back({"rate", "Instructions per second", "", 1e5, 5e7, 1.0 / b.pace.instruction, sLog, false, "How quickly the program runs. More of them need more of your computer's time."});
     return k;

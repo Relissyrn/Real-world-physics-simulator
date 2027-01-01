@@ -578,7 +578,7 @@ int bottomOf(const Part& p) {
         case Is::Servo: return 2;
         case Is::Ultrasonic: return 3;
         case Is::Encoder: case Is::Uln2003: return 4;
-        case Is::Joystick: return 0;
+        case Is::Joystick: case Is::Lcd16: return 0;
         case Is::Pir: return 2;
         case Is::A4988: return 9;
         case Is::OpAmp: case Is::Comparator: return 4;

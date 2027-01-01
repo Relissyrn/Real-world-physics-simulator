@@ -8,6 +8,7 @@
 #include "buses.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 
@@ -403,15 +404,25 @@ Did wStore(Call& c) {  // what stays without electricity: from where, and how ma
 Did wCore(Call& c) { return c.f.core = static_cast<int>(c.whole(0, nullptr, c.f.core)), c.give(Value::of(c.f.core)); }
 Did wEnds(Call& c) { return c.f.done = true, c.f.stage = 0, Did::Again; }
 Did wAnew(Call& c) { return c.m.reboot(c.f.clock, "(the board starts again)\n"), c.nothing(); }
-Did wNumber(Call& c) {  // of a pin, which may be a machine.Pin
+Did wNumber(Call& c) {  // of a pin, which may be a machine.Pin; True after it: it is a place on the header
     int g;
+    if (c.yes(1, nullptr, false)) return c.give(Value::of(c.pos[0].whole() ? c.m.pins.physical(static_cast<int>(c.pos[0].i)) : -1));
     return pinAt(c, g) ? c.give(Value::of(g)) : Did::Raise;
+}
+Did wPanel(Call& c) {  // ((RS, RW, E, the four or eight data lines)): a program takes these pins for the wires of a text display; 255: none
+    std::vector<Value>  all;
+    std::array<int, 11> wires;
+    wires.fill(-1);
+    if (c.n < 1 || !c.m.iterate(c.pos[0], all)) return Did::Raise;
+    for (size_t k = 0; k < all.size() && k < 11; ++k)
+        if (all[k].whole() && all[k].i >= 0 && all[k].i < 64) wires[k == 0 ? 8 : k == 1 ? 10 : k == 2 ? 9 : k - 3 + (all.size() < 11 ? 4 : 0)] = static_cast<int>(all[k].i);
+    return c.m.pins.displays(wires), c.nothing();
 }
 Did wExtra(Call& c) { return c.give(Value::of(static_cast<long long>(c.m.pace.extra))); }  // bytes of the memory that an ESP32-CAM has besides its own
 
 const std::vector<Entry> kWires = {{"i2c", wI2c, 0, 0}, {"uart", wUart, 0, 0}, {"spi", wSpi, 0, 0}, {"lights", wLights, 0, 0}, {"dips", wDips, 0, 0}, {"reset", wReset, 0, 0}, {"tell", wTell, 0, 0}, {"hear", wHear, 0, 0}, {"drain", wDrain, 0, 0}, {"error", wError, 0, 0},
                                     {"output", wOutput, 0, 0}, {"input", wInput, 0, 0}, {"level", wLevel, 0, 0}, {"nobody", wNobody, 0, 0}, {"pwm", wPwm, 0, 0}, {"board", wBoard, 0, 0}, {"text", wText, 0, 0}, {"store", wStore, 0, 0},
-                                   {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0}, {"extra", wExtra, 0, 0}, {"number", wNumber, 0, 0},
+                                   {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0}, {"extra", wExtra, 0, 0}, {"number", wNumber, 0, 0}, {"panel", wPanel, 0, 0},
                                    {"PI", nullptr, OfPi, 'i'}, {"PICO", nullptr, OfPico, 'i'}, {"ESP", nullptr, OfEsp, 'i'}, {"SOFT", nullptr, OfSoft, 'i'}, {"SKETCH", nullptr, OfSketch, 'i'}};
 const std::vector<Entry> kMachinePorts = {{"I2C", mI2c<false>, 0, 0}, {"SoftI2C", mI2c<true>, 0, 0}, {"UART", mUart, 0, 0}, {"SPI", mSpi, 0, 0}, {"SoftSPI", mSoftSpi, 0, 0}, {"bitstream", mBitstream, 0, 0}};
 

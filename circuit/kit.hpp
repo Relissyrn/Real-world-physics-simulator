@@ -31,7 +31,8 @@ struct Noisy {
 class Powered : public Device, public Listener {
 public:
     // The supply below which it is not awake, and the one above which it does not live long.
-    Powered(const Part& p, double least, double most) : Vcc(p.kind().pin("VCC")), Gnd(p.kind().pin("GND")), least_(least), top_(most) { curved = true; }
+    Powered(const Part& p, double least, double most)
+        : Vcc(std::max(p.kind().pin("VCC"), p.kind().pin("VDD"))), Gnd(std::max(p.kind().pin("GND"), p.kind().pin("VSS"))), least_(least), top_(most) { curved = true; }
     bool   follows() const override { return true; }
     bool   ready() const override { return awake_; }
     double least() const { return least_; }
@@ -109,10 +110,10 @@ public:
             if (!awake_ || o.now == Open) {
                 c.ohmic(o.down, o.pin, Gnd, 1e-9);
             } else if (o.now == Low) {
-                o.firm.pull(c, o.down, o.pin, Gnd, o.ohms, 0.03);
+                o.firm.pull(c, o.down, o.pin, Gnd, o.ohms, o.most);
             } else {
                 double       siemens;
-                const double i = o.firm.amps(c, c.v(o.pin, Gnd) - logic(), o.ohms, 0.03, siemens);
+                const double i = o.firm.amps(c, c.v(o.pin, Gnd) - logic(), o.lifts > 0.0 ? o.lifts : o.ohms, o.lifts > 0.0 ? o.mostUp : o.most, siemens);
                 c.current(o.pin, Vcc, i), c.slope(o.up, siemens);
             }
         }
@@ -171,6 +172,8 @@ protected:
         State  now = Open;
         Quad   up{}, down{};
         Firm   firm{};
+        double most = 0.03;                 // A: more does not flow
+        double lifts = 0.0, mostUp = 0.03;  // Ω and A of one that pulls up more weakly than down; 0 Ω: it does not
     };
     int in(const Part& p, const char* name, double rises = 0.6, double falls = 0.4, double pull = 0.0, double farads = 1.5e-11) {
         ins_.push_back({p.kind().pin(name), rises, falls, pull, farads});

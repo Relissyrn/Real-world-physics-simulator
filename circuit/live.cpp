@@ -273,6 +273,7 @@ void mainPins(const Part& p, int& a, int& b) {
         case Is::Encoder: b = 4; break;
         case Is::Joystick: a = 2, b = 0; break;
         case Is::Pir: b = 2; break;
+        case Is::Lcd16: a = 1, b = 0; break;
         case Is::GearStepper: a = 4, b = 0; break;
         case Is::Uln2003: a = 5, b = 4; break;
         case Is::Stepper: a = 2, b = 3; break;
@@ -601,6 +602,11 @@ std::vector<Limit> Live::limits(int part) const {
         case Is::Stepper: largest("Winding", 0, 4, v("amps")), warm("Its windings", 130.0); break;
         case Is::Uln2003: largest("One channel", 6, 10, 0.5), warm("The chip", 150.0); break;
         case Is::A4988: volts(35.0), largest("One output", 10, 14, 2.0), warm("The chip", 165.0); break;
+        case Is::Lcd16: {
+            const double now = std::fabs(this->amps(part, p.kind().pin("A"))), mean = seenLight(part) * v("amps");
+            r.push_back({"Its light", now, now, v("amps"), "A", mean, mean, true});
+            break;
+        }
         case Is::Relay: {
             const double c = std::fabs(this->amps(part, 2));
             r.push_back({"Contact", c, c, v("amps"), "A", c, c});
@@ -972,6 +978,7 @@ void Live::lookAround() {
         std::vector<int>& mates = partners_[i];
         std::vector<double> looks(nets_.pins[i].size(), 0.0);
         std::vector<char>   lonely(nets_.pins[i].size(), 1);
+        std::vector<int>    leads(nets_.pins[i].size(), -1);
         std::vector<std::vector<Listener*>> there(nets_.pins[i].size());
         for (size_t k = 0; k < looks.size(); ++k) {
             if (nets_.loose[i][k] || boardOf(sheet_.parts[i].is).pins[k].gpio < 0) continue;
@@ -985,11 +992,14 @@ void Live::lookAround() {
                     const Part& p     = sheet_.parts[static_cast<size_t>(part)];
                     int         other = -1;
                     if (const int at = deviceOf(part); at >= 0 && part != static_cast<int>(i))
-                        if (Listener* who = dynamic_cast<Listener*>(&engine_->device(at)); who && who->talks() && std::find(there[k].begin(), there[k].end(), who) == there[k].end()) {
-                            there[k].push_back(who);
-                            if (!who->speaks() || (bus && bus != who->speaks())) lonely[k] = 0;
-                            bus = who->speaks();
-                            if (std::find(mates.begin(), mates.end(), part) == mates.end()) mates.push_back(part);
+                        if (Listener* who = dynamic_cast<Listener*>(&engine_->device(at)); who && who->talks()) {
+                            if (const int lead = who->lead(pin); lead >= 0) leads[k] = leads[k] == -1 ? lead : -2;
+                            if (std::find(there[k].begin(), there[k].end(), who) == there[k].end()) {
+                                there[k].push_back(who);
+                                if (!who->speaks() || (bus && bus != who->speaks())) lonely[k] = 0;
+                                bus = who->speaks();
+                                if (std::find(mates.begin(), mates.end(), part) == mates.end()) mates.push_back(part);
+                            }
                         }
                     switch (p.is) {
                         case Is::Resistor: case Is::Inductor: case Is::Switch: case Is::Button: case Is::Fuse: case Is::Wire: other = 1 - pin; break;
@@ -1008,7 +1018,7 @@ void Live::lookAround() {
             for (int n : ways)
                 for (const auto& q : on[static_cast<size_t>(n)]) carries_[static_cast<size_t>(q.first)] = 1;
         }
-        c->watched(looks, lonely, there);
+        if (c->watched(looks, lonely, leads, there)) engine_->jump();
         std::vector<Camera*> cameras;
         for (size_t k = 0; k < looks.size(); ++k) {
             if (nets_.loose[i][k] || boardOf(sheet_.parts[i].is).pins[k].foot != Foot::Camera) continue;

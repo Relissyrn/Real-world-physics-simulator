@@ -6452,6 +6452,10 @@ private:
             }
             all.ref = all.fixed = false, all.dims.insert(all.dims.begin(), -1);
             of = row(all, 0), of->type = all;
+        } else if (now().kind == Tok::Text && ahead().kind == Tok::Sign && ahead().text == ")") {  // for (char c : "abc"): with the 0 at its end, as in C++
+            Type all = plain(char_);
+            all.dims = {-1};
+            of = row(all, 0), of->type = all;
         } else {
             of = expression();
         }

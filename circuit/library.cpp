@@ -1775,14 +1775,23 @@ std::string moduleHint(const Machine& m, const std::string& name) {
     if (m.language == Language::Python) return ". The lab's own Python does not have it. If your computer's Python has: choose \"Real Python\" above the program, and that one runs it";
     return " on this simulated computer";
 }
-// The book that is the other half of a native module, if the program has it.
-static std::string halfNamed(const Machine& m, const Module& mod) {
-    for (const auto& k : kModules)
-        if (k.id == mod.id && k.where != (m.language == Language::Python ? 2 : 1)) {
-            const Book* const b = halfOf(k.name, m.language);
-            return b ? b->name : "";
-        }
-    return "";
+// The book that is the other half of a native module, if the program has it. (A program looks up time.sleep each time anew: so all
+// of them are looked up once.)
+static const std::string& halfNamed(const Machine& m, const Module& mod) {
+    constexpr size_t                      kAll = std::size(kModules);
+    static const std::vector<std::string> kHalves = [] {
+        std::vector<std::string> all{""};
+        for (Language l : {Language::Python, Language::MicroPython, Language::Arduino})
+            for (const auto& k : kModules) {
+                const Book* const b = k.where != (l == Language::Python ? 2 : 1) ? halfOf(k.name, l) : nullptr;
+                all.push_back(b ? b->name : "");
+            }
+        return all;
+    }();
+    const size_t here = m.language == Language::Python ? 0 : m.language == Language::MicroPython ? 1 : 2;
+    for (size_t k = 0; k < kAll; ++k)
+        if (kModules[k].id == mod.id && kModules[k].where != (here == 0 ? 2 : 1)) return kHalves[1 + here * kAll + k];
+    return kHalves[0];
 }
 bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Value& out) {
     if (mod.id == kBook && mod.name == "__main__") {  // the program itself
@@ -1852,8 +1861,8 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
     }
     if (mod.id == mMath && name == "nan") return out = Value::of(std::nan("")), true;
     if (mod.id == mBuiltins) return name[0] != '_' && builtin(m, m.name(name), out);
-    const std::string half   = halfNamed(m, mod);
-    const auto        theirs = [&] { return !half.empty() && !(out = m.globals[static_cast<size_t>(m.name(half + ":" + name))]).nothing(); };
+    const std::string& half   = halfNamed(m, mod);
+    const auto         theirs = [&] { return !half.empty() && !(out = m.globals[static_cast<size_t>(m.name(half + ":" + name))]).nothing(); };
     if (mod.id == mGpiozero && theirs()) return true;  // (picozero has an RGBLED of its own)
     for (const std::vector<Entry>* all : {&entriesOf(mod.id), mod.id == mMachine ? &machinePorts() : &kNone})
         for (const Entry& e : *all) {

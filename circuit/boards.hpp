@@ -132,8 +132,9 @@ public:
     virtual double             light() const = 0;                  // of the LED on the board, 0 to 1
     virtual double             flash() const = 0;                  // and of the bright one beside its camera
     // By pin: how much time a scope shows that looks at its wire (0: none does), and whether nothing hangs there but parts
-    // that belong to a bus; and which of these parts.
-    virtual void               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<std::vector<Listener*>>& there) = 0;
+    // that belong to a bus; which wire of a text display it is (Listener::lead; -2: several); and which of these parts are there.
+    // True: its pins have changed.
+    virtual bool               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<int>& leads, const std::vector<std::vector<Listener*>>& there) = 0;
     // The cameras at its connectors. A computer looks for them when it starts: a program that has done so starts again if there is another one now (true).
     virtual bool               sees(const std::vector<Camera*>& cameras) = 0;
     virtual void               tunes(Air& air, double t) = 0;      // the network around it, when it has taken over what the old one was doing
@@ -142,6 +143,7 @@ public:
     // It looks so closely that it is to see every edge, but a message is still on its way without them: for how long (s). 0: no.
     virtual double             blind(int pin, double now) const = 0;
     virtual const std::deque<Spoken>& spoken() const = 0;          // the newest conversations over its buses
+    virtual const std::vector<std::array<int, 11>>& displays() const = 0;  // the GPIOs that its program takes for the wires of text displays (Listener::lead)
 };
 inline Computer* computerOf(Device* d) { return dynamic_cast<Computer*>(d); }
 inline const Computer* computerOf(const Device* d) { return dynamic_cast<const Computer*>(d); }
