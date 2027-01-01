@@ -587,8 +587,9 @@ void Lab::partMenu(float x, float y) {
             } else if (p.is == ckt::Is::SdCard) {
                 m.push_back({p.get("card") > 0.5 ? L"Take the card out" : L"Put the card in", L"", [this, id] { swapCard(sheet_.part(id)); }});
             }
-            if (p.is != ckt::Is::Camera) m.push_back({L"Voltage on the scope", L"", [this, id] { setTrace(id, ckt::kTraceVolts); }, (p.trace & ckt::kTraceVolts) != 0});
-            if (p.is != ckt::Is::Probe && p.is != ckt::Is::Camera) {
+            const bool pins = !p.kind().pins.empty() && p.is != ckt::Is::Camera;  // (a remote control has none)
+            if (pins) m.push_back({L"Voltage on the scope", L"", [this, id] { setTrace(id, ckt::kTraceVolts); }, (p.trace & ckt::kTraceVolts) != 0});
+            if (pins && p.is != ckt::Is::Probe) {
                 m.push_back({L"Current on the scope", L"", [this, id] { setTrace(id, ckt::kTraceAmps); }, (p.trace & ckt::kTraceAmps) != 0});
                 m.push_back({L"Power on the scope", L"", [this, id] { setTrace(id, ckt::kTraceWatts); }, (p.trace & ckt::kTraceWatts) != 0});
             }
@@ -1199,6 +1200,7 @@ std::wstring Lab::underText(const Under& u) {
     if (!v.empty()) t += L"  " + v;
     if (const std::wstring air = airText(p); !air.empty()) t += L"\n" + air;
     if (live_.deviceOf(i) < 0 || ckt::isBoard(p.is) || p.is == ckt::Is::Pendulum || p.is == ckt::Is::Camera) return t;
+    if (p.kind().pins.empty()) return t + L"\n" + seenText(p, i);
     const ckt::Live::Means m = live_.meter(i);
     const bool             ac = m.rmsVolts > 1.02 * std::fabs(m.volts) + 1e-9 || m.rmsAmps > 1.02 * std::fabs(m.amps) + 1e-12;
     t += L"\n" + labValue(live_.across(i), "V") + L"   " + labValue(live_.through(i), "A") + L"   " + labValue(live_.watts(i), "W");
@@ -1221,6 +1223,8 @@ std::wstring Lab::hintText(const Under& u) const {
     if (p.is == ckt::Is::Encoder) return L"Drag the knob round, or Shift + wheel; press its middle";
     if (p.is == ckt::Is::Joystick) return L"Drag the stick; the small button presses it";
     if (p.is == ckt::Is::Pir) return L"Hold the mouse on its dome: somebody moves there";
+    if (p.is == ckt::Is::Remote) return L"Hold one of its keys down with the mouse";
+    if (p.is == ckt::Is::Infrared) return L"Hold the mouse on its lens: a hand covers it";
     if (p.is == ckt::Is::Camera) return std::lround(p.get("scene")) == 0 ? L"Draw on the sheet; the frame moves the camera" : std::lround(p.get("scene")) == 1 ? L"Drop a picture on it" : L"";
     const ckt::Group g = p.kind().group;
     const int        f = g == ckt::gBasic || g == ckt::gSource || g == ckt::gLoad || g == ckt::gField || g == ckt::gModule || g == ckt::gDisplay ? mainField(p) : -1;
@@ -1247,7 +1251,7 @@ void Lab::drawSheetTip() {
     w += 20.0f;
     const float h = 12.0f + 18.0f * static_cast<float>(lines.size() + !hint.empty());
     float       x = std::min(a_.mouseX_ + 16.0f, area_.right - w - 6.0f), y = a_.mouseY_ + 22.0f + h > area_.bottom ? a_.mouseY_ - 14.0f - h : a_.mouseY_ + 20.0f;
-    if (kind == ckt::Is::Pendulum || kind == ckt::Is::Camera || (ckt::isControl(kind) && kind <= ckt::Is::Pir)) {
+    if (kind == ckt::Is::Pendulum || kind == ckt::Is::Camera || (ckt::isControl(kind) && kind <= ckt::Is::Infrared)) {
         // (Not over the arms, nor over the picture: one wants to see them.)
         const ckt::Rect b  = sheet_.box(sheet_.parts[static_cast<size_t>(part)]);
         const float     k  = kStep * zoom_, top = area_.top + panY_;

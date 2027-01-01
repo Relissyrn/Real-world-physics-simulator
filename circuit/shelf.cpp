@@ -53,6 +53,20 @@ void controlKinds(std::vector<Kind>& k) {
                   {"warm", "Gets used to the room", "s", 0.0, 60.0, 2.0, sLinear, false, "After it was switched on it sees nothing for a while. A real one takes up to a minute."}}, {},
                  "Feels the warmth of a body behind the lenses of its dome, but only if it moves. Then OUT goes to 3.3 V: that suits all boards. It needs 5 V or more itself. After each pulse it is blind for 2.5 s. "
                  "On a Raspberry Pi gpiozero.MotionSensor waits for it; elsewhere a program just reads the pin."});
+    k.push_back({Is::Remote, "remote", "Remote control", "infrared, with keys to press", "RC", gModule, {}, -4.0f, -7.2f, 4.0f, 7.2f,
+                 {{"kind", "Which one", "", 0.0, 5.0, 0.0, sChoice, true, "The first two come with many sets of parts; the others speak as those of televisions do.", "21 keys, NEC|17 keys, NEC|TV, Samsung|TV, Sony|TV, Philips RC5|TV, Philips RC6"},
+                  {"address", "Address", "", 0.0, 255.0, 0.0, sWhole, true, "The device that it speaks to. 0: the usual one, which is 7 for Samsung, 1 for Sony, and 0 for the others."},
+                  {"metres", "Distance", "m", 0.05, 50.0, 2.0, sLog, true, "From it to every infrared receiver of this circuit. It reaches 10 m in the dark and 4 m in daylight."},
+                  {"held", "Held down", "", 0.0, 21.0, 0.0, sWhole, true, "A key that stays down without the mouse, counted from the top left. 0: none."}}, {},
+                 "Hold one of its keys with the mouse. It is joined to nothing: its light reaches every infrared receiver. An LED in it flickers some 38,000 times a second, in flashes whose lengths and pauses say which device is meant and which key it was. "
+                 "While the key stays down it says so about nine times a second."});
+    k.push_back({Is::Infrared, "irreceiver", "Infrared receiver", "TSOP382, VS1838B: for remote controls", "IR", gModule, {{"OUT", -4, -2}, {"GND", -4, 0}, {"VCC", -4, 2}}, -3.0f, -3.2f, 3.4f, 3.2f,
+                 {{"carrier", "Made for", "", 0.0, 5.0, 3.0, sChoice, true, "Light that flickers so many times a second. Philips 36 kHz, most others 38 kHz, Sony 40 kHz: one of 38 kHz hears them all, those not quite as far.", "30 kHz|33 kHz|36 kHz|38 kHz|40 kHz|56 kHz"},
+                  {"metres", "Distance of LEDs", "m", 0.01, 50.0, 1.0, sLog, true, "From it to every infrared LED of this circuit. A remote control has a distance of its own."},
+                  {"lux", "Daylight on it", "lx", 0.0, 1e5, 300.0, sLogZero, true, "The brighter it is, the stronger a signal has to be: a room has some hundred lx, a place in the sun 50,000."},
+                  {"covered", "Before it", "", 0.0, 1.0, 0.0, sChoice, true, "Or hold the mouse on it: then a hand covers it.", "Nothing|A hand"}}, {},
+                 "OUT is high, held up by 30 k\xCE\xA9, and goes low while infrared light flickers at its frequency: it tells each flash and each pause of a remote control, but not the flickering itself. It works with 2.5 to 5.5 V. "
+                 "A light that shines without flickering, or that flickers without a pause, is a lamp for it, and ignored. Libraries: IRremote.h, IRremoteESP8266.h (Arduino), ir_rx (MicroPython), evdev (Raspberry Pi)."});
     k.push_back({Is::GearStepper, "28byj48", "Geared stepper", "28BYJ-48: small, 5 V, 2038 steps a turn", "M", gLoad, {{"blue", -6, -2}, {"pink", -6, -1}, {"yellow", -6, 0}, {"orange", -6, 1}, {"red", -6, 2}}, -4.6f, -3.7f, 3.7f, 3.7f,
                  {{"load", "Load torque", "mN m", 0.0, 200.0, 0.0, sLogZero, true, "What its shaft has to turn against. With Shift, the wheel over the motor loads it."},
                   {"volts", "Rated voltage", "V", 1.0, 24.0, 5.0, sLog, false, "The torque is given for it."},
@@ -315,7 +329,7 @@ const struct {
     {Is::Digits8, "7-segment 7 segment seven-segment display spi"}, {Is::Digits4, "7-segment 7 segment seven-segment display clock"}, {Is::Strip, "led neopixel rainbow"},
     {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"}, {Is::SdCard, "sd card memory flash storage file data logger logging fat32 fat16 spi tf card reader"}, {Is::Pendulum, "robot arm balance swing encoder as5048a policy reinforcement learning"},
     {Is::Keypad, "buttons keyboard matrix membrane 4x4 4x3"}, {Is::Encoder, "knob dial quadrature ky040 ky-040"}, {Is::Joystick, "thumbstick stick gamepad analog ky023 ky-023"},
-    {Is::Pir, "pir hcsr501 hc-sr501 movement presence infrared alarm sensor"}, {Is::GearStepper, "step motor byj48 28byj-48 uln2003"}, {Is::Uln2003, "darlington step motor 28byj-48"},
+    {Is::Pir, "pir hcsr501 hc-sr501 movement presence infrared alarm sensor"}, {Is::Remote, "ir infrared nec sony samsung rc5 rc6 tv television keys"}, {Is::Infrared, "ir tsop38238 tsop4838 vs1838b hx1838 ky-022 ky022 38 khz remote control"}, {Is::GearStepper, "step motor byj48 28byj-48 uln2003"}, {Is::Uln2003, "darlington step motor 28byj-48"},
     {Is::Stepper, "step motor bipolar nema17 17hs4401"}, {Is::A4988, "step motor stepstick microstep pololu cnc"},
     {Is::Camera, "picture photo image opencv cv2 picamera2 vision webcam eye ov5647 imx219 imx708 ov2640 csi"},
     {Is::Router, "wlan network internet access point ssid mqtt ntp tcp udp http lan"},

@@ -474,6 +474,25 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
             say(L"Its button", seen(ckt::kClosed) > 0.5 ? L"pressed" : L"up");
             break;
         case Is::Pir: say(L"State", d->words().empty() ? L"no power" : fromUtf8(d->words())); break;
+        case Is::Remote:
+        case Is::Infrared: {  // "sends CH+: NEC, address 0x00, command 0x47": what a program wants to know of it has rows of its own
+            std::wstring all = fromUtf8(d->words());
+            const size_t device = all.find(L", address "), key = all.find(L", command "), colon = all.find(L": ");
+            if (key != std::wstring::npos && device != std::wstring::npos) {
+                const bool   down = all.rfind(L", held down") != std::wstring::npos;
+                const size_t first = all.find(L' ') + 1, from = colon < device ? colon + 2 : first;
+                if (colon < device) say(all[3] == L'd' ? L"Sends" : L"Sent", all.substr(first, colon - first));
+                say(p.is == Is::Remote ? L"Language" : L"Heard", all.substr(from, device - from) + (down ? L", held down" : L""));
+                say(L"Address", all.substr(device + 10, key - device - 10)), say(L"Command", all.substr(key + 10, all.find(L',', key + 10) - key - 10));
+            } else if (const size_t comma = all.find(L", here it needs "); comma != std::wstring::npos) {
+                say(L"State", L"the light is too weak"), say(L"It gets", all.substr(colon + 2, comma - colon - 2) + L" mW/m\u00B2"), say(L"It needs", all.substr(comma + 16));
+            } else if (const size_t of = all.find(L" of no language"); of != std::wstring::npos) {
+                say(L"Heard", all.substr(6, of - 6)), say(L"Language", L"none that it knows");
+            } else {
+                say(L"State", all.empty() ? L"no power" : all);
+            }
+            break;
+        }
         case Is::GearStepper:
         case Is::Stepper: {
             const double lost = seen(ckt::kLevel);
@@ -599,7 +618,7 @@ std::wstring Lab::seenText(const ckt::Part& p, int live) const {
 
 void Lab::drawReadings(const ckt::Part& p, int live, float& y) {
     if (!folding(1, L"READINGS", y)) return;
-    if (p.is == ckt::Is::Camera) {  // (no voltages that would say something)
+    if (p.is == ckt::Is::Camera || p.kind().pins.empty()) {  // (no voltages that would say something)
         int k = 0;
         for (const auto& s : seenOf(p, live)) {
             write(s.first, boxOf(sideX_, y, sideW_, 19.0f), kFontBody, hex(theme::kMuted));
@@ -668,7 +687,7 @@ void Lab::drawLimits(int live, float& y) {
 }
 
 void Lab::drawTraces(const ckt::Part& p, float& y) {
-    const bool device = p.is != ckt::Is::Ground && p.is != ckt::Is::Label && p.is != ckt::Is::Note && p.is != ckt::Is::Probe && p.is != ckt::Is::Router;
+    const bool device = p.is != ckt::Is::Ground && p.is != ckt::Is::Label && p.is != ckt::Is::Note && p.is != ckt::Is::Probe && !p.kind().pins.empty();
     if (!device && p.is != ckt::Is::Probe) return;
     section(L"ON THE SCOPE", y);
     const struct {

@@ -37,13 +37,14 @@ Did asks(Call& c, const std::string& module, const char* function, std::vector<V
 }
 
 // ---- What lies on the computer ----------------------------------------------------------------------------------------------
-// "./log.txt", "/home/pi/log.txt" and, on a small board, "/log.txt" are all the same.
+// "./log.txt", "/home/pi/log.txt" and, on a small board, "/log.txt" are all the same. So are a Raspberry Pi's config.txt and the one of its system.
 std::string plainName(const Machine& m, std::string s) {
     const bool inside = s.empty() || s[0] != '/';
     for (const char* const front : {"./", "/home/pi/", "/flash/"})
         if (s.compare(0, std::strlen(front), front) == 0) s.erase(0, std::strlen(front));
     if (inside && !m.where.empty()) s = s.empty() || s == "." ? m.where : m.where + "/" + s;  // (os.chdir)
     if (m.language != Language::Python && s.size() > 1 && s[0] == '/') s.erase(0, 1);
+    if (m.language == Language::Python && (s == "/boot/firmware/config.txt" || s == "/boot/config.txt") && m.disk && m.files.find("config.txt")) return "config.txt";
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     if (const size_t up = s.find(".."); up == std::string::npos || (up > 0 && s[up - 1] != '/')) return s;
     std::vector<std::string> parts;

@@ -696,6 +696,7 @@ void App::drawHelp() {
         L"Cameras look at a sheet that you draw on, at a picture or at the pendulum, and neural networks (.onnx, .tflite) run on every one that "
         L"has the memory for them: its tab Network shows what each layer makes of its numbers. "
         L"A memory card takes the files that you drop on it, and shows those that a program writes. "
+        L"A remote control sends the key that the mouse holds, as flashes of light for every infrared receiver. "
         L"Beside a Wi-Fi router the boards with a radio get into its network: they serve web pages, which open in this computer's browser, "
         L"call each other and pass messages on over MQTT; ESP32s also talk to each other without a router. Nothing of it leaves this computer.";
 

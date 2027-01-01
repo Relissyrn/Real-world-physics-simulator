@@ -44,6 +44,7 @@
 
 #include "app/lab.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
 #include "circuit/cards.hpp"
+#include "circuit/infrared.hpp"
 #include "circuit/models.hpp"
 
 #include <chrono>
@@ -1380,6 +1381,134 @@ struct AppChecks {
     static void labSixteenPins() {
         std::printf("A text display in the circuit lab\n");
         elsewhere([](const std::wstring&) { labLetters(); });
+    }
+    // A remote control, and the receiver that a hand can cover: both are worked with the mouse where they lie on the sheet.
+    static void labRemotes() {
+        std::printf("A remote control in the circuit lab\n");
+        elsewhere([](const std::wstring&) { labRays(); });
+    }
+    static void labRays() {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for a remote control");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {
+            const double end = l.live_.time() + seconds;
+            for (int i = 0; i < 20000 && l.live_.time() < end - 1e-9; ++i) frame(a, 1.0 / 60.0, false);
+        };
+        auto device = [&](const char* name) { return static_cast<const ckt::Live&>(l.live_).device(l.livePart(part(a, name)->id)); };
+        auto seen   = [&](const char* name, ckt::Seen what) { return device(name) ? device(name)->seen(what) : -1e9; };
+        auto said   = [&](const char* name) { return static_cast<const ckt::Live&>(l.live_).computer(l.livePart(part(a, name)->id))->program().printed(); };
+        auto on     = [&](const char* name, float x, float y) {  // a place of a part, seen from its middle (steps), however it lies
+            const ckt::Part& p = *part(a, name);
+            Point            q{p.flip ? -x : x, y};
+            for (int i = 0; i < (p.turn & 3); ++i) q = {-q.y, q.x};
+            return l.toWindow(static_cast<float>(p.at.x) + q.x, static_cast<float>(p.at.y) + q.y);
+        };
+        struct Dot {
+            int red, green, blue;
+            int light() const { return (red + green + blue) / 3; }
+        };
+        auto dot = [&](Point p) {  // the picture there
+            const std::vector<uint8_t> dots = pixels(a);
+            const size_t               i    = (static_cast<size_t>(p.y) * a.target_->GetPixelSize().width + static_cast<size_t>(p.x)) * 4;
+            return i + 2 < dots.size() ? Dot{dots[i + 2], dots[i + 1], dots[i]} : Dot{0, 0, 0};
+        };
+        // Where a key is: they stay as one reads them, also in the mirror.
+        auto key = [&](int kind, size_t i, float dx = 0.0f, float dy = 0.0f) {
+            const ckt::RemoteKind& k = ckt::remoteKind(kind);
+            const float            x = 2.25f * static_cast<float>(k.keys[i].x - 1) + dx, y = -4.65f + 10.4f / static_cast<float>(k.rows - 1) * static_cast<float>(k.keys[i].y) + dy;
+            return on("RC1", part(a, "RC1")->flip ? -x : x, y);
+        };
+        auto named = [&](const char* label) {
+            const ckt::RemoteKind& k = ckt::remoteKind(0);
+            for (size_t i = 0; i < k.keys.size(); ++i)
+                if (std::strcmp(k.keys[i].label, label) == 0) return key(0, i);
+            return Point{-1.0f, -1.0f};
+        };
+
+        // Every key of the six remote controls, however they lie: what is pressed is the one that is drawn there, and it shows.
+        {
+            std::string bad;
+            int         pressed = 0;
+            struct Lie {
+                int    kind, turn;
+                bool   flip;
+                size_t every;
+            };
+            std::vector<Lie> lies;
+            for (int kind = 0; kind < ckt::kRemoteKinds; ++kind) lies.push_back({kind, kind & 3, (kind & 1) != 0, 1});
+            for (int how = 1; how < 8; ++how) lies.push_back({0, how & 3, (how & 4) != 0, 4});
+            for (const Lie& w : lies) {
+                ckt::Sheet s;
+                ckt::Part  p = ckt::makePart(ckt::Is::Remote, {0, 0});
+                p.name = "RC1", p.turn = w.turn, p.flip = w.flip, p.put("kind", w.kind);
+                s.add(p), l.load(s, L"one alone"), l.fit(), frame(a), run(0.05);
+                const size_t steps = l.undo_.size();
+                for (size_t i = 0; i < ckt::remoteKind(w.kind).keys.size(); i += w.every) {
+                    const Point at = key(w.kind, i), corner = key(w.kind, i, 0.7f, 0.45f);
+                    aimAt(a, at);
+                    const int before = dot(corner).light();
+                    press(a, at), run(0.02);
+                    const double down = seen("RC1", ckt::kLevel);
+                    const int    then = dot(corner).light();
+                    letGo(a), run(0.02), ++pressed;
+                    if (down != std::ldexp(1.0, static_cast<int>(i)) || seen("RC1", ckt::kLevel) != 0.0)
+                        bad += fmt(" %s, key %d, turned %d%s: %.0f, then %.0f;", ckt::remoteKind(w.kind).name, static_cast<int>(i) + 1, w.turn, w.flip ? ", mirrored" : "", down, seen("RC1", ckt::kLevel));
+                    if (std::abs(then - before) < 8) bad += fmt(" %s, key %d, turned %d%s: it does not show that it is down (%d, %d);", ckt::remoteKind(w.kind).name, static_cast<int>(i) + 1, w.turn, w.flip ? ", mirrored" : "", before, then);
+                }
+                if (l.undo_.size() != steps) bad += " a key makes a step that can be undone;";
+            }
+            check(bad.empty(), fmt("%d keys of six remote controls under the mouse, however they lie", pressed).c_str(), bad.substr(0, 800).c_str());
+        }
+        // The lamp: 2 makes it green, 1 red, and >|| switches it off. The panel says what is sent.
+        {
+            std::string bad;
+            openExample(a, "irlamp"), run(0.3);
+            const std::string was   = text(a);
+            const size_t      steps = l.undo_.size();
+            const Point       halo  = on("D1", 2.3f, 1.5f), paper = on("D1", 0.4f, -7.3f);  // beside the lamp, in its light; and far from it
+            press(a, named("2")), run(0.12);
+            std::string side;  // (its readings are renewed five times a second, by the clock on the wall)
+            for (int i = 0; i < 60 && side.find("0x18") == std::string::npos; ++i) Sleep(10), frame(a), side = wordsOn(a.overlayLayer_, l.side_);
+            if (side.find("Sends") == std::string::npos || side.find("NEC") == std::string::npos || side.find("0x18") == std::string::npos) bad += " the panel does not say what it sends: " + side.substr(0, 300) + ";";
+            if (seen("IR1", ckt::kLevel) < 0.5 || device("RC1")->words() != "sends 2: NEC, address 0x00, command 0x18") bad += " while 2 is down it says: " + device("RC1")->words() + ";";
+            letGo(a), run(0.3);
+            const Dot green = dot(halo);
+            if (said("UNO1").find("Protocol=NEC Address=0x0 Command=0x18 Raw-Data=0xE718FF00 32 bits LSB first") == std::string::npos) bad += " the Arduino has not printed the key: " + said("UNO1").substr(0, 200) + ";";
+            if (green.green < green.red + 8 || green.green < green.blue + 8) bad += fmt(" after 2 the lamp is not green: %d %d %d;", green.red, green.green, green.blue);
+            press(a, named("1")), run(0.1), letGo(a), run(0.3);
+            const Dot red = dot(halo);
+            if (red.red < red.green + 8 || red.red < red.blue + 8) bad += fmt(" after 1 the lamp is not red: %d %d %d;", red.red, red.green, red.blue);
+            press(a, named(">||")), run(0.1), letGo(a), run(0.3);
+            const Dot off = dot(halo), empty = dot(paper);
+            if (std::abs(off.red - empty.red) > 5 || std::abs(off.green - empty.green) > 5 || std::abs(off.blue - empty.blue) > 5)
+                bad += fmt(" after >|| the lamp is not off: %d %d %d beside it, %d %d %d far from it;", off.red, off.green, off.blue, empty.red, empty.green, empty.blue);
+            if (device("RC1")->words() != "sent >||: NEC, address 0x00, command 0x43") bad += " afterwards it says: " + device("RC1")->words() + ";";
+            if (text(a) != was || l.undo_.size() != steps) bad += " the sheet has changed;";
+            check(bad.empty(), "keys pressed with the mouse colour a lamp and switch it off", bad.substr(0, 900).c_str());
+        }
+        // A hand before the receiver: the mouse held on its lens. Nothing gets through then, whatever is sent.
+        {
+            std::string bad;
+            openExample(a, "irlamp"), run(0.3);
+            const ckt::Part&  remote = *part(a, "RC1");
+            const int         id = remote.id, held = remote.kind().field("held");
+            const Point       lens = on("IR1", 1.15f, 0.5f);  // (where the third finger will be)
+            const int         dark = dot(lens).light();
+            press(a, lens), run(0.05);
+            const std::string covered = device("IR1")->words();
+            const Dot         finger  = dot(lens);
+            l.setField(id, held, 14.0), run(0.3);  // (a key is held down by its value meanwhile: the mouse has one hand only)
+            const std::string quiet = said("UNO1");
+            l.setField(id, held, 0.0), run(0.1), letGo(a), run(0.1);
+            const std::string open = device("IR1")->words();
+            l.setField(id, held, 14.0), run(0.3), l.setField(id, held, 0.0), run(0.1);
+            if (covered != "no light gets in" || finger.light() < dark + 60 || finger.red < finger.blue + 20) bad += fmt(" under the mouse it says '%s', and the picture there is %d %d %d;", covered.c_str(), finger.red, finger.green, finger.blue);
+            if (!quiet.empty()) bad += " it hears through the hand: " + quiet.substr(0, 120) + ";";
+            if (open == "no light gets in" || said("UNO1").find("Command=0x18") == std::string::npos) bad += " after the hand has gone it says '" + open + "', and the Arduino prints: " + said("UNO1").substr(0, 120) + ";";
+            check(bad.empty(), "the mouse on the receiver is a hand before it", bad.substr(0, 900).c_str());
+        }
     }
     // A memory card: a click takes it out, files of this computer are put on it, and what programs have written there can be read and kept.
     static void labFiles() {
@@ -3191,7 +3320,7 @@ int main(int argc, char** argv) {
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
         {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"cameras", &AppChecks::labSights},
         {"wifi", &AppChecks::labWireless},  {"hands", &AppChecks::labByHand},      {"letters", &AppChecks::labSixteenPins},
-        {"cards", &AppChecks::labFiles},
+        {"cards", &AppChecks::labFiles},    {"remote", &AppChecks::labRemotes},
         {"map", &AppChecks::map},
     };
     for (const auto& part : parts)

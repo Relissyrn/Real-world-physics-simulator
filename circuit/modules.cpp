@@ -1159,7 +1159,7 @@ bool spare(const Part& p, int pin) {
         case Is::Joystick: return name != "GND" && name != "+5V";
         case Is::Lcd16: return (name[0] == 'D' && name[1] < '4') || pin > 13;
         case Is::A4988: return name == "ENABLE" || name.compare(0, 2, "MS") == 0 || pin == 15;
-        case Is::Pir: case Is::GearStepper: case Is::Uln2003: case Is::Stepper: return false;
+        case Is::Pir: case Is::Infrared: case Is::GearStepper: case Is::Uln2003: case Is::Stepper: return false;
         default: return isModule(p.is) && pin >= vitalPins(p.is);
     }
 }

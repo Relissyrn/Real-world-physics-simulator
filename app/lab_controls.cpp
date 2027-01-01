@@ -1,6 +1,8 @@
-// app/lab_controls.cpp - what hands work: a keypad, a rotary encoder, a joystick, the dome of a motion sensor; and the stepper
-// motors with the boards that drive them. How they look, and how the mouse works them where they lie on the sheet.
+// app/lab_controls.cpp - what hands work: a keypad, a rotary encoder, a joystick, the dome of a motion sensor, a remote control and
+// its receiver; and the stepper motors with the boards that drive them. How they look, and how the mouse works them where they lie.
 #include "lab_pen.hpp"
+
+#include "../circuit/infrared.hpp"
 
 namespace dpapp {
 
@@ -12,6 +14,7 @@ using ckt::Is;
 constexpr float kKnobX = 1.2f, kKnobR = 2.7f, kPushR = 1.2f;  // the encoder's knob, and its middle
 constexpr float kStickX = 1.0f, kStickR = 3.1f, kTiltR = 1.45f, kCapR = 1.6f, kClickX = 3.85f, kClickY = 3.05f, kClickR = 0.5f;
 constexpr float kDomeX = 1.65f, kDomeR = 2.3f;
+constexpr float kLensX = 1.15f, kLensR = 1.9f;                // the infrared receiver's
 constexpr double kClick = 2.0 * kPi / 20.0;  // rad: from one click of the encoder to the next
 
 // The keys of a keypad, row by row. The narrow one has three in a row, and wider ones.
@@ -21,6 +24,14 @@ struct Keys {
     explicit Keys(const ckt::Part& p) : narrow(p.get("kind") > 0.5), w(narrow ? 1.34f : 0.99f), apart(narrow ? 3.1f : 2.36f) {}
     bool          has(int key) const { return !narrow || key % 4 < 3; }
     D2D1_POINT_2F at(int key) const { return {apart * (static_cast<float>(key % 4) - (narrow ? 1.0f : 1.5f)), -4.15f + 2.12f * static_cast<float>(key / 4)}; }
+};
+// Those of a remote control. (It has no mirror image: nothing is joined to it, and its keys are where one knows them.)
+struct Buttons {
+    const ckt::RemoteKind& k;
+    float                  side, apart, w = 1.0f, h;  // from one row to the next; half their size
+    explicit Buttons(const ckt::Part& p)
+        : k(ckt::remoteKind(static_cast<int>(std::lround(p.get("kind"))))), side(p.flip ? -2.25f : 2.25f), apart(10.4f / static_cast<float>(k.rows - 1)), h(k.rows > 6 ? 0.7f : 0.78f) {}
+    D2D1_POINT_2F at(size_t i) const { return {side * static_cast<float>(k.keys[i].x - 1), -4.65f + apart * static_cast<float>(k.keys[i].y)}; }
 };
 bool within(const D2D1_POINT_2F& q, float x, float y, float r) { return std::hypot(q.x - x, q.y - y) <= r; }
 
@@ -38,7 +49,7 @@ D2D1_POINT_2F Lab::seenFrom(const ckt::Part& p, const Point& onSheet) {
     return q;
 }
 
-// What of a part the mouse can work at this place: a key (1 to 16), the knob or the stick (1), what presses it (2), the dome (1). 0: nothing.
+// What of a part the mouse can work at this place: a key (1, 2 ...), the knob or the stick (1), what presses it (kPushes), the dome or the lens (1). 0: nothing.
 int Lab::gripAt(float x, float y, const ckt::Part& p) const {
     const Point q = seenFrom(p, toSheet(x, y));
     switch (p.is) {
@@ -51,6 +62,13 @@ int Lab::gripAt(float x, float y, const ckt::Part& p) const {
         case Is::Encoder: return within(q, kKnobX, 0.0f, kPushR) ? kPushes : within(q, kKnobX, 0.0f, kKnobR) ? 1 : 0;
         case Is::Joystick: return within(q, kClickX, kClickY, kClickR + 0.2f) ? kPushes : within(q, kStickX, 0.0f, kStickR) ? 1 : 0;
         case Is::Pir: return within(q, kDomeX, 0.0f, kDomeR) ? 1 : 0;
+        case Is::Infrared: return within(q, kLensX, 0.0f, kLensR) ? 1 : 0;
+        case Is::Remote: {
+            const Buttons keys(p);
+            for (size_t i = 0; i < keys.k.keys.size(); ++i)
+                if (const Point c = keys.at(i); std::fabs(q.x - c.x) <= keys.w && std::fabs(q.y - c.y) <= keys.h) return static_cast<int>(i) + 1;
+            return 0;
+        }
         default: return 0;
     }
 }
@@ -166,6 +184,77 @@ void Lab::drawControl(const Pen& pen, const ckt::Part& p, int live, float alpha,
                 if (high) pen.light(-2.55f, -0.75f, 0.35f, 0xFF5A48, 0.9);
                 pen.disc(-2.55f, -0.75f, 0.16f, high ? paint(0xFF7A68) : paint(0x0A0C0F, 0.7f));  // (while OUT is high)
                 if (live >= 0 && first.empty()) pen.label(L"no power", kDomeX, 2.8f, 0, kFontPin, amber);
+            }
+            break;
+        }
+        case Is::Remote: {
+            const Buttons  keys(p);
+            const unsigned down = static_cast<unsigned>(seen(ckt::kLevel));
+            const int      kind = static_cast<int>(std::lround(p.get("kind")));
+            // Its LED looks out at the top. What it sends no eye can see; a camera shows it about so.
+            const uint32_t violet = theme::light ? 0x8A45E6 : 0xB184FF;
+            const bool     sends  = seen(ckt::kGlow) > 0.5;
+            if (sends) {
+                pen.light(0.0f, -6.5f, 0.45f, violet, 0.9);
+                for (int i = 0; i < 2; ++i) pen.arc(0.0f, -6.35f, 0.72f + 0.34f * static_cast<float>(i), -140.0f, -40.0f, paint(violet, 0.9f - 0.3f * static_cast<float>(i)), 1.4f);
+            }
+            pen.disc(0.0f, -6.35f, 0.42f, paint(sends ? 0xE2CCFF : 0x3A2A4D)), pen.ring(0.0f, -6.35f, 0.42f, rim, 1.0f);
+            pen.box(-3.55f, -6.35f, 3.55f, 7.1f, 11.0f, paint(kind == 0 ? 0x252C34 : 0x181C21), paint(theme::light ? 0x0B0D10 : 0x5C6773, 0.9f), 1.2f);
+            // Symbols lie as the words do: readable, also if it lies on its side. Arrows point to where their key is.
+            const Point o = pen.at(0.0f, 0.0f), e = pen.at(p.flip ? -1.0f : 1.0f, 0.0f);
+            const bool  flat = std::fabs(e.x - o.x) > std::fabs(e.y - o.y);
+            auto        mark = [&](float x, float y, std::initializer_list<Point> q, const Colour& c) {
+                const Point m = pen.at(x, y);
+                Point       pts[4];
+                UINT32      n = 0;
+                for (const Point& s : q) pts[n++] = flat ? Point{m.x + s.x * kStep, m.y + s.y * kStep} : Point{m.x + s.y * kStep, m.y - s.x * kStep};
+                a_.polygon(pts, n, c, c, 0.5f * thick_);
+            };
+            for (size_t i = 0; i < keys.k.keys.size(); ++i) {
+                const ckt::RemoteKey& key  = keys.k.keys[i];
+                const Point           c    = keys.at(i);
+                const std::string     name = key.label;
+                const bool            held = (down >> i & 1) != 0, digit = name[0] >= '0' && name[0] <= '9', arrow = name[0] >= 'a' && name[0] <= 'z';
+                uint32_t              colour = 0x56616D;  // louder, softer, mute, channels
+                if (name == "ON" || name == "OK" || (kind == 0 && key.y == 0)) colour = 0xBF3A34;
+                else if (kind == 0 && key.y == 1) colour = 0x2B62C4;
+                else if (kind == 0 && key.y == 2) colour = 0x6A4FB8;
+                else if (digit || arrow) colour = 0xE3E8ED;
+                const Colour ink = paint(digit || arrow ? 0x1B2127 : 0xFFFFFF, 0.95f);
+                if (held) pen.light(c.x, c.y, 0.8f, 0xFFD27A, 0.9);
+                pen.box(c.x - keys.w, c.y - keys.h, c.x + keys.w, c.y + keys.h, 5.0f, paint(held ? blend(colour, digit || arrow ? 0xFFC14D : 0xFFFFFF, 0.45) : colour), held ? white : paint(0x0B0D10, 0.75f), held ? 1.8f : 1.0f);
+                if (tiny) continue;
+                constexpr float t = 0.27f, u = 0.42f;
+                if (arrow) {
+                    const float x = name == "left" ? -1.0f : name == "right" ? 1.0f : 0.0f, y = name == "up" ? -1.0f : name == "down" ? 1.0f : 0.0f, s = p.flip ? -1.0f : 1.0f;
+                    pen.shape({{c.x + s * u * x, c.y + u * y}, {c.x + s * (-t * x - u * y), c.y - t * y + u * x}, {c.x + s * (-t * x + u * y), c.y - t * y - u * x}}, ink, ink, 0.5f);
+                } else if (name == "|<<" || name == ">>|") {
+                    const float s = name == "|<<" ? -1.0f : 1.0f;
+                    for (float x : {-0.5f, 0.02f}) mark(c.x, c.y, {{s * x, -0.32f}, {s * (x + 0.5f), 0.0f}, {s * x, 0.32f}}, ink);
+                    mark(c.x, c.y, {{s * 0.52f, -0.32f}, {s * 0.64f, -0.32f}, {s * 0.64f, 0.32f}, {s * 0.52f, 0.32f}}, ink);
+                } else if (name == ">||") {
+                    mark(c.x, c.y, {{-0.62f, -0.32f}, {-0.1f, 0.0f}, {-0.62f, 0.32f}}, ink);
+                    for (float x : {0.1f, 0.42f}) mark(c.x, c.y, {{x, -0.32f}, {x + 0.15f, -0.32f}, {x + 0.15f, 0.32f}, {x, 0.32f}}, ink);
+                } else {
+                    pen.label(name == "-" ? std::wstring(U_MINUS) : fromUtf8(name), c.x, c.y, 0, name.size() > 2 ? kFontPin : kFontButton, ink);
+                }
+            }
+            if (!tiny && kind > 1) pen.label(fromUtf8(keys.k.name), 0.0f, 6.5f, 0, kFontPin, dim);
+            break;
+        }
+        case Is::Infrared: {
+            drawCard(pen, p, live, alpha, tiny, 0x14171B);
+            const double   faint   = seen(ckt::kFaint);
+            const bool     hears   = seen(ckt::kClosed) > 0.5, numb = seen(ckt::kDeaf) > 0.5, covered = p.get("covered") > 0.5 || (hold_ == Hold::Grab && held_.part == p.id);
+            const uint32_t violet  = theme::light ? 0x8A45E6 : 0xB184FF;
+            if (hears || faint > 0.0) pen.light(kLensX, 0.0f, 1.2f, violet, hears ? 0.9 : 0.45 * faint);
+            pen.disc(kLensX, 0.0f, kLensR, paint(0x07090B)), pen.ring(kLensX, 0.0f, kLensR, paint(numb ? 0xFFB13D : 0x5C6773), 1.3f);
+            pen.disc(kLensX, 0.0f, kLensR - 0.45f, paint(hears ? blend(0x1A1420, violet, 0.75) : numb ? 0x4A3A1C : blend(0x1A1420, violet, 0.35 * std::min(1.0, faint)))), pen.arc(kLensX, 0.0f, kLensR - 0.8f, 195.0f, 255.0f, paint(0xFFFFFF, 0.4f), 1.6f);
+            if (covered) {  // four fingers before it
+                for (int i = 0; i < 4; ++i) {
+                    const float y = -1.62f + 1.08f * static_cast<float>(i), x = i == 0 ? -0.5f : i == 3 ? -0.25f : -0.95f;
+                    pen.box(x, y - 0.5f, k.x1 - 0.1f, y + 0.5f, 7.0f, paint(0xC9A58A), paint(0x6E5340, 0.8f), 1.0f);
+                }
             }
             break;
         }

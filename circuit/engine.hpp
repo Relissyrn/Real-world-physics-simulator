@@ -167,10 +167,12 @@ private:
     double                    source_ = 1.0;
     bool                      jump_ = true, limited_ = false, soft_ = false, endless_ = false;  // soft_: the steps grow again from a very short one
     int                       since_ = 0;  // steps since the last jump
+    int                       run_ = -1;   // of them so many in a row, from the first, were too abrupt for the trapezoidal rule; -1: that is over
     // What is known of the jumps that each pin of each device makes: the edges of one pin are all alike.
     struct Habit {
         double closest = 0.0;  // s: how short the first step has to be, for a chip that notices it; 0: not known
         int    shy     = 0;    // for so many of them no leap: a chip has noticed something after the first step as well
+        int    rough   = 0;    // so many steps after it were too abrupt for the trapezoidal rule, the last time
         std::vector<double> change[2];  // of all unknowns, the last time: in the first step, and in the leap after it
     };
     std::vector<Habit>        habits_;      // 128 for each device, and one for what else there is

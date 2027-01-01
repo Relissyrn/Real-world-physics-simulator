@@ -22,6 +22,7 @@ constexpr double kSharp = 1e-10;                                        // s: so
 constexpr double kEndless = 1e8;                                       // V: no part but an ideal amplifier that feeds itself gets there
 constexpr size_t kWays  = 128;                                          // in which a device can jump: see Device::jumped
 constexpr int    kMostTold = 1000;                                      // unknowns: for larger circuits it is not kept what each jump has changed
+constexpr int    kMostRough = 40;                                       // steps after a jump that are taken as abrupt without a look
 
 }  // namespace
 
@@ -55,7 +56,7 @@ bool Engine::build(int nets) {
     locals_ = static_cast<int>(rows_.size());
     curved_ = false;
     habits_.assign(kWays * devices_.size() + 1, Habit{});
-    jumper_ = habits_.size() - 1, leap_ = false;
+    jumper_ = habits_.size() - 1, leap_ = false, run_ = -1;
     least_.assign(nets + 1, accuracy.volts);
     steers_.assign(nets + 1, 1);
     ease_.assign(nets + 1, 1.0);
@@ -404,12 +405,14 @@ bool Engine::step(double until) {
     }
     Habit&     habit = habits_[jumper_];
     const bool leap  = std::exchange(leap_, false) && !jump_, tells = (jump_ || leap) && jumper_ % kWays != 0 && n_ <= kMostTold;
-    double h      = jump_ ? (habit.closest > 0.0 ? std::min(habit.closest, finest) : finest) : std::clamp(next_, soft_ ? 0.0 : finest, longest);
+    // What followed this jump the last time was too abrupt for the trapezoidal rule, some steps long: then they are Euler's at once.
+    const bool rough = !jump_ && !leap && !soft_ && run_ >= 0 && run_ < habit.rough;
+    double h      = jump_ ? (habit.closest > 0.0 ? std::min(habit.closest, finest) : finest) : rough ? finest : std::clamp(next_, soft_ ? 0.0 : finest, longest);
     double end    = limit;
     double grow   = 1.0;
     int    cuts   = 0;
-    bool   close  = false;
-    double middle = 0.0;
+    bool   close  = false, abrupt = false;
+    double middle = 0.0, error = 0.0;
     for (int tries = 0;; ++tries) {
         // Up to the limit exactly, if it is near; and no crumbs before it.
         double t1 = t_ + h;
@@ -418,7 +421,7 @@ bool Engine::step(double until) {
         h = t1 - t_;
         // Right after a jump the voltages race to where it leads them. The steps are then too short to be measured, and the
         // trapezoidal rule would swing past the goal by some percent: Euler's never does.
-        const bool plain = jump_ || soft_, ok = plain ? euler(h, tells ? &habit.change[leap] : nullptr) : trBdf2(h);
+        const bool plain = jump_ || soft_ || rough, ok = plain ? euler(h, tells ? &habit.change[leap] : nullptr) : trBdf2(h);
         if (!ok) {
             recall();
             h *= 0.2;
@@ -444,9 +447,16 @@ bool Engine::step(double until) {
                 e = std::min(e, lastingError(h));  // (what is over does not keep the next step short)
             }
             factor = e > 0.0 ? std::clamp(0.9 / std::cbrt(e), 0.1, 10.0) : 10.0;
-            if (e > 1.0 && h > 1.05 * finest) {  // (the shortest step is taken as it is)
+            error  = e;
+            if (e > 1.0 && h > 1.05 * finest) {
                 h    = std::max(finest, h * std::min(factor, 0.7));
                 grow = 1.0;
+                continue;
+            }
+            // The shortest step is taken as it is. But where a jump goes on by itself, as in a transistor that lets go when the
+            // last of its charge has left it, the trapezoidal rule swings far past the goal, and Euler's does not.
+            if (e > 10.0 && since_ < 6) {
+                soft_ = abrupt = true;
                 continue;
             }
         }
@@ -509,16 +519,18 @@ bool Engine::step(double until) {
             leap_ = close && habit.shy == 0;
             if (habit.shy > 0) --habit.shy;
             next_ = leap_ ? finest : std::min(longest, close ? 4.0 * h : 10.0 * finest);
+        } else if (abrupt || rough) {
+            next_ = finest;  // (and the one after it is looked at again)
         } else if (soft_) {
             next_ = std::min(longest, std::max(next_, 4.0 * h));
         }
-        soft_ = (jump_ ? close : soft_) && h < finest;
+        soft_ = (jump_ ? close : soft_) && h < finest && !abrupt;
         // The step counts.
         if (tells) {
             habit.change[leap].resize(x_.size());
             for (size_t i = 0; i < x_.size(); ++i) habit.change[leap][i] = x1_[i] - x_[i];
         }
-        h_ = jump_ ? 0.0 : h;
+        h_ = jump_ || abrupt ? 0.0 : h;  // (no slope to go on with)
         xBefore_.swap(x_);
         x_ = x1_;
         f0_ = f1_;
@@ -535,7 +547,18 @@ bool Engine::step(double until) {
             errorNet_ = i, errorDevice_ = -1, endless_ = true;
             return false;
         }
-        since_ = jump_ ? 0 : std::min(since_ + 1, 1000);
+        since_ = jump_ || abrupt ? 0 : std::min(since_ + 1, 1000);
+        if (jump_) {
+            run_ = 0;
+        } else if (run_ >= 0) {
+            if ((abrupt || rough) && run_ < kMostRough) {
+                ++run_;
+            } else {
+                // (One less after a step that was as smooth as can be: so it finds out when fewer are enough.)
+                habit.rough = abrupt || rough ? kMostRough : error < 0.1 && run_ > 0 ? run_ - 1 : run_;
+                run_        = -1;
+            }
+        }
         jump_  = false;
         for (size_t k = 0; k < devices_.size(); ++k) {
             Device& d = *devices_[k];
@@ -555,7 +578,7 @@ bool Engine::start(double t, const std::vector<std::vector<double>>& from) {
     h_ = next_ = 0.0;
     jump_ = true;
     habits_.assign(kWays * devices_.size() + 1, Habit{});
-    jumper_ = habits_.size() - 1, leap_ = false;
+    jumper_ = habits_.size() - 1, leap_ = false, run_ = -1;
     forgive();
     steps_ = rounds_ = 0;
     spark_  = 0;

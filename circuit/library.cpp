@@ -1652,7 +1652,7 @@ const std::vector<Entry> kCollections = {{"deque", qDeque, 0, 0}, {"defaultdict"
 const std::vector<Entry> kStatistics  = {{"mean", qStatistics<0>, 0, 0}, {"median", qStatistics<1>, 0, 0}, {"stdev", qStatistics<2>, 0, 0}};
 const std::vector<Entry> kNone;
 
-enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns, mNumpy, mUlab, mUlabNumpy, mArrays, mNetworks, mCamera, mNet, mPillow, mVision, mTasks, mEsp, mCard, mBuiltins };
+enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns, mNumpy, mUlab, mUlabNumpy, mArrays, mNetworks, mCamera, mNet, mPillow, mVision, mTasks, mEsp, mInfrared, mCard, mBuiltins };
 const struct {
     const char* name;
     int         id;
@@ -1660,7 +1660,7 @@ const struct {
 } kModules[] = {{"_wires", mWires, 0}, {"_draw", mDraw, 0}, {"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"os.path", mOsPath, 1}, {"io", mIo, 0}, {"json", mJson, 0}, {"gc", mGc, 0}, {"_collections", mCollections, 0}, {"_core", mCore, 0}, {"_threading", mThreading, 0}, {"_re", mPatterns, 0}, {"errno", mErrno, 0}, {"uerrno", mErrno, 2}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"_signal", mSignal, 1},
                 {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
                 {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}, {"uio", mIo, 2}, {"ujson", mJson, 2},
-                {"numpy", mNumpy, 1}, {"ulab", mUlab, 2}, {"ulab.numpy", mUlabNumpy, 2}, {"_arrays", mArrays, 0}, {"_networks", mNetworks, 0}, {"_camera", mCamera, 0}, {"_net", mNet, 0}, {"_tasks", mTasks, 0}, {"_esp", mEsp, 0}, {"_card", mCard, 0}, {"_pillow", mPillow, 0}, {"_vision", mVision, 1}, {"builtins", mBuiltins, 0}};
+                {"numpy", mNumpy, 1}, {"ulab", mUlab, 2}, {"ulab.numpy", mUlabNumpy, 2}, {"_arrays", mArrays, 0}, {"_networks", mNetworks, 0}, {"_camera", mCamera, 0}, {"_net", mNet, 0}, {"_tasks", mTasks, 0}, {"_esp", mEsp, 0}, {"_ir", mInfrared, 0}, {"_card", mCard, 0}, {"_pillow", mPillow, 0}, {"_vision", mVision, 1}, {"builtins", mBuiltins, 0}};
 const std::vector<Entry>& entriesOf(int module) {
     switch (module) {
         case mTime: return kTime;
@@ -1696,6 +1696,7 @@ const std::vector<Entry>& entriesOf(int module) {
         case mNet: return netEntries();
         case mTasks: return taskEntries();
         case mEsp: return espEntries();
+        case mInfrared: return infraredEntries();
         case mCard: return cardEntries();
         case mPillow: return pillowEntries();
         case mVision: return visionEntries();

@@ -1138,6 +1138,10 @@ Did aAnalogWrite(Call& c) {
         if (c.m.pins.analog(p, v / static_cast<double>(full), c.f.clock)) c.m.acted(c.f.clock);
     } else if (v == 0 || v == full || !c.m.pins.canPwm(p)) {
         put(c.m, p, v > full / 2, c.f.clock);
+    } else if (c.m.pace.intBits == 16 && (p == 3 || p == 11) && infraredCounts(c.m)) {
+        // (Its timer now runs for somebody who counts to 100 with it again and again. There these two outputs go low at the end, and nothing makes them high.)
+        infraredTimer(c.m, p, p == 3 ? (v > 100 ? 0.0 : -1.0) : v < 100 ? 0.0 : 5e-7 * (v + 1));
+        put(c.m, p, false, c.f.clock);
     } else {
         c.m.timed.push_back(p);
         if (c.m.pins.pwm(p, c.m.pace.pwmHertz > 0.0 ? c.m.pace.pwmHertz : c.m.pins.ownHertz(p), v / static_cast<double>(full), c.f.clock)) c.m.acted(c.f.clock);
@@ -1157,6 +1161,14 @@ Did aDacWrite(Call& c) {
     if (c.m.pins.analog(p, static_cast<double>(std::clamp(c.whole(1, nullptr, 0), 0ll, 255ll)) / 255.0, c.f.clock)) c.m.acted(c.f.clock);
     return c.nothing();
 }
+// An Uno's tone() sets up timer 2 for twice its frequency, and leaves it running slowly afterwards (0 Hz). Who else counts with it is told
+// when it gets to 100: how often is that? 0: never.
+double toneTick(double hertz) {
+    if (hertz <= 0.0) return 1.02e-3;
+    for (const double by : {1.0, 8.0, 32.0, 64.0, 128.0, 256.0, 1024.0})
+        if (const double top = std::floor(16e6 / hertz / 2.0 / by) - 1.0; top < 256.0) return top < 100.0 ? 0.0 : (top + 1.0) * by / 16e6;
+    return 0.0;
+}
 Did aTone(Call& c) {
     const int    p     = aPin(c, 0);
     const double hertz = c.num(1, nullptr, 0.0);
@@ -1164,6 +1176,7 @@ Did aTone(Call& c) {
     c.f.clock += 2.0 * c.m.pace.pin;
     drop(c.m.outs, p), c.m.outs.push_back(p);
     if (hertz > 0.0 ? c.m.pins.pwm(p, hertz, 0.5, c.f.clock) : c.m.pins.output(p, false, c.f.clock)) c.m.acted(c.f.clock);
+    if (c.m.pace.intBits == 16) infraredTimer(c.m, 1, toneTick(hertz));
     c.m.jobs.erase(std::remove_if(c.m.jobs.begin(), c.m.jobs.end(), [p](const Job& j) { return j.kind == Job::Silence && j.step == p; }), c.m.jobs.end());
     if (c.n > 2 && c.whole(2, nullptr, 0) > 0) {
         Job j;
@@ -1172,7 +1185,10 @@ Did aTone(Call& c) {
     }
     return c.nothing();
 }
-Did aNoTone(Call& c) { return c.f.clock += c.m.pace.pin, put(c.m, aPin(c, 0), false, c.f.clock), c.nothing(); }
+Did aNoTone(Call& c) {
+    if (c.m.pace.intBits == 16) infraredTimer(c.m, 1, toneTick(0.0));
+    return c.f.clock += c.m.pace.pin, put(c.m, aPin(c, 0), false, c.f.clock), c.nothing();
+}
 Did aPulseIn(Call& c) {
     double us;
     if (!good(c, aPin(c, 0))) return Did::Raise;
@@ -1745,6 +1761,7 @@ NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
     }
     if (g.thing == Thing::Network || g.thing == Thing::Tensor) return networkMethod(g, name);
     if (g.thing == Thing::Film) return cameraMethod(name);
+    if (g.thing == Thing::Hearing) return infraredMethod(name);
     if (g.thing >= Thing::Card) return cardMethod(g, name);
     return g.thing == Thing::Canvas ? canvasMethod(name) : g.thing == Thing::File ? fileMethod(name) : portMethod(g, name);
 }
@@ -1956,7 +1973,8 @@ Value newGadget(Machine& m, const std::string& type) {
 // A Button was pressed or let go.
 void press(Machine& m, const Watch& w, double at) {
     Gadget&    g      = *static_cast<Gadget*>(w.owner.o);
-    const bool active = m.pins.level(w.gpio, std::nextafter(at, kForever)) == g.flag[0];
+    const bool high   = m.pins.level(w.gpio, std::nextafter(at, kForever)), active = high == g.flag[0];
+    if (g.thing == Thing::Hearing) return infraredEdge(m, g, high, at);
     m.stopJobs(&g);
     g.flag[2] = false;
     if (active && given(&g.call[2])) {
@@ -1978,6 +1996,7 @@ double Machine::work(Job& j) {
     switch (j.kind) {
         case Job::Silence:
             put(*this, j.step, false, now);
+            if (pace.intBits == 16) infraredTimer(*this, 1, toneTick(0.0));
             return kForever;
         case Job::Timer: {
             std::vector<Value> args;
@@ -2006,6 +2025,9 @@ double Machine::work(Job& j) {
             if (!g->call[0].isNone() && !g->call[0].nothing()) serve(g->call[0], g->call[1].nothing() ? std::vector<Value>() : std::vector<Value>{g->call[1]}, now);
             return kForever;
         }
+        case Job::Over:
+            if (pins.seen() < now) return now - 1.0;
+            return infraredOver(*this, *g, now);
         case Job::Dog:
             reboot(now, "(nobody has fed the watchdog in time: the board starts again)\n", 6);
             return kForever;

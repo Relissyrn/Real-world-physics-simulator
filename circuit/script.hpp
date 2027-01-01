@@ -93,6 +93,16 @@ struct Unsaved {  // what a program has written into a file on a card, and the c
     double      since = 0.0;
 };
 
+struct RayUse {  // a receiver of a remote control's light, as the library knows it that listens to it
+    int    pin   = -1;
+    int    taken = 0;     // something else works with the timer that it counts with: 1 tone(), 3 or 11 the PWM of this pin of an Uno
+    int    lost  = 0;     // so many flashes came while the last message was waiting
+    bool   read  = false; // the program has fetched that one
+    double waits = -1.0;  // s: since when it waits until the program lets go of it, or -1
+    std::string refused;  // the language of the last message, if the program only takes others
+    std::string nameless; // a Raspberry Pi: the key that came last, if no table says what it is called
+};
+
 // The pins as the machine sees them. Times are seconds of the circuit's time; what changes a pin says so (true) if the
 // circuit has to know: the program then waits until the circuit has got there.
 class PinHost {
@@ -255,6 +265,7 @@ public:
     Windows*           windows() const;      // the pictures that it shows; null: it cannot
     std::vector<std::shared_ptr<Mind>> minds() const;  // the neural networks that it has loaded
     std::vector<Unsaved>               unsaved() const;
+    std::vector<RayUse>                rays() const;
     // The program's own variables, to look at: name and value.
     std::vector<std::pair<std::string, std::string>> variables() const;
 

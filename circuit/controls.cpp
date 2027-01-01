@@ -330,6 +330,7 @@ std::unique_ptr<Device> makeControl(const Part& p) {
         case Is::Encoder: return make<Encoder>(p);
         case Is::Joystick: return make<Joystick>(p);
         case Is::Pir: return std::make_unique<Pir>(p);
+        case Is::Remote: case Is::Infrared: return makeRemote(p);
         default: return makeStepper(p);
     }
 }

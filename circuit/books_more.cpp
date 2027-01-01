@@ -1860,6 +1860,13 @@ def say(cmd):
         s = ""
     elif name in ("shutdown", "poweroff", "halt", "reboot"):
         raise SystemExit("The system will %s now!" % ("reboot" if name == "reboot" or "-r" in rest else "power off"))
+    elif name in ("ir-keytable", "ir-ctl"):
+        import _ircore
+        s, _wrong, _code = _ircore.command(name, rest)
+    elif name == "dtoverlay" and rest and rest[0][:7] == "gpio-ir":
+        import _ircore
+        _ircore.core().overlay(rest)
+        s = ""
     elif name in ("true", "sync", "modprobe", "dtoverlay"):
         s = ""
     else:
