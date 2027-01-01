@@ -39,11 +39,28 @@ Did asks(Call& c, const std::string& module, const char* function, std::vector<V
 // ---- What lies on the computer ----------------------------------------------------------------------------------------------
 // "./log.txt", "/home/pi/log.txt" and, on a small board, "/log.txt" are all the same.
 std::string plainName(const Machine& m, std::string s) {
+    const bool inside = s.empty() || s[0] != '/';
     for (const char* const front : {"./", "/home/pi/", "/flash/"})
         if (s.compare(0, std::strlen(front), front) == 0) s.erase(0, std::strlen(front));
+    if (inside && !m.where.empty()) s = s.empty() || s == "." ? m.where : m.where + "/" + s;  // (os.chdir)
     if (m.language != Language::Python && s.size() > 1 && s[0] == '/') s.erase(0, 1);
     while (s.size() > 1 && s.back() == '/') s.pop_back();
-    return s;
+    if (const size_t up = s.find(".."); up == std::string::npos || (up > 0 && s[up - 1] != '/')) return s;
+    std::vector<std::string> parts;
+    for (size_t at = 0; at <= s.size();) {
+        const size_t      end = std::min(s.find('/', at), s.size());
+        const std::string one = s.substr(at, end - at);
+        if (one == ".." && !parts.empty()) parts.pop_back();
+        else if (one != ".." && one != "." && !one.empty()) parts.push_back(one);
+        at = end + 1;
+    }
+    std::string all = s[0] == '/' ? "/" : "";
+    for (size_t k = 0; k < parts.size(); ++k) all += (k > 0 ? "/" : "") + parts[k];
+    return all;
+}
+// A folder that is another card, or something in it: _cards knows what is there.
+bool mounted(const Machine& m, const std::string& name) {
+    return std::any_of(m.mounts.begin(), m.mounts.end(), [&](const std::string& at) { return name.compare(0, at.size(), at) == 0 && (name.size() == at.size() || name[at.size()] == '/'); });
 }
 // What Linux tells of a Raspberry Pi in files that are none.
 bool special(const Machine& m, const std::string& path, std::string& text) {
@@ -280,8 +297,9 @@ bool isFolder(const Machine& m, const std::string& name) {
     return false;
 }
 Did oList(Call& c) {
-    std::string of;
+    std::string of = c.m.where;
     if (c.n > 0 && !nameIn(c, 0, of)) return Did::Raise;
+    if (mounted(c.m, of)) return asks(c, "_cards", "listdir", {c.m.str(of)});
     if (onWire(c.m, of)) return asks(c, "_sysfs", "listed", {c.m.str(of)});
     if (!isFolder(c.m, of)) return missing(c, of);
     std::set<std::string> found;
@@ -290,6 +308,8 @@ Did oList(Call& c) {
         if (n.compare(0, front.size(), front) == 0 && n[0] != '/') found.insert(n.substr(front.size(), n.find('/', front.size()) - front.size()));
     for (const std::string& n : c.m.disk->folders)
         if (n.compare(0, front.size(), front) == 0 && n.find('/', front.size()) == std::string::npos) found.insert(n.substr(front.size()));
+    if (front.empty())
+        for (const std::string& n : c.m.mounts) found.insert(n.substr(0, n.find('/')));
     std::vector<Value> v;
     for (const std::string& n : found) v.push_back(c.m.str(n));
     return c.give(c.m.list(std::move(v)));
@@ -297,6 +317,7 @@ Did oList(Call& c) {
 Did oRemove(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
+    if (mounted(c.m, name)) return asks(c, "_cards", "remove", {c.m.str(name)});
     if (!lies(c.m, name)) return missing(c, name);
     c.m.disk->written.erase(name), ++c.m.disk->changes;
     if (c.m.files.find(name)) c.m.disk->gone.insert(name);
@@ -305,6 +326,7 @@ Did oRemove(Call& c) {
 Did oRename(Call& c) {
     std::string from, to;
     if (!nameIn(c, 0, from) || !nameIn(c, 1, to)) return Did::Raise;
+    if (mounted(c.m, from) || mounted(c.m, to)) return asks(c, "_cards", "rename", {c.m.str(from), c.m.str(to)});
     const std::string* const was = lies(c.m, from);
     if (!was) return missing(c, from);
     auto       copy  = std::make_shared<std::string>(*was);
@@ -316,6 +338,7 @@ Did oRename(Call& c) {
 Did oRemoveFolder(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
+    if (mounted(c.m, name)) return asks(c, "_cards", "rmdir", {c.m.str(name)});
     if (!isFolder(c.m, name)) return missing(c, name);
     const auto inside = [&](const std::string& n) { return n.size() > name.size() && n[name.size()] == '/' && n.compare(0, name.size(), name) == 0; };
     const auto all    = names(c.m);
@@ -325,6 +348,7 @@ Did oRemoveFolder(Call& c) {
 Did oMake(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
+    if (mounted(c.m, name)) return asks(c, "_cards", "mkdir", {c.m.str(name)});
     if (isFolder(c.m, name) && !c.yes(-1, "exist_ok", false)) return fails(c, "FileExistsError", 17, "File exists: " + c.m.repr(c.m.str(name)));
     for (size_t at = name.find('/', 1); at != std::string::npos; at = name.find('/', at + 1)) c.m.disk->folders.insert(name.substr(0, at));  // (those around it)
     return c.m.disk->folders.insert(name), c.nothing();
@@ -332,13 +356,26 @@ Did oMake(Call& c) {
 Did oStat(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
+    if (mounted(c.m, name)) return asks(c, "_cards", "stat", {c.m.str(name)});
     const std::string* const s = lies(c.m, name);
     if (!s && !isFolder(c.m, name)) return missing(c, name);
     std::vector<Value> v(10, Value::of(0));
     v[0] = Value::of(s ? 0x8000 : 0x4000), v[6] = Value::of(s ? static_cast<long long>(s->size()) : 0ll);
     return c.give(c.m.list(std::move(v), Sort::Tuple));
 }
-Did oWhere(Call& c) { return c.give(c.m.str(c.m.language == Language::MicroPython ? "/" : "/home/pi")); }
+Did oWhere(Call& c) {
+    const std::string& s = c.m.where;
+    if (c.m.language == Language::MicroPython) return c.give(c.m.str("/" + s));
+    return c.give(c.m.str(s.empty() ? "/home/pi" : s[0] == '/' ? s : "/home/pi/" + s));
+}
+Did oChange(Call& c) {  // os.chdir()
+    std::string name;
+    if (!nameIn(c, 0, name)) return Did::Raise;
+    if (mounted(c.m, name)) return asks(c, "_cards", "chdir", {c.m.str(name)});
+    if (!isFolder(c.m, name)) return missing(c, name);
+    const bool home = name.empty() || name == "." || name == "/home/pi" || (name == "/" && c.m.language == Language::MicroPython);
+    return c.m.where = home ? "" : name, c.nothing();
+}
 Did oGetEnv(Call& c) {
     const std::string name = c.n > 0 && c.pos[0].is(Sort::Str) ? static_cast<Str*>(c.pos[0].o)->s : "";
     return name == "HOME" ? c.give(c.m.str("/home/pi")) : name == "USER" ? c.give(c.m.str("pi")) : c.n > 1 ? c.give(c.pos[1]) : c.nothing();
@@ -378,7 +415,10 @@ Did pPart(Call& c) {  // 0: basename, 1: dirname, 2: splitext, 3: abspath
         case 0: return c.give(c.m.str(last == std::string::npos ? s : s.substr(last + 1)));
         case 1: return c.give(c.m.str(last == std::string::npos ? "" : last == 0 ? "/" : s.substr(0, last)));
         case 2: return c.give(c.m.list({c.m.str(has ? s.substr(0, dot) : s), c.m.str(has ? s.substr(dot) : "")}, Sort::Tuple));
-        default: return c.give(c.m.str(!s.empty() && s[0] == '/' ? s : "/home/pi/" + plainName(c.m, s)));
+        default: {
+            const std::string all = plainName(c.m, s);
+            return c.give(c.m.str(!s.empty() && s[0] == '/' ? s : !all.empty() && all[0] == '/' ? all : "/home/pi/" + all));
+        }
     }
 }
 
@@ -523,6 +563,7 @@ Did jLoads(Call& c) {
     return needs(c, std::string("the JSON object must be str, bytes or bytearray, not ") + (v ? c.m.typeName(*v) : "nothing"));
 }
 Did jLoad(Call& c) {
+    if (const Value* const fp = c.get(0, "fp"); fp && fp->is(Sort::Instance)) return asks(c, "_os", "_load", {*fp});
     if (!isFile(c.get(0, "fp"))) return needs(c, "load() needs an open file");
     c.self = *c.get(0, "fp");
     OpenFile* const f = fileOf(c);
@@ -626,9 +667,11 @@ Did jDumps(Call& c) {
 Did jDump(Call& c) {
     std::string        s;
     const Value* const to = c.get(1, "fp");
-    if (!isFile(to)) return needs(c, "dump() needs an open file");
+    if (!isFile(to) && !(to && to->is(Sort::Instance))) return needs(c, "dump() needs an open file");
+    const Value fp = *to;
     if (!written(c, s)) return Did::Raise;
-    c.self = *to;
+    if (!isFile(&fp)) return asks(c, "_os", "_dump", {fp, c.m.str(s)});
+    c.self = fp;
     OpenFile* const f = fileOf(c);
     if (!f || put(c, *f, c.m.str(s)) == Did::Raise) return Did::Raise;
     return c.nothing();
@@ -636,7 +679,7 @@ Did jDump(Call& c) {
 
 const std::vector<Entry> kOs     = {{"listdir", oList, 0, 0}, {"remove", oRemove, 0, 0}, {"unlink", oRemove, 0, 0}, {"rename", oRename, 0, 0}, {"replace", oRename, 0, 0}, {"mkdir", oMake, 0, 0}, {"makedirs", oMake, 0, 0},
                                     {"rmdir", oRemoveFolder, 0, 0},
-                                    {"stat", oStat, 0, 0}, {"getcwd", oWhere, 0, 0}, {"getenv", oGetEnv, 0, 0}, {"system", oSystem, 0, 0}};
+                                    {"stat", oStat, 0, 0}, {"getcwd", oWhere, 0, 0}, {"chdir", oChange, 0, 0}, {"getenv", oGetEnv, 0, 0}, {"system", oSystem, 0, 0}};
 const std::vector<Entry> kOsPath = {{"exists", pIs<0>, 0, 0}, {"isfile", pIs<1>, 0, 0}, {"isdir", pIs<2>, 0, 0}, {"getsize", pSize, 0, 0}, {"join", pJoin, 0, 0}, {"basename", pPart<0>, 0, 0}, {"dirname", pPart<1>, 0, 0},
                                     {"splitext", pPart<2>, 0, 0}, {"abspath", pPart<3>, 0, 0}};
 const std::vector<Entry> kIo     = {{"open", fileOpen, 0, 0}, {"StringIO", inMemory<false>, 0, 0}, {"BytesIO", inMemory<true>, 0, 0}};
@@ -645,6 +688,7 @@ const std::vector<Entry> kJson   = {{"loads", jLoads, 0, 0}, {"load", jLoad, 0, 
 }  // namespace
 
 const std::string* fileNamed(const Machine& m, const std::string& path) { return lies(m, plainName(m, path)); }
+std::string plainPath(const Machine& m, const std::string& path) { return plainName(m, path); }
 const std::vector<Entry>& osEntries() { return kOs; }
 const std::vector<Entry>& osPathEntries() { return kOsPath; }
 const std::vector<Entry>& ioEntries() { return kIo; }
@@ -699,6 +743,7 @@ Did fileOpen(Call& c) {
         else if (k != 't') way = '?';
     }
     if (way == 0 || way == '?') return c.raise("ValueError", "invalid mode: '" + f.mode + "'");
+    if (mounted(c.m, name)) return asks(c, "_cards", "open_", {c.m.str(name), c.m.str(f.mode)});
     (way == 'r' ? f.reads : f.writes) = true;
     f.adds = way == 'a';
     c.f.clock += speedOf(c.m).open;

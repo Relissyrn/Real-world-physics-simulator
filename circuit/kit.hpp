@@ -189,7 +189,7 @@ protected:
         jumps_     = jumps_ || now != s;
         now        = s;
     }
-    double logic() const { return std::clamp(volts_, 1.0, rail_); }
+    double logic() const { return std::clamp(volts_ - drop_, 1.0, rail_); }
 
     virtual void   changed(int input, bool nowHigh, double t) { (void)input, (void)nowHigh, (void)t; }
     virtual void   lives(const View&) {}
@@ -198,7 +198,7 @@ protected:
 
     std::vector<In>  ins_;
     std::vector<Out> outs_;
-    double           rail_;
+    double           rail_, drop_ = 0.0;  // V that its regulator keeps for itself
     bool             jumps_ = false, passesOn_ = false;
 };
 

@@ -121,6 +121,8 @@ LRESULT App::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DROPFILES: {
         HDROP        drop = reinterpret_cast<HDROP>(wp);
         std::vector<std::wstring> all;
+        POINT        where{};
+        if (DragQueryPoint(drop, &where) && labOpen_) lab_->dropAt(static_cast<float>(where.x) * 96.0f / dpi_, static_cast<float>(where.y) * 96.0f / dpi_);
         for (UINT k = 0, count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); k < std::max(count, 1u); ++k) {
             const UINT n = DragQueryFileW(drop, k, nullptr, 0);
             all.emplace_back(n, L'\0');

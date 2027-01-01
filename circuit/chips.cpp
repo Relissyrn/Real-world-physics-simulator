@@ -560,6 +560,8 @@ public:
     char speaks() const override { return 'S'; }
     bool chosen() const override { return select_; }
     bool replies() const override { return true; }
+    bool answersAt(int pin) const override { return pin == Dout; }
+    int  atInput() const override { return data_; }
     int  swaps(int byte, double t) override {  // eight clocks that end here
         const double each = (t - byteAt_) / 8.0;
         for (int k = 7; k >= 0; --k) rises((byte >> k & 1) != 0, t - (static_cast<double>(k) + 0.5) * each), falls();
@@ -595,12 +597,13 @@ public:
         for (int k = 0; k < 8; ++k) now.v[k] = v.v(k, Agnd);
         now.t = v.t1, now.ref = v.v(Ref, Agnd);
         const bool wasClock = clock_, wasSelect = select_, drove = drives_, had = bit_, turned = std::exchange(turned_, false);
+        data_   = v.v(Din, Dgnd) > half;
         clock_  = v.v(Clk, Dgnd) > half + (clock_ ? -0.2 : 0.2);
         select_ = v.v(Cs, Dgnd) < half + (select_ ? 0.2 : -0.2);
         if (!select_ || !awake_) count_ = -1, drives_ = false, word_ = bits_ = 0;
         else if (!wasSelect) count_ = -1, word_ = bits_ = 0, byteAt_ = v.t1;
         if (select_ && awake_ && clock_ && !wasClock) {
-            rises(v.v(Din, Dgnd) > half, v.t1);
+            rises(data_, v.t1);
             if (bits_ % 8 == 0) {
                 byteAt_ = v.t1;
                 if (hub_) hub_->note(this, v.t1, in_, nullptr, back_, driven_);
@@ -616,7 +619,7 @@ public:
         const Converter& o = static_cast<const Converter&>(d);
         std::copy(o.past_, o.past_ + kPast, past_);
         newest_ = o.newest_, bits_ = o.bits_, in_ = o.in_, back_ = o.back_, driven_ = o.driven_, byteAt_ = o.byteAt_, turned_ = o.turned_, told = o.told;
-        awake_ = o.awake_, clock_ = o.clock_, select_ = o.select_, drives_ = o.drives_, bit_ = o.bit_, count_ = o.count_, word_ = o.word_, value_ = o.value_;
+        awake_ = o.awake_, clock_ = o.clock_, data_ = o.data_, select_ = o.select_, drives_ = o.drives_, bit_ = o.bit_, count_ = o.count_, word_ = o.word_, value_ = o.value_;
     }
 
 private:
@@ -666,7 +669,7 @@ private:
     bool     turned_ = false;  // the short cut has changed what it does with DOUT
     Hub*     hub_    = nullptr;
     double   offset_ = 0.0, heat_ = 0.0;
-    bool     awake_ = false, clock_ = false, select_ = false, drives_ = false, bit_ = false;
+    bool     awake_ = false, clock_ = false, data_ = false, select_ = false, drives_ = false, bit_ = false;
     int      count_ = -1, word_ = 0, value_ = 0;
     Quad     ch_[8], ref_, supply_, grounds_, clk_, din_, cs_, up_, down_;
 };

@@ -4,6 +4,7 @@
 #include "review.hpp"
 
 #include "camera.hpp"
+#include "cards.hpp"
 #include "letters.hpp"
 #include "modules.hpp"
 
@@ -242,6 +243,7 @@ void openPins(const Map& m, int i, Writer& w) {
         case Is::Gps: supply({"VCC", "GND"}), wire({"TX"}, "There it says where it is: TX leads to RX of the computer."); break;
         case Is::Damp: supply({"VCC", "GND"}), wire({"DATA"}, "Over this one wire the computer asks, and it answers."); break;
         case Is::Dallas: supply({"VCC", "GND"}), wire({"DQ"}, "Over this one wire the computer asks, and it answers."); break;
+        case Is::SdCard: supply({"VCC", "GND"}), input({"SCK", "MOSI", "CS"}, "It takes three signals to ask it for something."), wire({"MISO"}, "Over it the card answers, and its files come."); break;
         case Is::Tft: supply({"VCC", "GND"}), input({"SCK", "MOSI", "DC", "CS"}, "It takes four signals to write on it. (CS may lie at ground if the display is alone.)"); break;
         case Is::Matrix: case Is::Banner: case Is::Digits8: supply({"VCC", "GND"}), input({"DIN", "CS", "CLK"}, "It needs all three: the data, their clock, and CS, which says when they are complete."); break;
         case Is::Digits4: supply({"VCC", "GND"}), wire({"CLK", "DIO"}, "It needs both: the clock, and the data."); break;
@@ -457,6 +459,7 @@ void running(const Map& m, Writer& w) {
             if (p.is == Is::Led) limitLed(m, i, f);
             else if (p.is == Is::Rgb) limitLed(m, i, f, lost & 1 ? 0 : lost & 2 ? 1 : 2);
             else if (turned) f.fix = Finding::Turn, f.offer = "Put in a new one, turned round";
+            else if (p.is == Is::SdCard && p.get("board") > 1.5) f.fix = Finding::Set, f.key = "board", f.value = 1.0, f.offer = "A new one, on a board that takes 5 V";
             for (const Limit& q : l.limits(i)) {
                 if (p.is == Is::Resistor && q.most > q.allowed) largerResistor(q.most, f);
                 if ((p.is == Is::Capacitor || p.is == Is::Electrolytic) && !turned && q.most > q.allowed) strongerCapacitor(q.most, f);
@@ -922,6 +925,106 @@ void radios(const Map& m, Writer& w) {
 
 // ---- And over the other wires: SPI, one wire, a string of lights, a serial port ------------------------------------------------------
 // The modules that hang there.
+// ---- Memory cards ----------------------------------------------------------------------------------------------------------------------
+// Was this said to a memory card? The program has told with which pins it talks to one.
+bool meantForCard(const Computer& c, const Spoken& s) {
+    return std::any_of(c.cards().begin(), c.cards().end(), [&](const CardUse& u) { return u.clock == s.pin && (s.address < 0 || s.address == u.chip); });
+}
+// 'computer' talks to it, or is -1.
+void memory(const Map& m, int i, int computer, Writer& w) {
+    const Live& l = m.l;
+    const Part& p = m.part(i);
+    CardLook    look;
+    if (!lookAtCard(l.device(i), look)) return;
+    const Rails     r(p);
+    const double    volts = l.volts(i, r.plus) - l.volts(i, r.minus);
+    const Computer* c     = computer < 0 ? nullptr : l.computer(computer);
+    if (c && !c->on()) return;
+    if (!dynamic_cast<const Listener*>(l.device(i))->ready()) {
+        if (p.get("board") > 0.5 || volts < 2.5 || volts > 3.8 || l.time() < 1e-3) return asleep(m, i, w);
+        Finding& f = w.add(Finding::Problem, p.id, p.name + " does not run: it has " + showValue(volts, "V", 3) + " between VCC and GND.",
+                           "There is a regulator on this board, and it takes 1.1 V for itself: " + showValue(volts - 1.1, "V", 2) + " are left for the card, which needs 2.7 V. Its VCC belongs at 5 V.");
+        f.fix = Finding::Set, f.key = "board", f.value = 1.0, f.offer = "Take a board for 3.3 V";
+        return;
+    }
+    // ---- The other chips at its MISO
+    const int back = p.kind().pin("MISO");
+    if (p.get("board") < 0.5 && !m.loose(i, back))
+        for (const Tap& t : m.on(m.net(i, back))) {
+            const Part&           q     = m.part(t.part);
+            const Listener* const other = dynamic_cast<const Listener*>(l.device(t.part));
+            if (t.part == i || !other || !other->replies() || isBoard(q.is) || (q.is == Is::SdCard && q.get("board") < 0.5 && t.part < i)) continue;
+            Finding& f = w.add(Finding::Problem, p.id, p.name + " never lets go of MISO, so " + q.name + " cannot answer there.",
+                               "On this cheap board the output that leads to MISO is always switched on, also while CS is high and somebody else is meant. It wants the SPI bus for itself. (Or one lifts pin 13 of its chip and joins that to CS.)");
+            f.fix = Finding::Set, f.key = "board", f.value = 1.0, f.offer = "Take a board that lets go of it";
+            break;
+        }
+    if (!c) return;
+    // ---- What its program has to do with it
+    static const char* const kWires[4] = {"SCK", "MOSI", "MISO", "CS"};
+    const Board&             b = boardOf(m.part(computer).is);
+    int                      leads[4];
+    for (int k = 0; k < 4; ++k) {
+        const int pin = p.kind().pin(kWires[k]);
+        leads[k]      = -1;
+        if (m.loose(i, pin)) continue;
+        for (int net : m.reach(m.net(i, pin)))
+            for (const Tap& t : m.on(net))
+                if (t.part == computer && b.pins[static_cast<size_t>(t.pin)].gpio >= 0) leads[k] = b.pins[static_cast<size_t>(t.pin)].gpio;
+    }
+    std::vector<CardUse> uses = c->cards();
+    bool                 told = false;  // somebody moves its clock
+    for (const Spoken& s : c->spoken()) told = told || (s.bus == 'S' && s.pin == leads[0] && leads[0] >= 0);
+    if (uses.empty() && told && runsCode(m.part(computer))) uses.push_back({13, 11, 12, -1, CardUse::Begins, {}, 0.0});  // (machine code says nothing, but there are only these pins)
+    const CardUse* use  = nullptr;
+    int            most = -1;
+    for (const CardUse& u : uses) {
+        const int is[4] = {u.clock, u.out, u.in, u.chip};
+        int       fits  = 0;
+        for (int k = 0; k < 4; ++k) fits += is[k] >= 0 && is[k] == leads[k];
+        if (fits > most) most = fits, use = &u;
+    }
+    if (use && !look.awake && use->state != CardUse::Runs) {
+        const int   is[4] = {use->clock, use->out, use->in, use->chip};
+        std::string text;
+        for (int k = 0; k < 4; ++k) {
+            if (is[k] < 0 || is[k] == leads[k] || m.loose(i, p.kind().pin(kWires[k]))) continue;
+            const int  at   = b.pinOf(is[k]);
+            const auto name = [&](int pin) { return std::string(b.pins[static_cast<size_t>(pin)].name); };
+            text += std::string(kWires[k]) + (leads[k] < 0 ? " does not lead to a pin of " + m.part(computer).name : " leads to " + name(b.pinOf(leads[k]))) + ", the program uses " + (at < 0 ? std::to_string(is[k]) : name(at)) + " for it. ";
+        }
+        if (!text.empty()) {
+            const bool crossed = is[1] == leads[2] && is[2] == leads[1];
+            w.add(Finding::Problem, p.id, "The program takes other pins for " + p.name + " than its wires do.", text + (crossed ? "These two are not crossed: MOSI leads to MOSI, and MISO to MISO." : "Change the wires, or the numbers in the program."));
+            return;
+        }
+    }
+    if (!look.in) {
+        if (!told && (!use || use->state == CardUse::Begins)) return;
+        Finding& f = w.add(Finding::Problem, p.id, "No card is in the slot of " + p.name + ".", "Its board by itself does not answer.");
+        f.fix = Finding::Set, f.key = "card", f.value = 1.0, f.offer = "Put the card in";
+        return;
+    }
+    const bool gaveUp = use && l.time() > use->since + 2.0;  // (most programs notice it and start the card once more: nobody has to be told that)
+    if (gaveUp && use->state == CardUse::Failed && !look.awake)
+        w.add(Finding::Problem, p.id, p.name + " has forgotten that the program had started it.", "A card that was taken out, changed or without its supply for a moment begins from scratch. The program has to start it once more, as after the reset button: SD.begin(), or a new SDCard().");
+    if (gaveUp && use->state == CardUse::Lost)
+        w.add(Finding::Problem, p.id, "A file that the program had open on " + p.name + " is lost.", "The card was taken out, changed or without its supply for a moment. This library starts it once more by itself as soon as a file is opened; but one that was open until then has to be closed and opened again.");
+    if (!look.legible && look.awake && look.blocksRead > 0) {
+        const bool new_ = p.get("format") < 0.5, large = cardBlocks(static_cast<int>(p.get("size"))) > 64u << 20;
+        Finding&   f    = w.add(Finding::Problem, p.id, "The card in " + p.name + " has no file system that the program could read.",
+                                new_ && large ? "Cards with more than 32 GB are sold with exFAT. The libraries of small boards only know FAT16 and FAT32: it has to be formatted anew (Windows itself refuses FAT32 for so much; other programs do it)." : "It is not formatted, or not with FAT16 or FAT32.");
+        f.fix = Finding::Set, f.key = "format", f.value = large ? 1.0 : 0.0, f.offer = large ? "Format it with FAT32" : "Format it";
+    }
+    for (const CardUse& u : c->cards())
+        if (!u.name.empty() && &u - c->cards().data() == use - uses.data())
+            w.add(Finding::Problem, m.part(computer).id, std::string("SD.h cannot make a ") + (u.name.back() == '/' ? "folder" : "file") + " called \"" + u.name.substr(0, u.name.size() - (u.name.back() == '/')) + "\" on this board.",
+                  "On an Uno and a Nano it only knows names of eight letters, a dot and three more: DATALOG.TXT. For any other " + std::string(u.name.back() == '/' ? "mkdir() gives false." : "open() gives nothing back."));
+    for (const Unsaved& u : c->program().unsaved())
+        if (l.time() > u.since + 4.0 || c->program().over())
+            w.add(Finding::Warning, m.part(computer).id, "The card does not know of " + std::to_string(u.bytes) + " bytes that the program has written into " + u.name + ".",
+                  "They, or the new length of the file, wait in the memory of the computer until the file is closed or flushed: close() or flush(). If it is switched off or the card taken out before that, they are lost.");
+}
 void modules(const Map& m, Writer& w) {
     const Live& l = m.l;
     for (size_t k = 0; k < m.s.parts.size(); ++k) {
@@ -938,15 +1041,28 @@ void modules(const Map& m, Writer& w) {
         }
         const bool   lights = p.is == Is::Strip || p.is == Is::Ring || p.is == Is::Square;
         const double volts  = l.volts(i, vcc) - l.volts(i, gnd);
-        if (chip->drops > 1) {
-            std::string why;
+        CardLook   card;
+        const bool starved = p.is == Is::SdCard && lookAtCard(l.device(i), card) && card.weak > 0.0;
+        if (chip->drops > 1 || starved) {
+            std::string why = starved ? "A card takes up to 100 mA while it writes. " : "", cure;
             if (lights && l.device(i)->screen()) {
                 const int n = l.device(i)->screen()->w;
                 why = "In white its " + std::to_string(n) + " lights need " + showValue(n * (p.get("type") > 0.5 ? 0.08 : 0.06), "A", 2) + ". ";
             }
-            for (const Tap& t : m.on(m.net(i, vcc)))
-                if (isBoard(m.part(t.part).is) && m.part(t.part).get("usb") > 0.5) why += "The USB cable of " + m.part(t.part).name + " gives " + showValue(boardOf(m.part(t.part).is).usbAmps, "A", 2) + " for everything. ";
-            w.add(Finding::Problem, p.id, "The supply of " + p.name + " has broken down " + std::to_string(chip->drops) + " times.", why + "Something draws more than the supply gives: feed large loads from one of their own, with a common ground.");
+            for (const Tap& t : m.on(m.net(i, vcc))) {
+                if (!isBoard(m.part(t.part).is)) continue;
+                const Board& b = boardOf(m.part(t.part).is);
+                if (b.pins[static_cast<size_t>(t.pin)].foot == Foot::Three) why += "The 3.3 V pin of " + m.part(t.part).name + " gives " + showValue(b.second.amps, "A", 2) + ". ";
+                else if (m.part(t.part).get("usb") > 0.5) why += "The USB cable of " + m.part(t.part).name + " gives " + showValue(b.usbAmps, "A", 2) + " for everything. ";
+            }
+            if (starved) cure = p.get("board") > 1.5 ? "It needs a regulator of its own, such as an AMS1117-3.3 at 5 V." : p.get("board") > 0.5 ? "This board takes 5 V as well: join its VCC to the 5 V pin." : "";
+            w.add(Finding::Problem, p.id, starved ? "The supply of " + p.name + " breaks down as soon as the card has something to do: " + showValue(card.weak, "V", 2) + " are left of it."
+                                                  : "The supply of " + p.name + " has broken down " + std::to_string(chip->drops) + " times.",
+                  why + (!cure.empty() ? cure : "Something draws more than the supply gives: feed large loads from one of their own, with a common ground."));
+            continue;
+        }
+        if (p.is == Is::SdCard) {
+            memory(m, i, computer, w);
             continue;
         }
         if (onTwoWires(p.is)) continue;
@@ -1301,8 +1417,13 @@ void talks(const Map& m, Writer& w) {
         if (!c || !c->on()) continue;
         const Board&                  b = boardOf(p.is);
         std::set<std::pair<int, int>> known;  // only the last word at each pin counts
+        std::vector<int>              cards;  // (memory() knows better what is wrong with these)
+        for (int part : l.partners(i))
+            if (m.part(part).is == Is::SdCard) cards.push_back(m.net(part, m.part(part).kind().pin("SCK")));
         for (size_t q = c->spoken().size(); q-- > 0;) {
             const Spoken& s = c->spoken()[q];
+            // (Only ones are the clocks that a memory card wants to have while nobody is meant.)
+            if (s.bus == 'S' && !s.read && !s.who && !s.end && std::all_of(s.bytes.begin(), s.bytes.end(), [](char x) { return x == '\xff'; })) continue;
             if (s.bus == 'I' || !known.insert({s.bus * 2 + (s.read ? 1 : 0), s.pin}).second) continue;
             const int   pin  = m.pinOf(i, s.pin);
             std::string name = "GPIO " + std::to_string(s.pin);
@@ -1312,14 +1433,15 @@ void talks(const Map& m, Writer& w) {
                 bool here = false;  // somebody could listen
                 for (int part : l.partners(i)) {
                     const Listener* chip = dynamic_cast<const Listener*>(l.device(part));
-                    const int       clk  = m.part(part).kind().pin(m.part(part).is == Is::Tft ? "SCK" : "CLK");
-                    here = here || (pin >= 0 && chip && chip->speaks() == 'S' && clk >= 0 && m.net(part, clk) == m.net(i, pin));
+                    const int       clk  = m.part(part).kind().pin(m.part(part).is == Is::Tft || m.part(part).is == Is::SdCard ? "SCK" : "CLK");
+                    CardLook        look;  // (without a card, or without a supply, it is clear what is missing)
+                    here = here || (pin >= 0 && chip && chip->speaks() == 'S' && chip->ready() && (!lookAtCard(l.device(part), look) || look.in) && clk >= 0 && m.net(part, clk) == m.net(i, pin));
                 }
                 std::string chosen;
                 for (const HeaderPin& h : b.pins)
                     if (h.gpio == s.address && s.address >= 0) chosen = h.name;
                 if (s.end || pin < 0) w.add(Finding::Problem, p.id, p.name + " speaks SPI, but its clock, " + name + ", leads nowhere.", "CLK (or SCK) of the module has to be there.");
-                else if (here) w.add(Finding::Problem, p.id, p.name + " speaks SPI, and nobody listens: no chip select is low.", chosen.empty() ? "CS of the module has to be low while the program sends. Does it lead to the right pin?" : "The program chooses with " + chosen + ": CS of the module has to lead there.");
+                else if (here && !(meantForCard(*c, s) && std::find(cards.begin(), cards.end(), m.net(i, pin)) != cards.end())) w.add(Finding::Problem, p.id, p.name + " speaks SPI, and nobody listens: no chip select is low.", chosen.empty() ? "CS of the module has to be low while the program sends. Does it lead to the right pin?" : "The program chooses with " + chosen + ": CS of the module has to lead there.");
             } else if (s.bus == 'L' && (s.end || pin < 0)) {
                 w.add(Finding::Problem, p.id, p.name + " sends colours at " + name + ", where nothing is connected.", "DIN of the lights has to lead there.");
             } else if (s.bus == 'O' && s.read && s.end) {

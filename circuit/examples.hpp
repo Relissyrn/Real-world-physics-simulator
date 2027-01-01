@@ -20,6 +20,7 @@ struct Example {
 const std::vector<Example>& examples();
 const std::vector<Example>& lightExamples();  // the last groups of them
 const std::vector<Example>& letterExamples();
+const std::vector<Example>& cardExamples();
 const std::vector<Example>& controlExamples();
 const std::vector<Example>& softwareExamples();
 const std::vector<Example>& networkExamples();

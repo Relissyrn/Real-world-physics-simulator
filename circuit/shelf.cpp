@@ -226,6 +226,18 @@ std::vector<Kind> moduleKinds() {
     k.push_back({Is::Ring, "ring", "Light ring", "WS2812B in a circle", "U", gDisplay, {{"VCC", -8, -6}, {"GND", -8, -4}, {"DIN", -8, 6}, {"DOUT", 8, 6}}, -7.0f, -7.0f, 7.0f, 7.0f,
                  {{"size", "LEDs", "", 0.0, 3.0, 1.0, sChoice, true, "The first one is at the top; they are counted clockwise.", "8|12|16|24"}, kinds}, {}, kPixels});
     k.push_back({Is::Square, "square", "Light square", "WS2812B, 8 x 8", "U", gDisplay, {{"VCC", -9, -2}, {"GND", -9, 2}, {"DIN", -9, 0}, {"DOUT", 9, 0}}, -8.0f, -7.0f, 8.0f, 7.0f, {kinds}, {}, kPixels});
+    k.push_back({Is::SdCard, "sdcard", "microSD card", "for files, over SPI", "U", gModule, {{"VCC", -8, -3}, {"GND", -8, -5}, {"MISO", -8, -1}, {"MOSI", -8, 1}, {"SCK", -8, 3}, {"CS", -8, 5}}, -7.0f, -6.0f, 8.0f, 6.0f,
+                 {{"size", "Card", "", 0.0, 5.0, 2.0, sChoice, true, "How much it holds. Up to 2 GB a card counts in bytes, above that in blocks of 512; libraries ask which one they have before them.", "1 GB|2 GB|8 GB|16 GB|32 GB|64 GB"},
+                  {"board", "Board", "", 0.0, 2.0, 0.0, sChoice, true,
+                   "The cheap one needs 5 V: with 3.3 V too little is left for the card behind its regulator. And it never lets go of MISO, so that no other chip can answer there. The second one takes both voltages and lets go. The third one is nothing but contacts: 3.3 V at all of them.",
+                   "5 V, with a regulator|3.3 V or 5 V|3.3 V, only contacts"},
+                  {"format", "Formatted", "", 0.0, 2.0, 0.0, sChoice, false, "As it is sold: FAT16 up to 2 GB, FAT32 up to 32 GB, exFAT above that, which the boards here cannot read.", "As it is sold|With FAT32|Not at all"},
+                  {"card", "In its slot", "", 0.0, 1.0, 1.0, sChoice, false, "A click on the card takes it out and puts it in again.", "No|Yes"},
+                  {"reads", "Finds a block in", "s", 2e-5, 0.01, 3e-4, sLog, false, "If it lies somewhere else than the last one. The next one comes in a sixth of that."},
+                  {"writes", "Writes a block in", "s", 1e-4, 0.1, 3e-3, sLog, false, "So long it is busy afterwards. Several in a row go faster."},
+                  {"pause", "Longest pause", "s", 0.0, 0.5, 0.12, sLogZero, false, "About every 250 blocks it tidies up in its memory, and the program has to wait."}}, {},
+                 "Files for a small board: what it measures, pictures, settings, the pages of a web server. Put some on it in the panel beside the sheet, and look at what the program has written. It talks SPI, at no more than 400 kHz until it is awake, then at up to 25 MHz. "
+                 "While it writes it draws 90 mA. Libraries: SD (Arduino), sdcard (MicroPython)."});
     // ---- Something to be moved (pendulum.cpp)
     k.push_back({Is::Pendulum, "pendulum", "Double pendulum", "two motors, two angle sensors", "DP", gLoad,
                  {{"VCC", -12, -9}, {"GND", -12, -7}, {"SCK", -12, -4}, {"MISO", -12, -2}, {"MOSI", -12, 0}, {"CS1", -12, 3}, {"CS2", -12, 5}, {"M1+", -8, 12}, {"M1-", -6, 12}, {"M2+", 6, 12}, {"M2-", 8, 12}},
@@ -301,7 +313,7 @@ const struct {
     {Is::Servos16, "pwm i2c"}, {Is::Memory, "eeprom i2c"}, {Is::Gps, "satellite position nmea serial uart sensor"}, {Is::Damp, "humidity temperature hygrometer sensor"},
     {Is::Dallas, "temperature 1-wire onewire sensor"}, {Is::Tft, "tft lcd screen spi"}, {Is::Matrix, "display screen spi"}, {Is::Banner, "display screen matrix spi"},
     {Is::Digits8, "7-segment 7 segment seven-segment display spi"}, {Is::Digits4, "7-segment 7 segment seven-segment display clock"}, {Is::Strip, "led neopixel rainbow"},
-    {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"}, {Is::Pendulum, "robot arm balance swing encoder as5048a policy reinforcement learning"},
+    {Is::Ring, "led neopixel rainbow"}, {Is::Square, "led neopixel rainbow matrix display"}, {Is::SdCard, "sd card memory flash storage file data logger logging fat32 fat16 spi tf card reader"}, {Is::Pendulum, "robot arm balance swing encoder as5048a policy reinforcement learning"},
     {Is::Keypad, "buttons keyboard matrix membrane 4x4 4x3"}, {Is::Encoder, "knob dial quadrature ky040 ky-040"}, {Is::Joystick, "thumbstick stick gamepad analog ky023 ky-023"},
     {Is::Pir, "pir hcsr501 hc-sr501 movement presence infrared alarm sensor"}, {Is::GearStepper, "step motor byj48 28byj-48 uln2003"}, {Is::Uln2003, "darlington step motor 28byj-48"},
     {Is::Stepper, "step motor bipolar nema17 17hs4401"}, {Is::A4988, "step motor stepstick microstep pololu cnc"},

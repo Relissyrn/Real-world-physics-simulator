@@ -304,7 +304,7 @@ void testSideBySide() {
     static const Try kAll[] = {{"UNO", 16, Language::Arduino, 0.0, false}, {"ESP32", 32, Language::Arduino}, {"PICO", 32, Language::Arduino}, {"PICO", 32, Language::Arduino, 0.0, false}, {"PICO", 0, Language::MicroPython}, {"PICO", 0, Language::MicroPython, 0.0, false}, {"ESP32", 0, Language::MicroPython}, {"PI4", 0, Language::Python},
                               {"ESP32", 32, Language::Arduino, 4192123.0}, {"ESP32", 0, Language::MicroPython, 4192123.0}};
     const auto elsewhere = [](const std::string& said) {  // made for one kind of board, and it says so
-        for (const char* k : {"TensorFlow Lite needs", " is made for the ", " belongs to the ", "this board has no ", "there is no memory card", "no module named 'camera'", "no module named 'esp", "no module named 'rp2'", "needs a radio, and this board has no radio"})
+        for (const char* k : {"TensorFlow Lite needs", " is made for the ", " belongs to the ", "this board has no ", "there is no memory card", "which only the ESP32-CAM has", "no module named 'camera'", "no module named 'esp", "no module named 'rp2'", "needs a radio, and this board has no radio"})
             if (said.find(k) != std::string::npos) return true;
         return false;
     };

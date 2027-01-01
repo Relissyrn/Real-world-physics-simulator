@@ -308,7 +308,8 @@ enum class Thing {
     Network, Tensor,                                                      // network_python.cpp
     Post,                                                                 // tasks.cpp
     Film,                                                                 // camera_python.cpp
-    Line                                                                  // air_python.cpp
+    Line,                                                                 // air_python.cpp
+    Card, Drive, Far                                                      // card_python.cpp
 };
 struct Gadget : Object {
     Thing       thing;
@@ -404,6 +405,7 @@ struct Notes {
     std::vector<Note>                            all;
     size_t                                       next = 0;
     std::vector<std::pair<Value, long long>>     iters;  // iterators that others have too, and where they stood before
+    std::vector<Value>                           lent;   // what it has given them to fill
 };
 struct Frame {
     int   code = 0, pc = 0;
@@ -641,6 +643,7 @@ public:
     Fiber* spawn(const Value& fn, std::vector<Value> args, double at);  // null: there are too many already
     // Calls a function of the program from within a built-in one, and waits for its result; false: an exception.
     bool   callNow(Fiber& f, const Value& fn, std::vector<Value> args, Value& result);
+    std::vector<Value>& lends(Fiber& f);                          // what this instruction gives such functions to fill: it is kept until it is over
     Value  toldOf(const Value& cls);  // the __init_subclass__ of what this class is made from, or nothing
     int    takes(const Value& fn) const;                          // how many arguments a function must be given; -1: unknown
     void   print(const std::string& s);
@@ -782,6 +785,9 @@ public:
     std::string                         placeOf(int line) const { return line < kFile ? "line " + std::to_string(line) : sources[static_cast<size_t>(line / kFile - 1)] + ", line " + std::to_string(line % kFile); }
     ScriptError                         told(int line, const std::string& text) const { return line < kFile ? ScriptError{line, text} : ScriptError{0, placeOf(line) + ": " + text}; }
     std::shared_ptr<Disk>               disk = std::make_shared<Disk>();  // what the program has written
+    std::vector<std::string>            mounts;         // folders that are another card: "sd" (books_cards.cpp)
+    std::string                         where;          // the folder in which the program is at work, if it has changed that
+    std::vector<Unsaved>                unsaved;        // files there that have been written to, and neither closed nor flushed since
     const std::string*                  ownModule(std::string name, std::string* file = nullptr) const;  // helper.py or helper/__init__.py for "helper", or nullptr
     bool                                ownFolder(std::string name) const;  // one with modules in it
     std::string                         home() const { return language == Language::MicroPython ? "" : "/home/pi/"; }  // where they lie
@@ -965,6 +971,7 @@ const std::vector<Book>& wireBooks();     // books_wires.cpp
 const std::vector<Book>& boardBooks();    // books_board.cpp
 const std::vector<Book>& controlBooks();  // books_controls.cpp
 const std::vector<Book>& letterBooks();   // books_letters.cpp
+const std::vector<Book>& cardBooks();     // books_cards.cpp
 const std::vector<Book>& colourBooks();   // books_colour.cpp
 const std::vector<Book>& taskBooks();     // books_tasks.cpp
 const std::vector<Book>& espBooks();      // books_esp.cpp
@@ -1036,6 +1043,7 @@ const std::vector<Entry>& coreEntries();                                     // 
 Did                       importNamed(Call& c);                              // importlib.import_module("x"), __import__("x")
 Did         fileOpen(Call& c);
 const std::string* fileNamed(const Machine& m, const std::string& path);     // what is in this file; null: there is none
+std::string plainPath(const Machine& m, const std::string& path);            // the same name for the same file, without a / before it
 NativeFn    fileMethod(const std::string& name);
 bool        fileAttribute(Machine& m, const Gadget& g, const std::string& name, Value& out);
 bool        fileLine(Machine& m, Gadget& g, Value& out);               // the next one; false: there is none
@@ -1076,6 +1084,9 @@ NativeFn    cameraMethod(const std::string& name);
 // air_python.cpp: _net
 const std::vector<Entry>& netEntries();
 const std::vector<Entry>& taskEntries();
+// card_python.cpp: _card
+const std::vector<Entry>& cardEntries();
+NativeFn    cardMethod(const Gadget& g, const std::string& name);
 const std::vector<Entry>& espEntries();
 Did                       espWatch(Call& c);  // gadgets.cpp
 Did                       espFade(Call& c);

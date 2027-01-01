@@ -43,6 +43,7 @@
 #include <winsock2.h>   // (before windows.h)
 
 #include "app/lab.hpp"  // the simulator's parts (app/*.cpp), built with this file instead of pendulum_sim.cpp
+#include "circuit/cards.hpp"
 #include "circuit/models.hpp"
 
 #include <chrono>
@@ -1379,6 +1380,182 @@ struct AppChecks {
     static void labSixteenPins() {
         std::printf("A text display in the circuit lab\n");
         elsewhere([](const std::wstring&) { labLetters(); });
+    }
+    // A memory card: a click takes it out, files of this computer are put on it, and what programs have written there can be read and kept.
+    static void labFiles() {
+        std::printf("A memory card in the circuit lab\n");
+        elsewhere([](const std::wstring& home) { labCard(home); });
+    }
+    static void labCard(const std::wstring& home) {
+        App a;
+        if (!drawable(a, 1440, 900)) return check(false, "something to draw on for a memory card");
+        a.openLab(true);
+        Lab& l   = *a.lab_;
+        auto run = [&](double seconds) {  // of the circuit's time
+            for (int i = 0; i < 4000 && seconds > 0.0; ++i) {
+                const double from = l.live_.time();
+                frame(a, 1.0 / 60.0, i % 10 == 0), seconds -= l.live_.time() - from;
+            }
+            frame(a);
+        };
+        auto until = [&](double seconds, const std::function<bool()>& so) {  // of this computer's: some things are looked at only now and then
+            const double end = nowSeconds() + seconds;
+            while (!so() && nowSeconds() < end) frame(a, 1.0 / 60.0), Sleep(2);
+            return frame(a), so();
+        };
+        auto side  = [&] { return frame(a), wordsOn(a.overlayLayer_, l.side_); };
+        auto shows = [&](const char* words) { return until(8.0, [&] { return side().find(words) != std::string::npos; }) ? std::string() : std::string(" the panel does not say '") + words + "' but " + side().substr(0, 500) + ";"; };
+        auto names = [&](const char* name) {
+            std::string s;
+            for (const auto& f : part(a, name)->files.all()) s += (s.empty() ? "" : " ") + f.first;
+            return s;
+        };
+        auto printed = [&] { return static_cast<const ckt::Live&>(l.live_).computer(l.livePart(part(a, "UNO1")->id))->program().printed(); };
+        auto onIt    = [&](const char* name, const std::string& path) {  // what is really on the card
+            ckt::CardLook seen;
+            std::string   bytes;
+            return ckt::lookAtCard(l.live_.device(l.livePart(part(a, name)->id)), seen) && ckt::readCard(*seen.store, path, bytes) ? bytes : std::string("(nothing)");
+        };
+        auto row = [&](const std::string& path) {  // in the list
+            until(8.0, [&] { return std::any_of(l.cardSeen_.all.begin(), l.cardSeen_.all.end(), [&](const Lab::OnCard& f) { return f.path == path; }); });
+            for (size_t k = 0; k < l.cardSeen_.all.size(); ++k)
+                if (l.cardSeen_.all[k].path == path) return static_cast<int>(k);
+            return -7;
+        };
+        auto pick = [&](const char* name) { l.picked_ = {part(a, name)->id}, l.showFile(""), frame(a); };
+        auto edit = [&](const wchar_t* code) {  // instead of what is in the editor
+            clickOn(a, {l.codeAt_.left + 60.0f, l.codeAt_.top + 10.0f});
+            l.code_.all(), l.code_.put(code), l.codeChanged(), frame(a);
+        };
+        std::string bad;
+        openExample(a, "logbook"), l.fit(), pick("U1"), run(3.5);
+        {   // What its program writes grows there before one's eyes, and is kept if somebody wants it.
+            bad += shows("awake"), bad += shows("LOG.CSV");
+            if (!clickWidget(a, Lab::wCard, row("LOG.CSV"), 0) || l.writtenFile_ != "LOG.CSV") bad += " the file does not open;";
+            bad += shows("written by a program"), bad += shows("time,celsius,humidity"), run(3.0), bad += shows("2026-01-01 12:00:05,21.5,45.0");
+            if (!clickWidget(a, Lab::wCard, -2, 2) || names("U1") != "LOG.CSV" || l.codeFile_ != "LOG.CSV") bad += " it is not kept: " + names("U1") + ";";
+            const std::string kept = *part(a, "U1")->files.find("LOG.CSV");
+            run(2.5);  // (from now on it is another one again)
+            if (onIt("U1", "LOG.CSV").compare(0, kept.size(), kept) != 0 || onIt("U1", "LOG.CSV").size() <= kept.size()) bad += " its program does not go on with it;";
+            if (!until(8.0, [&] { return l.writtenFile_ == "LOG.CSV"; })) bad += " it still shows the one that was kept;";
+            l.undoRedo(false), frame(a);
+            if (!names("U1").empty()) bad += " undo leaves " + names("U1") + ";";
+            check(bad.empty(), "what a program writes on a card is listed and grows before one's eyes, and is kept if one wants to", bad.substr(0, 1200).c_str());
+        }
+        {   // A click on the card itself takes it out, and another one puts it in again.
+            bad.clear();
+            pick("U1"), run(1.0);
+            const ckt::Part* u     = part(a, "U1");
+            auto             click = [&](float x) { clickOn(a, l.toWindow(static_cast<float>(u->at.x) + x, static_cast<float>(u->at.y))), u = part(a, "U1"); };
+            const size_t     lines = printed().size();
+            click(5.2f);
+            if (u->get("card") > 0.5) bad += " it does not come out;";
+            bad += shows("lies beside its slot");
+            for (int k = 0; k < 30 && printed().find("No card!", lines) == std::string::npos; ++k) run(0.1);
+            if (printed().find("No card!", lines) == std::string::npos) bad += " its program does not notice: " + printed().substr(lines) + ";";
+            const int id = u->id;
+            if (!until(8.0, [&] { return std::any_of(l.findings_.begin(), l.findings_.end(), [&](const ckt::Finding& f) { return f.part == id && f.text == "No card is in the slot of U1."; }); })) bad += " nobody says that it is missing;";
+            // In the middle a click only picks a module that is not picked yet, also a double one. Then it takes the card out, or puts it in.
+            pick("U2"), frame(a), frame(a), click(1.0f);  // (the panel of the Uno would lie over it)
+            if (u->get("card") > 0.5 || l.picked_ != std::set<int>{id}) bad += " a click that picks the module puts it in;";
+            pick("U2"), frame(a), frame(a);
+            const Point mid = l.toWindow(static_cast<float>(u->at.x) + 1.0f, static_cast<float>(u->at.y));
+            for (const bool twice : {false, true}) a.onMouseMove(mid.x, mid.y), a.onMouseDown(mid.x, mid.y, twice), a.onMouseUp(mid.x, mid.y), frame(a);
+            if (part(a, "U1")->get("card") > 0.5) bad += " a double click that picks the module puts it in;";
+            click(1.0f);
+            if (u->get("card") < 0.5) bad += " it does not go in again;";
+            click(8.0f);
+            if (u->get("card") < 0.5) bad += " a click beside it takes it out;";
+            const size_t then = printed().size();
+            run(2.2), bad += shows("awake");
+            if (printed().find(" bytes", then) == std::string::npos) bad += " its program does not go on;";
+            for (const double is : {0.0, 1.0})  // (a hint that comes or goes moves the button)
+                if (!until(8.0, [&] { return std::fabs(part(a, "U1")->get("card") - is) < 0.5 || (clickWidget(a, Lab::wCard, -1, 3), false); }))
+                    bad += is > 0.5 ? " the button does not put it in;" : " the button does not take it out;";
+            check(bad.empty(), "a click on the card takes it out of its slot, whatever its program does with it, and puts it in again", bad.substr(0, 1200).c_str());
+        }
+        {   // Files and folders of this computer, one that is written here, other names, and everything undone again.
+            bad.clear();
+            const std::wstring at = home + L"\\card";
+            for (const wchar_t* f : {L"", L"\\pictures", L"\\pictures\\old"}) CreateDirectoryW((at + f).c_str(), nullptr);
+            const std::vector<std::pair<std::wstring, std::string>> files = {
+                {L"\\notes.txt", "from this computer\r\n"}, {L"\\pictures\\one of them.txt", "1"}, {L"\\pictures\\old\\two.bin", std::string("\x01\x00\x02", 3)}};
+            for (const auto& [name, bytes] : files) writeBytes(at + name, bytes);
+            pick("UNO1"), l.boardTab_ = 0, frame(a);
+            edit(L"#include <SD.h>\nbool ready = false;\nvoid setup() { Serial.begin(115200); }\nvoid loop() {\n  if (!ready) ready = SD.begin(10);\n  File f = SD.open(\"notes.txt\");\n"
+                 L"  if (f) { while (f.available()) Serial.write(f.read()); f.close(); }\n  else ready = false;\n  delay(200);\n}\n");
+            clickWidget(a, Lab::wCode, 1, 0), pick("U1");
+            const std::string before = text(a);
+            auto              says   = [&](const char* words) {
+                const size_t from = printed().size();
+                for (int k = 0; k < 40 && printed().find(words, from) == std::string::npos; ++k) run(0.1);  // (it may have to start the card once more)
+                if (printed().find(words, from) == std::string::npos) bad += std::string(" the program does not read '") + words + "' but " + printed().substr(std::min(from, printed().size())) + ";";
+            };
+            if (!l.takes(at + L"\\notes.txt") || !l.takes(at + L"\\pictures")) bad += " files are not taken;";
+            l.openFile(at + L"\\notes.txt"), frame(a), says("from this computer");
+            l.openFiles({at + L"\\pictures", at + L"\\notes.txt"}), frame(a);
+            if (names("U1") != "notes.txt pictures/old/two.bin pictures/one of them.txt") bad += " there is " + names("U1") + ";";
+            Point p{};
+            if (!clickWidget(a, Lab::wCard, row("pictures"), 0) || !widget(a, Lab::wCard, row("pictures/one of them.txt"), 0, p) || widget(a, Lab::wCard, row("pictures/old/two.bin"), 0, p)) bad += " the folder does not open;";
+            if (side().find("4 files, ") == std::string::npos || side().find("2 files|") == std::string::npos) bad += " the panel counts " + side().substr(0, 300) + ";";
+            clickWidget(a, Lab::wCard, row("pictures/old"), 0), clickWidget(a, Lab::wCard, row("pictures/old/two.bin"), 0);
+            if (l.codeFile_ != "pictures/old/two.bin" || side().find("01 00 02") == std::string::npos) bad += " a file that is no text is not shown byte by byte;";
+            // One is changed: its lines still end as they did.
+            clickWidget(a, Lab::wCard, -2, 0), clickWidget(a, Lab::wCard, row("notes.txt"), 0), edit(L"changed here\n");
+            const size_t was = onIt("U1", "notes.txt").size();
+            auto         has = [&](const char* path, const char* what) { return until(8.0, [&] { return onIt("U1", path) == what; }); };  // (it comes there a moment after the last letter)
+            if (was != 20 || !has("notes.txt", "changed here\r\n")) bad += fmt(" it had %d bytes at first, and then '", static_cast<int>(was)) + onIt("U1", "notes.txt") + "';";
+            says("changed here");
+            // Its name: another one may not have the same, and some are none at all.
+            const int id = part(a, "U1")->id;
+            auto      named = [&](const wchar_t* name) {
+                clickWidget(a, Lab::wCard, id, 7), strike(a, VK_END);
+                for (int k = 0; k < 40; ++k) strike(a, VK_BACK);
+                type(a, name), strike(a, VK_RETURN);
+                return names("U1");
+            };
+            for (const wchar_t* wrong : {L"PICTURES/One of Them.txt", L"what?.txt", L"a//b"}) {
+                if (named(wrong).find("notes.txt") != 0 || !a.noticeBad_) bad += " " + toUtf8(wrong) + " is taken for a name;";
+                strike(a, VK_ESCAPE);
+            }
+            if (named(L"texts/notes.txt").find("texts/notes.txt") == std::string::npos || onIt("U1", "texts/notes.txt") != "changed here\r\n" || onIt("U1", "notes.txt") != "(nothing)") bad += " it does not get another name: " + names("U1") + ";";
+            // A new one
+            clickWidget(a, Lab::wCard, -2, 0), clickWidget(a, Lab::wCard, -1, 1), type(a, L"notes.txt"), strike(a, VK_RETURN);
+            if (l.codeFile_ != "notes.txt" || !l.codeFocus_) bad += " a new file does not open;";
+            type(a, L"written here"), has("notes.txt", "written here"), says("written here");
+            // One with its folder is erased, and comes back.
+            clickWidget(a, Lab::wCard, -2, 0), clickWidget(a, Lab::wCard, row("pictures"), 1);
+            if (names("U1") != "notes.txt texts/notes.txt" || onIt("U1", "pictures/one of them.txt") != "(nothing)") bad += " the folder is still there: " + names("U1") + ";";
+            l.undoRedo(false), frame(a);
+            if (onIt("U1", "pictures/old/two.bin") != files[2].second) bad += " undo does not bring it back;";
+            for (int i = 0; i < 100 && text(a) != before; ++i) l.undoRedo(false);
+            frame(a);
+            if (text(a) != before || onIt("U1", "notes.txt") != "(nothing)") bad += " undo does not go back to the beginning;";
+            for (const auto& [name, bytes] : files) DeleteFileW((at + name).c_str());
+            for (const wchar_t* f : {L"\\pictures\\old", L"\\pictures", L""}) RemoveDirectoryW((at + f).c_str());
+            check(bad.empty(), "files and folders are put on a card, opened, changed, named and erased, its program reads them, and undo takes all of it back", bad.substr(0, 1500).c_str());
+        }
+        {   // All that programs have written at once; a card as it is sold with exFAT; what is dropped goes to the part under the mouse.
+            bad.clear();
+            openExample(a, "site"), l.fit(), pick("U1"), run(0.5);
+            const Point esp = l.toWindow(static_cast<float>(part(a, "ESP1")->at.x), static_cast<float>(part(a, "ESP1")->at.y)), card = l.toWindow(static_cast<float>(part(a, "U1")->at.x), static_cast<float>(part(a, "U1")->at.y));
+            auto        drops = [&](Point p) { return l.dropAt(p.x, p.y), l.picked_.size() == 1 ? *l.picked_.begin() : 0; };
+            if (drops(esp) != part(a, "ESP1")->id || drops(card) != part(a, "U1")->id || drops({l.area_.left + 5.0f, l.area_.top + 5.0f}) != part(a, "U1")->id) bad += " what is dropped goes elsewhere;";
+            if (!clickWidget(a, Lab::wCard, row("evening.png"), 0) || l.cardSize_.first != 480 || l.cardSize_.second != 320 || !l.cardPicture_.bitmap) bad += " a picture is not shown;";
+            pick("U1"), l.setField(part(a, "U1")->id, part(a, "U1")->kind().field("size"), 5.0), frame(a), bad += shows("It has exFAT");
+            if (!clickWidget(a, Lab::wCard, -1, 4)) bad += " it cannot be formatted;";
+            bad += shows("4 files, ");
+            if (onIt("U1", "notes/hello.txt") != "These words lie on a memory card.\n") bad += " after that there is " + onIt("U1", "notes/hello.txt") + ";";
+            l.undoRedo(false), l.undoRedo(false), frame(a);
+            if (part(a, "U1")->get("size") > 4.0) bad += " undo leaves another card there;";
+            openExample(a, "logbook"), pick("U1"), run(2.5), row("LOG.CSV");
+            if (!clickWidget(a, Lab::wCard, -1, 2) || names("U1") != "LOG.CSV") bad += " not all of it is kept;";
+            clickWidget(a, Lab::wCard, row("LOG.CSV"), 1);
+            if (!names("U1").empty() || onIt("U1", "LOG.CSV") != "(nothing)") bad += " it is not erased;";
+            run(3.5);  // (it has to find out first that the card was out, and to start it again)
+            if (onIt("U1", "LOG.CSV").find("time,celsius") != 0) bad += " its program does not begin a new one: " + onIt("U1", "LOG.CSV") + ";";
+            check(bad.empty(), "a picture on a card is shown, one with exFAT is formatted, files that are dropped go to the part under the mouse, and all that is written can be kept", bad.substr(0, 1200).c_str());
+        }
     }
     // An RGB LED has the colour that its crystals mix, on the sheet and in words; without resistors it dies, and a click gives each colour its own.
     static void labColours() {
@@ -3014,6 +3191,7 @@ int main(int argc, char** argv) {
         {"themes", &AppChecks::themes},     {"drop", &AppChecks::ballDrop},     {"bench", &AppChecks::hardwareBench},
         {"lab", &AppChecks::circuitLab},    {"programs", &AppChecks::labSoftware}, {"cameras", &AppChecks::labSights},
         {"wifi", &AppChecks::labWireless},  {"hands", &AppChecks::labByHand},      {"letters", &AppChecks::labSixteenPins},
+        {"cards", &AppChecks::labFiles},
         {"map", &AppChecks::map},
     };
     for (const auto& part : parts)

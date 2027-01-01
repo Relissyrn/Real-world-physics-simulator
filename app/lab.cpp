@@ -124,6 +124,7 @@ void Lab::discard() {
     for (auto& s : screens_) safeRelease(s.second.bitmap);
     screens_.clear();
     for (Opened& p : opened_) safeRelease(p.is.bitmap);
+    safeRelease(cardPicture_.bitmap);
     dropNetworks();
 }
 
@@ -199,6 +200,8 @@ void Lab::load(ckt::Sheet s, const std::wstring& what) {
     flows_.clear(), stress_.clear(), shafts_.clear(), trails_.clear(), netShown_.clear();
     top_ = 1e-3, strongest_ = 0.0;
     codeFor_ = consoleFor_ = 0;
+    cardSeen_ = CardSeen{}, cardLands_ = 0.0;
+    cardOpen_.clear();
     refused_.clear();
     watchTime();
     tab_ = std::clamp(static_cast<int>(sheet_.option("tab", 0.0)), 0, static_cast<int>(kTabs) - 1);
@@ -294,6 +297,7 @@ void Lab::frame(double dt) {
         else hover_ = Id{}, under_ = Under{};
     }
     if (!held()) built();
+    if (cardLands_ > 0.0 && (now_ >= cardLands_ || !codeFocus_)) cardLands_ = 0.0, values();
     const bool runs = !paused_ && !gallery_ && live_.error().empty();  // (behind the gallery nobody sees it)
     live_.gate(0.5 * speed_), live_.persistence(0.03 * speed_);  // (meters settle within half a second of yours; so long an eye sees what has gone)
     if (runs) {
@@ -354,7 +358,7 @@ bool Lab::awaited() const { return browser_.on() && !paused_ && !gallery_ && liv
 
 bool Lab::animating() const {
     if (!paused_ && !gallery_ && live_.error().empty()) return true;
-    return edit_ || codeFocus_ || glides_ || !builder_.idle() || (gallery_ && missing_) || nowSeconds() < chartAt_ + 0.1 || reviewAt_ < now_ + 1.0 || nowSeconds() < changedAt_ + 0.4 ||
+    return edit_ || codeFocus_ || cardLands_ > 0.0 || glides_ || !builder_.idle() || (gallery_ && missing_) || nowSeconds() < chartAt_ + 0.1 || reviewAt_ < now_ + 1.0 || nowSeconds() < changedAt_ + 0.4 ||
            (showField_ && (field_.version != version_ || field_.next < static_cast<int>(field_.stretches.size())));
 }
 
@@ -367,6 +371,7 @@ void Lab::event(const ckt::Event& e) {
 
 // ---- Files -----------------------------------------------------------------------------------------------------------------
 bool Lab::openFile(const std::wstring& path) {
+    if (const ckt::Part* p = onlyPart(); p && p->is == ckt::Is::SdCard && !App::isCircuit(path)) return putOnCard(p->id, {path});
     if (isFolder(path)) return openFolder(path);
     if (isProgram(path)) return openProgram(path);
     if (const int camera = isPicture(path) ? cameraFor() : 0) return loadPicture(camera, path);

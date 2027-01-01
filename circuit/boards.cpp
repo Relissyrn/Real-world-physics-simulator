@@ -202,6 +202,7 @@ std::vector<Board> makeBoards() {
         b.led = 13, b.usbIn = 0, b.usbOut = 1, b.pwm = {3, 5, 6, 9, 10, 11}, b.adc = {14, 15, 16, 17, 18, 19};
         b.logic = 5.0, b.rises = 2.7, b.falls = 2.2, b.ohms = 25.0, b.pull = 35e3, b.pinAmps = 0.020, b.pinMost = 0.040, b.allAmps = 0.200;
         b.usbAmps = 0.5, b.draws = 0.045, b.brown = 2.7;
+        b.most3  = 5.5;  // (nothing but a regulator is there: an LP2985 stands at its output what it has at its input)
         b.first  = {5.0, 0.8, 0.1, 0.0, 1.8, false};
         b.second = {3.3, 0.15, 0.3, 0.0, 0.3, false};
         b.hertz  = 490.0;
@@ -404,7 +405,7 @@ public:
     Hub*             meets = nullptr;
     double           looks[64]  = {};
     char             lonely[64] = {};
-    std::vector<Listener*> there[64];
+    std::vector<Listener*> there[64], give[64];  // (at give their answers come in)
     struct Hurry {
         double seconds = 0.0, fine = 0.0, at = 0.0, ends = 0.0;
     };
@@ -413,6 +414,7 @@ public:
     double           past = 0.0;      // s: so far the circuit has got
     int              lead[64];        // which of its wires a GPIO is, or -1
     std::vector<std::array<int, 11>> shows_;  // what the program takes for the wires of text displays
+    std::vector<CardUse>             cards_;  // and for those of memory cards
     bool             always = false;  // every edge over a bus is to be a real one
     bool             anew   = false;  // the program wants the computer to start again
     std::vector<Camera*> cameras;     // at its connectors
@@ -453,7 +455,7 @@ public:
     }
     void quiet() {  // the pins as they are without a program
         if (panel.hides) catchUp(kNever);
-        acts.clear(), dues.clear(), said.clear(), shows_.clear(), anew = asleep = false, films = 0.0, wants = 1.0;
+        acts.clear(), dues.clear(), said.clear(), shows_.clear(), cards_.clear(), anew = asleep = false, films = 0.0, wants = 1.0;
         for (Ear& e : ears) e.quiet();
         for (int g = 0; g < 64; ++g) {
             if (origin().frozen >> g & 1) continue;
@@ -664,7 +666,17 @@ public:
     void displays(const std::array<int, 11>& wires) override {
         if (std::find(shows_.begin(), shows_.end(), wires) == shows_.end() && shows_.size() < 16) shows_.push_back(wires);
     }
+    void cards(const CardUse& u) override {
+        for (CardUse& k : cards_) {
+            if (k.clock != u.clock || k.out != u.out || k.in != u.in || k.chip != u.chip) continue;
+            if (std::exchange(k.state, u.state) != u.state) k.since = u.since;
+            if (!u.name.empty()) k.name = u.name;
+            return;
+        }
+        if (cards_.size() < 16) cards_.push_back(u);
+    }
     const std::vector<Listener*>& at(int g) const override { return beyond(g) ? there[0] : there[g]; }
+    const std::vector<Listener*>& from(int g) const override { return beyond(g) ? give[0] : give[g]; }
     // (With 3000 bytes across a scope's picture nobody can tell one from the next.)
     static constexpr double kEnough = 3000.0;  // so many of them on the scope are too many to be seen
     bool quick(int g, double seconds) const override { return !always && !beyond(g) && (foot[g] < 0 || (lonely[g] && (looks[g] <= 0.0 || looks[g] > kEnough * seconds))); }
@@ -1127,10 +1139,10 @@ public:
         }
         heat_ = usb + sum;
         // A supply that is too high: a little too much takes 20 ms, twice what it survives a quarter of that.
-        const double three = v.v(Three, G), over = std::max(five / b_.most5, three / 4.2);
+        const double three = v.v(Three, G), over = std::max(five / b_.most5, three / b_.most3);
         strain_ = over > 1.0 ? strain_ + dt / 0.02 * over * over : std::max(0.0, strain_ - dt);
         if (strain_ > 1.0 && !burnt) {
-            burn(three > 4.2 ? "The computer is destroyed: " + showValue(three, "V", 2) + " on its 3.3 V supply." : "The computer is destroyed: " + showValue(five, "V", 3) + " on its 5 V supply.");
+            burn(three > b_.most3 ? "The computer is destroyed: " + showValue(three, "V", 2) + " on its 3.3 V supply." : "The computer is destroyed: " + showValue(five, "V", 3) + " on its 5 V supply.");
             m.quiet(), m.hush(v.t1, true);
             for (Line& l : m.lines) l.dead = true;
             on_ = false, jump = true;
@@ -1175,9 +1187,9 @@ public:
         brain_->meets = &hub;
         for (Ear& e : brain_->ears) e.hub = &hub, hub.all.push_back(&e);
     }
-    bool watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<int>& leads, const std::vector<std::vector<Listener*>>& there) override {
+    bool watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<int>& leads, const std::vector<std::vector<Listener*>>& there, const std::vector<std::vector<Listener*>>& from) override {
         for (size_t k = 0; k < b_.pins.size() && k < looks.size(); ++k)
-            if (const int g = b_.pins[k].gpio; g >= 0) brain_->looks[g] = looks[k], brain_->lonely[g] = lonely[k], brain_->there[g] = there[k];
+            if (const int g = b_.pins[k].gpio; g >= 0) brain_->looks[g] = looks[k], brain_->lonely[g] = lonely[k], brain_->there[g] = there[k], brain_->give[g] = from[k];
         return brain_->faces(leads);
     }
 
@@ -1237,6 +1249,7 @@ public:
     double             lowest() const override { return lowest_; }
     const std::deque<Spoken>& spoken() const override { return brain_->said; }
     const std::vector<std::array<int, 11>>& displays() const override { return brain_->shows_; }
+    const std::vector<CardUse>& cards() const override { return brain_->cards_; }
     Unseen             hidden(int pin, double now) const override {
         const int g = b_.pins[static_cast<size_t>(pin)].gpio;
         if (g < 0 || brain_->looks[g] <= 0.0 || !brain_->quick(g, brain_->hurry[g].fine) || now <= brain_->hurry[g].at - 1.0 || now >= brain_->hurry[g].at + 3.0) return {};

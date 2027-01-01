@@ -615,7 +615,7 @@ void App::drawHelp() {
         {L"Drag a part or a wire", L"Moves it, and the wires follow  " U_DOT L"  Shift: pick several, or draw a frame around them"},
         {L"R  /  X", L"Turn  /  mirror what is picked or carried  " U_DOT L"  arrows: nudge it"},
         {L"Click a value", L"Type another: 4.7k, 100n, 2M2  " U_DOT L"  wheel over a part: its main value  (Shift: finer)"},
-        {L"Click a switch", L"Turns it over  " U_DOT L"  hold a button or a key, drag a knob or a stick"},
+        {L"Click a switch", L"Turns it over  " U_DOT L"  hold a button or a key, drag a knob or a stick  " U_DOT L"  click a memory card: out, in"},
         {L"Wheel  /  right drag", L"Zoom  /  move the sheet  " U_DOT L"  F: show all of it"},
         {L"Right click", L"What can be done with the part: scope, turn, copy, take away"},
         {L"Delete  /  Ctrl+D", L"Take what is picked away  /  the same once more"},
@@ -695,6 +695,7 @@ void App::drawHelp() {
         L"An Uno and a Nano can also run real machine code, and a Raspberry Pi the Python on this computer with all its packages. "
         L"Cameras look at a sheet that you draw on, at a picture or at the pendulum, and neural networks (.onnx, .tflite) run on every one that "
         L"has the memory for them: its tab Network shows what each layer makes of its numbers. "
+        L"A memory card takes the files that you drop on it, and shows those that a program writes. "
         L"Beside a Wi-Fi router the boards with a radio get into its network: they serve web pages, which open in this computer's browser, "
         L"call each other and pass messages on over MQTT; ESP32s also talk to each other without a router. Nothing of it leaves this computer.";
 

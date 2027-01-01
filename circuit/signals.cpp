@@ -11,6 +11,7 @@
 //  Where the numbers come from: u-blox (NEO-6), Maxim (MAX7219, DS18B20), Titan
 //  Micro (TM1637), Sitronix (ST7735S), WorldSemi (WS2812B), Aosong (DHT22, DHT11).
 // =============================================================================
+#include "cards.hpp"
 #include "kit.hpp"
 #include "letters.hpp"
 #include "modules.hpp"
@@ -739,6 +740,7 @@ void numberOf(const Part& p, unsigned char (&name)[8]) {
 std::unique_ptr<Device> makeSignal(const Part& p) {
     switch (p.is) {
         case Is::Lcd16: return makeLetters(p);
+        case Is::SdCard: return makeCard(p);
         case Is::Gps: return std::make_unique<Gps>(p);
         case Is::Matrix: case Is::Banner: case Is::Digits8: return std::make_unique<Matrix>(p);
         case Is::Digits4: return std::make_unique<Digits4>(p);

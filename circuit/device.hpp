@@ -87,16 +87,19 @@ struct Load {
 
 // The current of an output that carries no more than so much: most * tanh(v / (ohms * most)). Out where that is flat, a round of
 // Newton's method takes far too long a step, lands beyond the other end, and so on, to and fro. So a step that would jump across
-// the middle stops there: from the middle none is too long.
+// the middle stops there: from the middle none is too long. But so far out the diodes of an input at the other end have joined in:
+// with them it does not land in the middle, and it has to be sent there a second time.
 struct Firm {
     double was = 0.0;
+    bool   sent = false;
     double amps(Load& c, double v, double ohms, double most, double& siemens) {
         const double x = v / (ohms * most);
-        if (was * x < 0.0 && std::max(std::fabs(was), std::fabs(x)) > 0.5) {
-            was = 0.0, siemens = 1.0 / ohms, c.limited = true;
+        const bool   across = was * x < 0.0 && std::max(std::fabs(was), std::fabs(x)) > 0.5;
+        if (across || (sent && std::fabs(x) > 0.5)) {
+            was = 0.0, sent = across, siemens = 1.0 / ohms, c.limited = true;
             return v / ohms;
         }
-        was = x;
+        was = x, sent = false;
         double       slope;
         const double i = most * level(x, slope);
         siemens        = slope / ohms;

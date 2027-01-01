@@ -449,7 +449,7 @@ private:
         if (avr && name.find("TensorF") != std::string::npos)
             throw Oops{line, "TensorFlow Lite needs a processor with 32 bits and more memory (an ESP32, a Pico). For " + std::string(macros_.count("ARDUINO_AVR_NANO") ? "a Nano" : "an Uno") + " a small network can be written down as arrays: the weights, and loops that multiply and add up"};
         if (name == "esp_camera.h" && !macros_.count("BOARD_HAS_PSRAM")) throw Oops{line, "this board has no camera: esp_camera.h is for the ESP32-CAM"};
-        const bool card = (name == "SD.h" || name == "SD_MMC.h") && !macros_.count("BOARD_HAS_PSRAM"), flash = name == "LittleFS.h" || name == "FS.h" || name == "SPIFFS.h" || name == "Preferences.h";
+        const bool card = name == "SD_MMC.h" && !macros_.count("BOARD_HAS_PSRAM"), flash = name == "LittleFS.h" || name == "FS.h" || name == "SPIFFS.h" || name == "Preferences.h";
         if (flash && (avr || (macros_.count("PICO_RP2040") && name[0] != 'L' && name[0] != 'F'))) throw Oops{line, avr ? "this board has no files: EEPROM.h keeps up to 1024 bytes" : "this belongs to the ESP32: LittleFS.h keeps files on a Pico"};
         if (name == "Ticker.h" && !macros_.count("ESP32")) throw Oops{line, std::string("Ticker.h is made for the ESP32: ") + (avr ? "TimerOne.h or MsTimer2.h does it here" : "here loop() has to look at millis()")};
         static const std::map<std::string, const char*> kUnder = {
@@ -484,8 +484,8 @@ private:
                                                                        {"TFT_eSPI.h", "Adafruit_ST7735.h drives the same display"}, {"U8g2lib.h", "Adafruit_SSD1306.h drives the same display"},
                                                                        {"U8x8lib.h", "Adafruit_SSD1306.h drives the same display"}, {"DHTesp.h", "DHT.h reads the same sensor"},
                                                                        {"SimpleDHT.h", "DHT.h reads the same sensor"}, {"dht.h", "DHT.h (in capital letters) reads the same sensor"},
-                                                                       {"SD.h", "there is no memory card in this circuit (an ESP32-CAM has one)"},
-                                                                       {"SD_MMC.h", "there is no memory card in this circuit (an ESP32-CAM has one)"}, {"SdFat.h", "SD_MMC.h writes on the ESP32-CAM's card"},
+                                                                       {"SD_MMC.h", "it is for a card at the SD/MMC pins, which only the ESP32-CAM has. SD.h works with a microSD module at SPI pins"},
+                                                                       {"SdFat.h", "SD.h writes on the same cards"},
                                                                        {"Keyboard.h", "only a board such as the Arduino Leonardo can be a keyboard for a PC"}, {"Mouse.h", "only a board such as the Arduino Leonardo can be a mouse for a PC"}};
         for (const auto& [given, words] : kInstead)
             if (name == given) throw Oops{line, "the library " + name + " is not simulated here: " + words};

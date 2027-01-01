@@ -79,6 +79,20 @@ struct Spoken {  // a conversation over a bus, for whoever wants to see them lis
     const Listener* who = nullptr;  // whom it was with, if that is known: only to be compared, it may be gone
 };
 
+struct CardUse {  // what a library says about a memory card: over which pins it talks to it, and what has come of it
+    // It wakes it up; it works; nobody has answered; it knows no files there; it has worked, and now something goes wrong; what was open is lost
+    enum State { Begins, Runs, Silent, Unreadable, Failed, Lost };
+    int         clock = -1, out = -1, in = -1, chip = -1;
+    State       state = Begins;
+    std::string name;         // one that this library cannot take: it knows eight letters and three
+    double      since = 0.0;  // s: when it became so
+};
+struct Unsaved {  // what a program has written into a file on a card, and the card does not know of yet
+    std::string name;
+    size_t      bytes = 0;
+    double      since = 0.0;
+};
+
 // The pins as the machine sees them. Times are seconds of the circuit's time; what changes a pin says so (true) if the
 // circuit has to know: the program then waits until the circuit has got there.
 class PinHost {
@@ -114,6 +128,10 @@ public:
         static const std::vector<Listener*> none;
         return (void)gpio, none;
     }
+    virtual const std::vector<Listener*>& from(int gpio) const {              // and whose answers come in here: at() leaves them out
+        static const std::vector<Listener*> none;
+        return (void)gpio, none;
+    }
     // Nobody would miss single edges at this pin that are so close together: no probe looks at them, and nothing hangs on the
     // wire but parts that belong to a bus.
     virtual bool   quick(int gpio, double seconds) const { return (void)gpio, (void)seconds, false; }
@@ -130,6 +148,7 @@ public:
     virtual void   spoke(Spoken what) { (void)what; }
     // A library says which pins it takes for the wires of a text display, as Listener::lead counts them; -1: none.
     virtual void   displays(const std::array<int, 11>& wires) { (void)wires; }
+    virtual void   cards(const CardUse& use) { (void)use; }
     // The computer starts anew, as after its reset button.
     virtual void   reboot(double at) { (void)at; }
     // Why the program runs, and what a small board still knows after a restart, as long as it has electricity.
@@ -235,6 +254,7 @@ public:
     void               goesOn(const std::string& said, long long inAll);  // what its forerunner printed stays in the console
     Windows*           windows() const;      // the pictures that it shows; null: it cannot
     std::vector<std::shared_ptr<Mind>> minds() const;  // the neural networks that it has loaded
+    std::vector<Unsaved>               unsaved() const;
     // The program's own variables, to look at: name and value.
     std::vector<std::pair<std::string, std::string>> variables() const;
 

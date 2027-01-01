@@ -184,7 +184,7 @@ double Avr::run(double until) {
     if (over_ || !begun_) return 1e300;
     seen_ = std::min(pins.seen(), until);
     if (const Hub* h = pins.hub(); (h ? h->id : 0) != hub_) {  // the circuit is another one: what is connected now?
-        hub_ = h ? h->id : 0, wired_ = {};
+        hub_ = h ? h->id : 0, wired_ = {}, spiKnown_ = -2.0;
         for (int port = 0; port < 3; ++port)
             for (int bit = 0; bit < (port == 2 ? 8 : 6); ++bit) wired_[static_cast<size_t>(port)] |= pins.wired(gpio(port, bit)) ? 1 << bit : 0;
         if (!watch_.empty()) watches(now_);
