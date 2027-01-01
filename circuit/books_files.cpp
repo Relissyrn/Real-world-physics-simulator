@@ -1,9 +1,10 @@
 // =============================================================================
 //  circuit/books_files.cpp  -  files and settings that stay, for sketches
 // =============================================================================
-//  LittleFS, SPIFFS and the memory card of an ESP32-CAM (SD_MMC.h, SD.h), with the class
-//  File that they share, and Preferences, which keeps settings by their names. The files are
-//  those that the lab shows beside the program: those of the card stand in the folder sd.
+//  LittleFS, SPIFFS and the memory card of an ESP32-CAM (SD_MMC.h), with the class File that
+//  they share, and Preferences, which keeps settings by their names. The files are those that
+//  the lab shows beside the program: those of that card stand in the folder sd. A microSD
+//  module with its card is a part of its own: books_cards.cpp.
 // =============================================================================
 #include "machine.hpp"
 
@@ -27,6 +28,7 @@ class File(Stream):
         self.of, self.where, self.f, self.long, self.names, self.at, self.due, self.failed = of, path, f, long, names, 0, 0, 0
     def __bool__(self): return self.f is not None or self.names is not None
     def cost(self, n):
+        if not self.of.rate: return  # (a card at the pins takes its time by itself)
         self.due += 0.000004 + n / self.of.rate
         if self.due > 0.001:
             time.sleep(self.due)
@@ -65,23 +67,29 @@ class File(Stream):
     def readBytes(self, to, n): return self.read(to, n)
     def peek(self):
         if self.f is None: return -1
-        b = self.f.read(1)
-        self.f.seek(self.at)
+        try:
+            b = self.f.read(1)
+            self.f.seek(self.at)
+        except OSError: return -1
         return b[0] if b else -1
     def seek(self, to, how=0):
         if self.f is None: return False
-        to += self.at if how == 1 else self.long if how == 2 else 0
+        if to > 0x7FFFFFFF: to -= 1 << 32  # (-4 comes as a number without a sign)
+        to = self.long - to if how == 2 and PICO else to + (0, self.at, self.long)[how]  # (the Pico's core counts back from the end)
         if not 0 <= to <= self.long: return False
-        self.f.seek(to)
+        try: self.f.seek(to)
+        except OSError: return False
         self.at = to
         return True
     def position(self): return self.at
     def size(self): return self.long
     def flush(self):
-        if self.f is not None: self.f.flush()
+        try: self.f and self.f.flush()
+        except OSError: self.failed = 1
     def setBufferSize(self, n): return True
-    def close(self):
-        if self.f is not None: self.f.close()
+    def close(self):  # (no sketch hears of a card that somebody has pulled out meanwhile)
+        try: self.f and self.f.close()
+        except OSError: pass
         self.f = self.names = None
     def path(self): return self.where
     def fullName(self): return self.where
@@ -121,7 +129,8 @@ class FS:
             up = p[:p.rfind("/")]
             if what(up) is None:
                 if not create and not PICO: return File()
-                make(up)
+                try: make(up)
+                except OSError: return File()
         elif is_ is None: return File()
         try: f = File(self, path, open(p, MODES.get(mode, "rb")), 0 if mode[0] == "w" or is_ is None else is_[1])
         except OSError: return File()
@@ -145,7 +154,9 @@ class FS:
     def mkdir(self, path):
         p = self.real(path)
         if p is None: return False
-        if what(p) is None: make(p) if PICO else os.mkdir(p)
+        try:
+            if what(p) is None: make(p) if PICO else os.mkdir(p)
+        except OSError: return False
         return True
     def rmdir(self, path):
         try: os.rmdir(self.real(path))
@@ -296,7 +307,7 @@ extern SPIFFSFS SPIFFS;
 from _files import card as SD_MMC, FS as SDMMCFS
 )py", R"h(
 #include <FS.h>
-enum sdcard_type_t { CARD_NONE, CARD_MMC, CARD_SD, CARD_SDHC, CARD_UNKNOWN };
+#include <sd_defines.h>
 #define SDMMC_FREQ_DEFAULT 20000
 class SDMMCFS : public FS {
 public:
@@ -309,23 +320,6 @@ public:
   uint64_t usedBytes();
 };
 extern SDMMCFS SD_MMC;
-)h"},
-    {"SD.h", kHere, R"py(
-from _files import card as SD, FS as SDFS
-)py", R"h(
-#include <FS.h>
-#include <SPI.h>
-#include <SD_MMC.h>
-class SDFS : public FS {
-public:
-  bool begin(uint8_t select = 5);
-  bool begin(uint8_t select, SPIClass& spi, uint32_t frequency = 4000000, const char* mountpoint = "/sd", uint8_t maxOpenFiles = 5);
-  sdcard_type_t cardType();
-  uint64_t cardSize();
-  uint64_t totalBytes();
-  uint64_t usedBytes();
-};
-extern SDFS SD;
 )h"},
 
     // ---- What MicroPython has for the card and for the ESP32 itself
@@ -379,12 +373,41 @@ def freq(hz=None, *more):
     _esp.speed(hz / 1000000)
 if _wires.extra():  # (an ESP32-CAM)
     class SDCard:
+        _own = True
         def __init__(self, slot=1, width=1, cd=None, wp=None, sck=None, miso=None, mosi=None, cs=None, freq=20000000): pass
         def info(self): return 32000000, 512
         def deinit(self): pass
         def readblocks(self, n, to): raise NotImplementedError("the card's single blocks are not simulated: os.mount(card, '/sd') gives its files")
         writeblocks = readblocks
         def ioctl(self, what, more): return 62500 if what == 4 else 512 if what == 5 else 0
+elif _small:
+    class SDCard:
+        def __init__(self, slot=1, width=1, cd=None, wp=None, sck=None, miso=None, mosi=None, cs=None, cmd=None, data=None, ldo=None, freq=20000000):
+            if slot not in (2, 3): raise ValueError("slots 0 and 1 are for cards at the SD/MMC pins: a microSD module at SPI pins is at slot=2 (SCK 18, MISO 19, MOSI 23, CS 5) or slot=3")
+            import _card
+            self._pins = [_wires.number(p) if p is not None else n for p, n in zip((sck, mosi, miso, cs), (18, 23, 19, 5) if slot == 2 else (14, 13, 12, 15))]
+            self._raw, self._awake = _card.card(*self._pins, freq, 1, 2e-7), False
+        def _wake(self):
+            if not self._awake:
+                self._raw.start()
+                self._awake = self._raw.kind() > 0
+            return self._awake
+        def _must(self):
+            if not self._wake(): raise OSError(-263, "ESP_ERR_TIMEOUT")
+        def info(self):
+            self._must()
+            return self._raw.blocks() * 512, 512
+        def deinit(self): self._awake = False
+        def readblocks(self, n, to):
+            b = self._raw.read(n, len(to) // 512) if self._wake() else None
+            if b is None: return False
+            to[:] = b
+            return True
+        def writeblocks(self, n, b): return self._wake() and self._raw.write(n, b)
+        def ioctl(self, what, more):
+            if what == 1: return 0 if self._wake() else -1
+            if what in (2, 3): return 0
+            return None if not self._wake() else self._raw.blocks() if what == 4 else 512 if what == 5 else None
 )py", nullptr},
     {"vfs", kMicro, "from _os import mount, umount, VfsFat\n", nullptr},
     {"esp", kMicro, R"py(

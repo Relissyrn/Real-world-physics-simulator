@@ -204,12 +204,16 @@ private:
         int                    address = 0, hub = 0;
         std::vector<Listener*> who;
         double                 until = 0.0, each = 0.0, rise = 0.0;  // s for a bit
+        int                    shown    = 0;    // of SPI, what has been seen to get through: 1 a 0 that a chip has sent back, 2 a 1, 4 a 0 to the chip, 8 a 1,
+        double                 quickest = 0.0;  // at this speed (s for a bit)
     };
     struct Block {
         bool                   done = false, failed = false, any = false;
         int                    hub = 0, byte = 0xff;
         std::vector<Listener*> who, besides;
+        std::vector<char>      deaf, reaches;  // by who: nothing of it gets to this one (2: and that does not matter now); its answers come
         std::string            bytes;
+        Offer                  offer;
         std::vector<double>    times;
     };
 
@@ -250,16 +254,21 @@ private:
     bool   rises(int g, double from, double& t);
 
     // SPI
-    enum class Shift { Rest, Asks, Knows, Bits };
+    enum class Shift { Rest, Asks, Knows, Hears, Bits };
     Shift                  spi_ = Shift::Rest;
     int                    spiByte_ = 0, spiIn_ = 0, spiBit_ = 0;
     Cycle                  spiFrom_ = 0;
-    bool                   spiRead_ = false, mosi_ = true, spiProven_ = false;
+    bool                   spiRead_ = false, mosi_ = true, spiProven_ = false, spiUnsure_ = false;  // (not every level of its answers has been seen to come)
     double                 acted_ = -1.0, spiKnown_ = -2.0;  // when a pin was last moved; when it was last asked who is meant
     std::vector<Listener*> spiWho_, spiBesides_;
+    std::vector<char>      spiDeaf_, spiReaches_;
     std::vector<Trust>     spiTrusts_;
-    std::shared_ptr<Block> spiAsk_, spiBlock_;
+    std::shared_ptr<Block> spiAsk_, spiBlock_, spiReply_;
     std::string            spiSaid_, spiGot_;
+    Offer                  spiOffer_;                        // what the chip that is meant puts out next
+    size_t                 spiTaken_ = 0;                    // so much of that has been fetched
+    double                 spiOver_  = -1.0;                 // and when the last byte was over
+    bool                   spiIdle_ = true;                  // MISO, when nobody does anything with it
     double                 spiSaidAt_ = 0.0;
     int    spiBitCycles() const;
     bool   spiQuick() const;
@@ -268,6 +277,9 @@ private:
     bool   spiGoes(Cycle at);
     void   spiEnds();
     void   spiFlush(double t);
+    static void spiMeant(const PinHost& host, Block& b);
+    static int  spiOwn(const Listener& l) { return l.atInput() > 0 ? 0xff : 0; }  // nothing gets to it: what it hears is what stands at its input
+    static int  spiLevels(int byte, int of = 0xff) { return ((~byte & of) != 0 ? 1 : 0) | ((byte & of) != 0 ? 2 : 0); }  // a 0 is among these bits, and a 1
     void   spiTells();
 
     // A string of lights at a pin: programs make its pulses by counting the processor's cycles.

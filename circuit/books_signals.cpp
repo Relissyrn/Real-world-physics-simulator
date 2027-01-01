@@ -98,7 +98,7 @@ def celsius(b, old):
 import _wires, _draw, time
 class Panel:
     def __init__(self, spi, cs, dc, wide=128, high=160, left=0, top=0, format=8):
-        self.spi, self.cs, self.dc, self.left, self.top, self.turned = spi, cs, dc, left, top, 0
+        self.spi, self.cs, self.dc, self.left, self.top, self.turned, self.held = spi, cs, dc, left, top, 0, False
         self.memory = bytearray(wide * high * (3 if format == 7 else 2))
         self.c = _draw.canvas(self.memory, wide, high, format)
         self.c.watch()
@@ -111,12 +111,13 @@ class Panel:
         if data:
             _wires.output(self.dc, 1)
             self.spi._send(data)
+    def pick(self, level):  # low: it listens. (held: whoever wants to send more keeps it so)
+        if self.cs is not None and not self.held:
+            _wires.output(self.cs, level)
     def say(self, c, data=None):
-        if self.cs is not None:
-            _wires.output(self.cs, 0)
+        self.pick(0)
         self.tell(c, data)
-        if self.cs is not None:
-            _wires.output(self.cs, 1)
+        self.pick(1)
     def reset(self, pin):
         for level in (1, 0, 1):
             _wires.output(pin, level)
@@ -149,13 +150,29 @@ class Panel:
         all = self.c.changes()
         if not all:
             return
-        if self.cs is not None:
-            _wires.output(self.cs, 0)
+        self.pick(0)
         for x, y, w, h, dots in all:
             self.window(x, y, w, h)
             self.tell(0x2c, dots)
-        if self.cs is not None:
-            _wires.output(self.cs, 1)
+        self.pick(1)
+    # Dots that come one after the other into a part of the picture, row by row from its first corner on, and then again
+    def part(self, x, y, w, h):
+        self.window(x, y, w, h)
+        self.tell(0x2c)
+        self.goes = [x, y, w, h, 0]
+    def pour(self, dots):
+        x, y, w, h, n = self.goes
+        _wires.output(self.dc, 1)
+        self.spi._send(dots)
+        k, all = 0, len(dots) // 2
+        while k < all:
+            i, j = n % w, n // w
+            rows = 0 if i else min((all - k) // w, h - j)
+            m = rows * w or min(w - i, all - k)
+            self.c.blit(_draw.canvas(bytearray(dots[2 * k:2 * (k + m)]), w if rows else m, rows or 1, 8), x + i, y + j)
+            k, n = k + m, (n + m) % (w * h)
+        self.goes[4] = n
+        self.c.watch()
 )py", nullptr},
     // ---- Shared: the TM1637
     {"_segments", kAll, R"py(
@@ -330,7 +347,7 @@ class Matrix8x8:
 )py", nullptr},
     {"sysfont", kMicro, "sysfont = {\"Width\": 5, \"Height\": 8, \"Start\": 0, \"End\": 254, \"Data\": bytearray()}\n", nullptr},
     {"ST7735", kMicro, R"py(
-import time
+import time, _draw
 from _panel import Panel
 def TFTColor(r, g, b): return (r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3
 _ROTATIONS = (0x00, 0x60, 0xc0, 0xa0)
@@ -435,12 +452,12 @@ class TFT:
         self._c().fill(aColor)
         self._p.flush()
     def image(self, x0, y0, x1, y1, data):
-        k = 0
-        c = self._c()
-        for y in range(y0, y1 + 1):
-            for x in range(x0, x1 + 1):
-                c.pixel(x, y, data[k] << 8 | data[k + 1])
-                k += 2
+        c, w = self._c(), x1 - x0 + 1
+        rows = min(y1 - y0 + 1, len(data) // (2 * w))
+        if rows:
+            c.blit(_draw.canvas(bytearray(data), w, rows, 8), x0, y0)
+        for k in range(rows * w, min(w * (y1 - y0 + 1), len(data) // 2)):  # (the last row is not full)
+            c.pixel(x0 + k % w, y0 + rows, data[2 * k] << 8 | data[2 * k + 1])
         self._p.flush()
 )py", nullptr},
     {"tm1637", kPython, R"py(

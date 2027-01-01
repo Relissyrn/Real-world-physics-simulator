@@ -7,6 +7,7 @@
 //   lab_symbols.cpp  the symbols of the parts, and the pictures of the mini-computers
 //   lab_modules.cpp  the pictures of the modules that computers talk to, what displays show, and the list of what is said
 //   lab_camera.cpp   the camera: what it sees, and drawing on that; the windows in which programs show pictures
+//   lab_cards.cpp    memory cards: what they look like, and the files on them
 //   lab_wifi.cpp     the router, who is in its network, and what goes through the air
 //   lab_panel.cpp    the bar at the top, the shelf of parts, menus, tooltips and the ready circuits
 //   lab_side.cpp     what is picked: its values, readings and limits, the program of a computer
@@ -58,7 +59,8 @@ public:
     void    openFiles(std::vector<std::wstring> paths);          // several at once: a program, and what belongs to it
     static bool isProgram(const std::wstring& path);              // by its name
     static bool isText(const std::string& bytes);
-    bool    takes(const std::wstring& path) const;                // a program, or a file for the computer that is picked
+    bool    takes(const std::wstring& path) const;                // a program, or a file for the computer or the card that is picked
+    void    dropAt(float x, float y);                             // files are about to be let go of there: whoever lies there gets them
     D2D1_RECT_F sheetRect() const { return area_; }
 
     // ---- What is remembered from one start of the program to the next
@@ -137,7 +139,7 @@ private:
     enum What {  // the first number of a widget's name
         wNone, wBar, wShelf, wSearch, wGroup, wTile, wGallery, wExample, wMenu, wItem, wEdit, wFold, wSplit, wTool, wMistake, wWords,
         wSide, wName, wText, wModel, wChoice, wDial, wRow, wValue, wFinding, wReading, wLimit, wTrace, wPart, wTabs, wCode, wConsole,
-        wScope, wTag, wNetTag, wUnder, wLegend, wPaper, wOpened, wNet, wAir
+        wScope, wTag, wNetTag, wUnder, wLegend, wPaper, wOpened, wNet, wAir, wCard
     };
     enum class Icon { Play, Pause, Restart, Step, Undo, Redo, Up, Down, Right, Left, Close, Search, Stop };
     struct Id {
@@ -439,6 +441,47 @@ private:
     std::map<int, Chatter> chatter_;             // by the part's id
     bool keepPicture(Shown& q, const ckt::Picture& p);
 
+    // ---- Memory cards (lab_cards.cpp) ------------------------------------------------------------------------------------
+    struct OnCard {  // a file on a card, or a folder
+        std::string   path, alias;                         // alias: as an Arduino's SD library finds it
+        bool          folder = false, own = false;         // own: the circuit has it, just as it is there
+        int           deep = 0, many = 0;                  // in so many folders; how many files are in it
+        std::uint32_t size = 0;
+    };
+    struct CardSeen {  // what was on a card when the panel looked last
+        int                 part = 0;
+        const void*         store = nullptr;
+        unsigned            changes = 0, version = 0;
+        double              at = 0.0, rest = 0.0;          // s: when that was; so long it does not look again
+        ckt::Files          files;
+        std::vector<OnCard> all;                           // folder by folder, each in the order of the names
+        bool                legible = true;
+        size_t              count = 0;                     // files
+        double              bytes = 0.0;
+        std::string         open, text;                    // the one that is open, if a program has written it
+    };
+    void  drawMemoryCard(const Pen& pen, const ckt::Part& p, const ckt::Device* d, bool on, float alpha);
+    bool  cardAt(float x, float y, const ckt::Part& p, bool known) const;  // a click there takes it out, or puts it in; known: its module is picked
+    void  swapCard(int part);                                      // takes it out, or puts it in
+    const CardSeen& onCard(const ckt::Part& p, int live);
+    bool  showsCard(const ckt::Part& p) const { return p.is == ckt::Is::SdCard && codeFor_ == p.id && !(codeFile_.empty() && writtenFile_.empty()); }
+    void  drawCardFiles(const ckt::Part& p, int live, float& y);   // the list
+    void  drawCardFile(const ckt::Part& p, int live, float& y);    // the one that is open
+    bool  drawCardPicture(const Box& r, const std::string& name, const std::string& bytes, unsigned changes);  // false: it is none
+    void  openOnCard(const OnCard& f);
+    void  newOnCard(int id);
+    void  removeFromCard(int id, const std::string& path);
+    void  keepFromCard(int id);                                    // all that programs have written there
+    bool  putOnCard(int id, const std::vector<std::wstring>& paths);
+    CardSeen              cardSeen_;
+    std::set<std::string> cardOpen_;                               // the folders whose files are listed
+    double                cardLands_ = 0.0;                        // when the card gets what is being written in the editor; 0: it has it
+    Shown                 cardPicture_;
+    std::string           cardPictureOf_;
+    ckt::Picture          cardImage_;
+    std::pair<int, int>   cardSize_;
+    bool                  known_ = false;                          // the part under the mouse was picked before its button went down
+
     // ---- The wireless network (lab_wifi.cpp) -----------------------------------------------------------------------------
     void         drawRouter(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny);
     void         drawAirSign(const Point& at, float r, int bars, const Colour& on, const Colour& off, float width, int turn = 0);
@@ -557,7 +600,9 @@ private:
     bool openFolder(const std::wstring& path);
     float drawFiles(const ckt::Part& p, float& y);  // the program, and what lies beside it on the computer; returns where the last row ends
     void drawData(const Box& r, const std::string& name, const std::string& bytes);  // of a file that is no text
+    void drawLines(const Box& r, const std::string& name, const std::string& bytes, unsigned changes);  // of one that is, to be read only
     void saveWritten(const std::string& name, const std::string& bytes);
+    std::vector<std::wstring> askFiles(const wchar_t* title);
     void addFile(int id);
     bool addFile(int id, const std::wstring& path);
     void showFile(const std::string& name, int row = -1);  // in the editor; "": the program itself
@@ -713,6 +758,8 @@ inline bool  isCard(ckt::Is is) { return ckt::isBoard(is) || ckt::isModule(is) |
 std::wstring clipboardText(HWND window);
 bool         endsWith(const std::wstring& path, const wchar_t* end);  // whichever letters are capitals
 bool         readFile(const std::wstring& path, std::string& bytes);  // (64 MB of it at most)
+bool         gather(const std::wstring& folder, const std::string& front, ckt::Files& to, size_t most, bool raw = false, int deep = 0);  // all that is in it; raw: byte for byte. false: that is too much
+std::wstring sizeText(size_t n);                                      // "1.24 KB"
 bool         writeFile(const std::wstring& path, const std::string& bytes);
 bool         setClipboardText(HWND window, const std::wstring& t);
 

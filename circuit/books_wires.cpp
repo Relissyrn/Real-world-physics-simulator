@@ -738,7 +738,7 @@ public:
 
     // ---- Colour displays
     {"_tft", kHere, R"py(
-import _wires
+import _wires, _draw, struct
 from _gfx import Adafruit_GFX
 from _panel import Panel
 from _spi import SPI, fits
@@ -839,12 +839,35 @@ class Adafruit_ST7735(Adafruit_GFX):
         return (r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3
     def writePixel(self, x, y, c):
         self.c.pixel(x, y, c)
+    writeFillRect, writeFastHLine, writeFastVLine = Adafruit_GFX.fillRect, Adafruit_GFX.drawFastHLine, Adafruit_GFX.drawFastVLine
     def drawRGBBitmap(self, x, y, b, w, h):
-        c = self.panel().c
-        for j in range(h):
-            for i in range(w):
-                c.pixel(x + i, y + j, b[j * w + i] & 65535)
-        self.p.flush()
+        if w > 0 and h > 0:
+            self.panel().c.blit(_draw.canvas(bytearray(packed(b, w * h)), w, h, 8), x, y)
+            self.p.flush()
+    # Dots one after the other into a part of the picture. The display only listens between startWrite() and endWrite().
+    def startWrite(self):
+        self.panel().pick(0)
+        self.p.held = True
+    def endWrite(self):
+        self.panel().held = False
+        self.p.pick(1)
+    def hears(self):
+        return self.panel().held or self.p.cs is None
+    def setAddrWindow(self, x, y, w, h):
+        if self.hears() and w > 0 and h > 0:
+            self.p.part(x, y, w, h)
+    def writePixels(self, b, n, block=True, high=False):
+        if self.hears() and n > 0:
+            self.p.pour(packed(b, n, high))
+    def writeColor(self, c, n):
+        if self.hears() and n > 0:
+            self.p.pour(bytes((c >> 8 & 255, c & 255)) * n)
+    def pushColor(self, c):
+        self.startWrite()
+        self.writeColor(c, 1)
+        self.endWrite()
+def packed(b, n, swapped=False):
+    return struct.pack(("<%dH" if swapped else ">%dH") % n, *[c & 65535 for c in b[:n]])
 )py", nullptr},
     {"Adafruit_ST7735.h", kHere, "from _tft import Adafruit_ST7735\n", R"h(
 #include <Adafruit_GFX.h>
@@ -892,6 +915,13 @@ public:
   void sendCommand(uint8_t command, const uint8_t* data, uint8_t n);
   uint16_t color565(uint8_t r, uint8_t g, uint8_t b);
   void writePixel(int16_t x, int16_t y, uint16_t color);
+  void writeFillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
+  void writeFastHLine(int16_t x, int16_t y, int16_t w, uint16_t color);
+  void writeFastVLine(int16_t x, int16_t y, int16_t h, uint16_t color);
+  void setAddrWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+  void writePixels(const uint16_t* colors, uint32_t n, bool block = true, bool bigEndian = false);
+  void writeColor(uint16_t color, uint32_t n);
+  void pushColor(uint16_t color);
 };
 )h"},
     {"Adafruit_ST77xx.h", kHere, "from _tft import Adafruit_ST7735\n", "#include <Adafruit_ST7735.h>\n"},

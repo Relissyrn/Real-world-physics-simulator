@@ -1965,7 +1965,8 @@ void testSearch() {
                   {"dht11", Is::Damp, 1}, {"eeprom", Is::Memory, 1}, {"ring led", Is::Ring, 1}, {"  raspberry   pi ", Is::Pi5, 40}, {"satellite", Is::Gps, 1}, {"oled", Is::Oled, 1},
                   {"keypad", Is::Keypad, 2}, {"rotary encoder", Is::Encoder, 2}, {"KY-040", Is::Encoder, 1}, {"joystick", Is::Joystick, 2}, {"motion sensor", Is::Pir, 3}, {"HC-SR501", Is::Pir, 1},
                   {"28BYJ-48", Is::GearStepper, 2}, {"ULN2003", Is::Uln2003, 2}, {"NEMA 17", Is::Stepper, 2}, {"stepper driver", Is::Stepper, 3}, {"A4988", Is::A4988, 2}, {"rgb led", Is::Rgb, 4}, {"KY-016", Is::Rgb, 1},
-                  {"1602", Is::TextLcd, 2}, {"1602A", Is::Lcd16, 2}, {"16 pins", Is::Lcd16, 4}, {"HD44780", Is::Lcd16, 3}, {"LiquidCrystal", Is::Lcd16, 3}, {"lcd", Is::Lcd16, 3}, {"knob", Is::Pot, 2}, {"resistor", Is::Resistor, 40}, {"h-bridge", Is::Bridge, 2}};
+                  {"1602", Is::TextLcd, 2}, {"1602A", Is::Lcd16, 2}, {"16 pins", Is::Lcd16, 4}, {"HD44780", Is::Lcd16, 3}, {"LiquidCrystal", Is::Lcd16, 3}, {"lcd", Is::Lcd16, 3}, {"knob", Is::Pot, 2}, {"resistor", Is::Resistor, 40}, {"h-bridge", Is::Bridge, 2},
+                  {"sd card", Is::SdCard, 1}, {"microSD", Is::SdCard, 1}, {"micro sd card", Is::SdCard, 1}, {"fat32", Is::SdCard, 1}, {"tf card", Is::SdCard, 1}, {"data logger", Is::SdCard, 2}};
     std::string bad;
     for (const auto& t : kTries) {
         const std::vector<Is> found = findKinds(t.words);
@@ -2088,7 +2089,7 @@ void testRandomBoards(int seed) {
     std::string  which;
     const Is     mix[] = {Is::Resistor, Is::Resistor, Is::Resistor, Is::Capacitor, Is::Led, Is::Led, Is::Button, Is::Pot, Is::Npn, Is::Nmos, Is::Motor, Is::Servo, Is::Buzzer, Is::Relay, Is::Ultrasonic,
                           Is::OpAmp, Is::Bridge, Is::Adc, Is::Regulator, Is::Schmitt, Is::Diode, Is::Zener, Is::Thermistor, Is::Speaker, Is::Inductor, Is::Timer,
-                          Is::Keypad, Is::Encoder, Is::Joystick, Is::Pir, Is::GearStepper, Is::Uln2003, Is::Stepper, Is::A4988, Is::Rgb, Is::Lcd16};
+                          Is::Keypad, Is::Encoder, Is::Joystick, Is::Pir, Is::GearStepper, Is::Uln2003, Is::Stepper, Is::A4988, Is::Rgb, Is::Lcd16, Is::SdCard};
     const int kinds = static_cast<int>(sizeof mix / sizeof mix[0]);
     for (int round = 0; round < 30; ++round) {
         Rig         r;
@@ -2317,7 +2318,7 @@ void testSheets() {
 // Random circuits are changed while they run: they must go on, and Kirchhoff's law must hold in every corner of every wire.
 void testLive(int seeds, int from) {
     const Is some[] = {Is::Resistor, Is::Capacitor, Is::Npn, Is::OpAmp, Is::Battery, Is::Timer, Is::Led, Is::Rgb, Is::Diode, Is::Inductor, Is::Nmos, Is::Sine, Is::Nand, Is::Motor, Is::Uno, Is::Relay, Is::Ground, Is::Label, Is::Switch, Is::Generator, Is::Probe,
-                       Is::Encoder, Is::Joystick, Is::Stepper, Is::Uln2003, Is::Lcd16};
+                       Is::Encoder, Is::Joystick, Is::Stepper, Is::Uln2003, Is::Lcd16, Is::SdCard};
     int      stopped = 0, rounds = 0, corners = 0;
     double   worst = 0.0;
     std::string words;
@@ -3149,6 +3150,8 @@ struct Mistakes {
 #include "circuit_tests_controls.hpp"
 #include "circuit_tests_light.hpp"
 #include "circuit_tests_letters.hpp"
+#include "circuit_tests_cards.hpp"
+#include "circuit_tests_changes.hpp"
 namespace {
 
 // Mistakes that people make: each is found, and where a remedy is offered it helps.
@@ -3392,7 +3395,13 @@ int main(int argc, char** argv) {
                            {"light", testCrystals}, {"light", testThreeTogether}, {"light", testColours}, {"light", testItsMeans}, {"light", testItsInstruments}, {"light", testItsNetlist}, {"light", testColourLibraries}, {"light", testColourMistakes},
                            {"light", testColourCircuits},
                            {"letters", testLetterChip}, {"letters", testLetterGlass}, {"letters", testLetterPins}, {"letters", [] { testLetterStrokes(1, 12); }}, {"letters", testLetterLibraries},
-                           {"letters", testLetterMistakes}, {"letters", testLetterCircuits}});
+                           {"letters", testLetterMistakes}, {"letters", testLetterCircuits},
+                           {"cards", testCardController}, {"cards", testCardFiles}, {"cards", testCardCut}, {"cards", testCardPrograms}, {"cards", testCardMachineCode},
+                           {"cards", [] { testCardEdges(0); }}, {"cards", [] { testCardEdges(1); }}, {"cards", [] { testCardEdges(2); }},
+                           {"cards", [] { testCardWires(0); }}, {"cards", [] { testCardWires(1); }}, {"cards", [] { testCardWires(2); }},
+                           {"cards", [] { testCardPulled(0); }}, {"cards", [] { testCardPulled(1); }}, {"cards", [] { testCardPulled(2); }}, {"cards", testCardMistakes},
+                           {"cards", [] { testCardLab(false); }}, {"cards", [] { testCardLab(true); }}, {"cards", testCardExamples}, {"cards", testCardPictures},
+                           {"changes", [] { testChangedMeanwhile(0, 4); }}, {"changes", [] { testChangedMeanwhile(4, 7); }}, {"changes", [] { testChangedMeanwhile(7, 10); }}});
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took
     gTable = wanted.count("makers") > 0;

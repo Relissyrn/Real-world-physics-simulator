@@ -1008,7 +1008,7 @@ void testDestroyed() {
         const std::string& program = is == Is::Uno || is == Is::Nano ? idles : sleeps;
         const std::string  name    = boardOf(is).name;
         Handled            five(is, program);
-        five.r.join("PC1.3V3", "V5"), look(name + ", 5 V at its 3.3 V pin", five, "PC1");
+        five.r.join("PC1.3V3", "V5"), look(name + ", 5 V at its 3.3 V pin", five, is == Is::Uno || is == Is::Nano ? "" : "PC1");  // (these two do not live on it)
         if (is == Is::Esp32) continue;  // (its regulator stands 9 V)
         Handled nine(is, program);
         nine.with(Is::Supply, "V1", "+=V5 -=GND", {{"volts", 9.0}, {"amps", 3.0}}), look(name + ", 9 V at its 5 V pin", nine, "PC1");

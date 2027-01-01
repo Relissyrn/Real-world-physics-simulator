@@ -122,6 +122,11 @@ def urandom(n):
     return bytes([_bits(8) for _ in range(n)])
 def sync():
     pass
+def _load(fp):  # json.load() from something that is no file of the lab's own
+    import json
+    return json.loads(fp.read())
+def _dump(fp, s):
+    fp.write(s)
 if _core.big():
     import os.path
     from collections import namedtuple
@@ -171,30 +176,22 @@ if _core.big():
         if not topdown:
             yield top, folders, [n for n, f in inside if not f]
 else:
+    from _cards import mount, umount, VfsFat
     from collections import namedtuple
     def uname():
         esp = _core.board() == "ESP32"
         return namedtuple("uname_result", "sysname nodename release version machine")(*(("esp32", "esp32") if esp else ("rp2", "rp2")), "1.26.0", "v1.26.0 on 2025-08-09 (GNU 14.2.0 MinSizeRel)", "Generic ESP32 module with ESP32" if esp else "Raspberry Pi Pico with RP2040")
     def statvfs(path):
-        return (4096, 4096, 352, 340, 340, 0, 0, 0, 0, 255)
-    mounted = {}
-    class VfsFat:
-        def __init__(self, card):
-            self.card = card
-    def mount(card=None, path=None, readonly=False):
-        import os
-        if card is None:
-            return [(v, k) for k, v in mounted.items()]
-        if not hasattr(getattr(card, "card", card), "readblocks"):
-            raise OSError(19, "ENODEV: there is no memory card (an ESP32-CAM has one: machine.SDCard())")
-        if path in mounted:
-            raise OSError(1, "EPERM")
-        if path.strip("/") not in os.listdir("/"):
-            os.mkdir(path)
-        mounted[path] = card
-    def umount(path):
-        if mounted.pop(path, None) is None:
-            raise OSError(22, "EINVAL")
+        import _cards
+        return _cards.statvfs(path) if _cards.has(path) else (4096, 4096, 352, 340, 340, 0, 0, 0, 0, 255)
+    def ilistdir(path=""):
+        import os, _cards, _card
+        if _cards.has(path):
+            return _cards.ilistdir(_card.plain(path))
+        def one(n):
+            s = os.stat(path.rstrip("/") + "/" + n if path else n)
+            return n, s[0], 0, s[6]
+        return iter([one(n) for n in os.listdir(path)])
     def dupterm(stream, index=0):
         return None
 )py", nullptr},

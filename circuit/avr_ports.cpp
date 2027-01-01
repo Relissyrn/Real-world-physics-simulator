@@ -727,44 +727,74 @@ bool Avr::spiGoes(Cycle at) {
     if (spi_ == Shift::Asks) {
         const bool quick = spiQuick();
         const Hub* h     = pins.hub();
-        if (quick && h && spiKnown_ <= acted_) {  // a pin has been moved since, perhaps a chip select: who is meant now?
+        // A pin has been moved since, perhaps a chip select: who is meant now? And what does he say next, if only what is known beforehand counts?
+        const auto lost = [h](const Listener* x) { return !h->here(x) || !x->ready(); };  // (or has he lost his supply meanwhile?)
+        if (quick && h && (spiKnown_ <= acted_ || (spiKnown_ < begin && ((spiUnsure_ && spiTaken_ >= spiOffer_.bytes.size()) || std::any_of(spiWho_.begin(), spiWho_.end(), lost))))) {
             if (!spiAsk_) {
                 spiFlush(begin);
                 spiAsk_ = std::make_shared<Block>();
                 pins.when(begin, [b = spiAsk_, host = &pins] {
-                    const auto& there = host->at(11);
-                    for (Listener* l : host->at(13)) {
-                        const bool both = std::find(there.begin(), there.end(), l) != there.end();
-                        if (l->chosen()) b->who.push_back(l), b->failed = b->failed || !both;
-                        else if (l->shifts() && both) b->besides.push_back(l);
-                    }
+                    spiMeant(*host, *b);
+                    if (b->who.size() == 1) b->offer = b->who.front()->offers();
                     b->done = true;
                 });
                 acted(begin);
             }
             if (!spiAsk_->done) return waits();
-            spiWho_ = spiAsk_->who, spiBesides_ = spiAsk_->besides, spiProven_ = !spiAsk_->failed, spiKnown_ = begin;
+            if (isWired(12) && !looks(begin)) return false;
+            spiWho_ = spiAsk_->who, spiBesides_ = spiAsk_->besides, spiDeaf_ = spiAsk_->deaf, spiReaches_ = spiAsk_->reaches, spiProven_ = !spiAsk_->failed, spiKnown_ = begin;
+            spiOffer_ = spiAsk_->offer, spiTaken_ = 0, spiIdle_ = pins.level(12, begin);
             spiAsk_.reset();
         }
         const double each = n * tick_;
         const int    way  = ram_[SPCR] & 0x2c;
         if (quick && h && spiProven_) {
+            // Only levels that have been seen to get through: a wire that leads nowhere looks like one over which only ones come.
+            const bool certain = spiTaken_ < spiOffer_.bytes.size() && (spiTaken_ == 0 || spiOver_ < spiOffer_.until);
+            const auto through = [&](int shown) {
+                const bool hears = std::find(spiDeaf_.begin(), spiDeaf_.end(), 0) != spiDeaf_.end(), asks = isWired(12) && std::find(spiReaches_.begin(), spiReaches_.end(), 1) != spiReaches_.end();
+                if (hears && (spiLevels(spiHeard(spiByte_)) & ~(shown >> 2)) != 0) return false;
+                return !asks || (shown & 3) == 3 || (certain && (spiLevels(static_cast<unsigned char>(spiOffer_.bytes[spiTaken_])) & ~shown) == 0);
+            };
             for (const Trust& l : spiTrusts_)
-                if (l.who == spiWho_ && l.address == way && l.hub == h->id && l.each < 1.01 * each && begin <= l.until && std::all_of(l.who.begin(), l.who.end(), [h](const Listener* x) { return h->here(x) && x->ready() && x->atOnce(1); })) {
+                if (l.who == spiWho_ && through(l.shown) && l.address == way && l.hub == h->id && l.each < 1.01 * each && begin <= l.until && std::all_of(l.who.begin(), l.who.end(), [h](const Listener* x) { return h->here(x) && x->ready() && x->atOnce(1); })) {
+                    const double end     = begin + 8.0 * each;
+                    const bool   replies = isWired(12) && std::find(spiReaches_.begin(), spiReaches_.end(), 1) != spiReaches_.end();
+                    for (int g : {13, 11, 12}) pins.hurries(g, 8.0 * each, 8.0 * spiBitCycles() * tick_, begin, end);
+                    due_[dSpi] = spiFrom_ + static_cast<Cycle>(8 * n);
+                    if (replies && !certain) {  // what comes back is only known when it is there
+                        spiFlush(begin);
+                        spiReply_ = std::make_shared<Block>();
+                        spiReply_->who = spiWho_, spiReply_->besides = spiBesides_, spiReply_->hub = h->id, spiReply_->deaf = spiDeaf_, spiReply_->reaches = spiReaches_;
+                        pins.when(end, [b = spiReply_, byte = spiHeard(spiByte_), end, host = &pins] {
+                            b->done = true;
+                            if (const Hub* there = host->hub(); !there || there->id != b->hub) spiMeant(*host, *b);
+                            for (Listener* x : b->besides) x->swaps(byte, end);
+                            for (size_t q = 0; q < b->who.size(); ++q) {
+                                Listener* const x    = b->who[q];
+                                const int       back = x->swaps(b->deaf[q] == 1 ? spiOwn(*x) : byte, end);
+                                if (b->reaches[q]) b->byte &= back;
+                                x->told = end;
+                            }
+                            if (b->who.size() == 1) b->offer = b->who.front()->offers();
+                        });
+                        acted(end), spiOver_ = end;
+                        return spi_ = Shift::Hears, true;
+                    }
+                    spiIn_ = replies ? spiHeard(static_cast<unsigned char>(spiOffer_.bytes[spiTaken_++])) : spiIdle_ ? 0xff : 0;
+                    if (!spiOffer_.blind && spiByte_ != 0xff) spiTaken_ = spiOffer_.bytes.size();
+                    spiOver_ = end;
                     if (!spiBlock_) {
                         spiBlock_ = std::make_shared<Block>();
-                        spiBlock_->who = spiWho_, spiBlock_->besides = spiBesides_, spiBlock_->hub = h->id;
+                        spiBlock_->who = spiWho_, spiBlock_->besides = spiBesides_, spiBlock_->hub = h->id, spiBlock_->deaf = spiDeaf_, spiBlock_->reaches = spiReaches_;
                         due_[dFlush] = spiFrom_ + cycles(kBatch);
                     }
-                    const double end = begin + 8.0 * each;
                     spiBlock_->bytes += static_cast<char>(spiHeard(spiByte_)), spiBlock_->times.push_back(end);
-                    for (int g : {13, 11, 12}) pins.hurries(g, 8.0 * each, 8.0 * spiBitCycles() * tick_, begin, end);
-                    spi_ = Shift::Knows, due_[dSpi] = spiFrom_ + static_cast<Cycle>(8 * n);
-                    return true;
+                    return spi_ = Shift::Knows, true;
                 }
         }
         // Edge by edge: all of them are known beforehand.
-        spiFlush(begin);
+        spiFlush(begin), spiOffer_ = {}, spiTaken_ = 0;
         std::vector<double> clock, data;
         const double        half = 0.5 * each;
         bool                level = mosi_;
@@ -784,6 +814,12 @@ bool Avr::spiGoes(Cycle at) {
         return true;
     }
     if (spi_ == Shift::Knows) return spiEnds(), true;
+    if (spi_ == Shift::Hears) {
+        if (!spiReply_->done) return waits();
+        spiIn_ = spiHeard(spiReply_->byte), spiOffer_ = spiReply_->offer, spiTaken_ = 0;
+        spiReply_.reset();
+        return spiEnds(), true;
+    }
     if (spiBit_ < 8) {  // both sides read
         const double t = when(at);
         if (!looks(t)) return false;
@@ -795,22 +831,37 @@ bool Avr::spiGoes(Cycle at) {
     // Have those who are meant understood the same?
     if (const Hub* h = pins.hub(); h && spiProven_ && spiQuick() && spiKnown_ > acted_) {
         if (!looks(when(at))) return false;
-        const int  want = spiHeard(spiByte_), way = ram_[SPCR] & 0x2c;
-        const bool same = std::all_of(spiWho_.begin(), spiWho_.end(), [&](const Listener* one) {
-            int k = 0;
-            for (auto i = h->notes.rbegin(); i != h->notes.rend() && i->at >= begin; ++i)
-                if (i->who == one && (++k > 1 || i->byte != want)) return false;
-            return k == 1;
-        });
+        const int    want = spiHeard(spiByte_), got = spiHeard(spiIn_), way = ram_[SPCR] & 0x2c;
+        const double each = n * tick_;
+        Trust*       l    = nullptr;
+        for (Trust& x : spiTrusts_)
+            if (x.who == spiWho_ && x.address == way) l = &x;
+        const bool goesOn = l && l->hub == h->id && l->quickest < 1.01 * each;
+        int        shown  = goesOn ? l->shown : 0;
+        bool       same = true, asked = false;
+        for (size_t q = 0; q < spiWho_.size() && same; ++q) {
+            const Listener* const one  = spiWho_[q];
+            const bool            back = isWired(12) && spiReaches_[q];
+            int                   k    = 0;
+            if (asked = asked || back; spiDeaf_[q] == 2) {
+                shown |= back ? 2 : 0, same = !back || got == 0xff;
+                continue;
+            }
+            for (auto i = h->notes.rbegin(); i != h->notes.rend() && i->at >= begin; ++i) {
+                if (i->who != one) continue;
+                if (++k > 1 || i->byte != (spiDeaf_[q] ? spiOwn(*one) : want) || (back && ((got ^ i->back) & i->driven) != 0)) same = false;
+                shown |= (spiDeaf_[q] ? 0 : spiLevels(i->byte) << 2) | (back ? spiLevels(i->back, i->driven) : 0);
+            }
+            same = same && k == 1;
+        }
         if (same) {
-            Trust* l = nullptr;
-            for (Trust& x : spiTrusts_)
-                if (x.who == spiWho_ && x.address == way) l = &x;
             if (!l) {
                 if (spiTrusts_.size() > 15) spiTrusts_.erase(spiTrusts_.begin());
-                spiTrusts_.emplace_back(), l = &spiTrusts_.back();
+                spiTrusts_.emplace_back(), l = &spiTrusts_.back(), l->who = spiWho_, l->address = way;
             }
-            l->who = spiWho_, l->address = way, l->hub = h->id, l->each = n * tick_, l->until = when(at) + kTrust;
+            if (!goesOn) l->quickest = each;
+            l->hub = h->id, l->shown = shown, l->each = each, l->until = when(at) + kTrust;
+            spiUnsure_ = asked && (shown & 3) != 3;
         }
     }
     return spiEnds(), true;
@@ -821,19 +872,27 @@ void Avr::spiEnds() {
     spi_ = Shift::Rest, due_[dSpi] = kIdle;
     ram_[SPSR] |= 0x80;
 }
+// Who is meant by what goes out now: whose chip select is down.
+void Avr::spiMeant(const PinHost& host, Block& b) {
+    const auto &there = host.at(11), &from = host.from(12);
+    b.who.clear(), b.besides.clear(), b.deaf.clear(), b.reaches.clear();
+    for (Listener* l : host.at(13)) {
+        const bool both = std::find(there.begin(), there.end(), l) != there.end();
+        if (l->chosen()) b.who.push_back(l), b.deaf.push_back(l->numb() ? 2 : !both), b.reaches.push_back(std::find(from.begin(), from.end(), l) != from.end()), b.failed = b.failed || (!both && !l->numb() && l->atInput() < 0);
+        else if (l->shifts() && both) b.besides.push_back(l);
+    }
+}
 // Hands over what has been sent without its edges.
 void Avr::spiFlush(double t) {
     due_[dFlush] = kIdle;
     if (!spiBlock_) return;
     pins.when(t, [b = std::move(spiBlock_), host = &pins] {
-        const Hub* h = host->hub();
-        if (!h || h->id != b->hub) return;
-        for (const auto* all : {&b->who, &b->besides})
-            for (Listener* l : *all)
-                if (!h->here(l)) return;
-        for (size_t k = 0; k < b->bytes.size(); ++k)
-            for (const auto* all : {&b->who, &b->besides})
-                for (Listener* l : *all) l->swaps(static_cast<unsigned char>(b->bytes[k]), b->times[k]);
+        if (const Hub* h = host->hub(); !h || h->id != b->hub) spiMeant(*host, *b);  // (the circuit has become another one meanwhile: whoever is there now)
+        for (size_t k = 0; k < b->bytes.size(); ++k) {
+            const int byte = static_cast<unsigned char>(b->bytes[k]);
+            for (size_t q = 0; q < b->who.size(); ++q) b->who[q]->swaps(b->deaf[q] == 1 ? spiOwn(*b->who[q]) : byte, b->times[k]);
+            for (Listener* l : b->besides) l->swaps(byte, b->times[k]);
+        }
         for (Listener* l : b->who) l->told = b->times.back();
     });
     spiBlock_.reset();
@@ -1149,14 +1208,21 @@ void Avr::twiByte(double t) {
 void Avr::twiHand(double from, double to) {
     const auto b = std::make_shared<Block>();
     b->who = twiWho_, b->hub = pins.hub() ? pins.hub()->id : 0, b->byte = twiByte_;
-    const int mode = twiJob_ == Job::Stop ? 4 : twiJob_ == Job::Start ? 3 : twiMode_;
+    const int  mode  = twiJob_ == Job::Stop ? 4 : twiJob_ == Job::Start ? 3 : twiMode_;
+    const bool reads = twiMode_ == 2 || (mode == 0 && (twiByte_ & 1));
     if (mode < 3)
         for (int g : {18, 19}) pins.hurries(g, to - from, twiBit(), from, to);
-    pins.when(to, [b, mode, from, to, host = &pins] {
+    pins.when(to, [b, mode, reads, from, to, address = twiAddress_, host = &pins] {
         const Hub* h = host->hub();
         b->done      = true;
-        b->failed    = !h || h->id != b->hub || std::any_of(b->who.begin(), b->who.end(), [h](const Listener* l) { return !h->here(l); });
+        b->failed    = !h;
         if (b->failed) return;
+        if (h->id != b->hub || std::any_of(b->who.begin(), b->who.end(), [h](const Listener* l) { return !h->here(l); })) {
+            const auto& there = host->at(19);  // the circuit has become another one meanwhile: whoever is there now with this address
+            b->who.clear();
+            for (Listener* l : host->at(18))
+                if (l->answers(address, reads) && std::find(there.begin(), there.end(), l) != there.end()) b->who.push_back(l);
+        }
         int x = 0xff;
         for (Listener* l : b->who) {
             if (mode == 0) b->any = l->called(b->byte >> 1, (b->byte & 1) != 0, to) || b->any;
@@ -1246,7 +1312,7 @@ bool Avr::twiGoes() {
             if (!twiBlock_ || !twiBlock_->done) return waits();
             const std::shared_ptr<Block> b = std::move(twiBlock_);
             twiBlock_.reset();
-            twiLow_ = t;
+            twiLow_ = t, twiWho_ = b->who;
             if (twiJob_ == Job::Stop) {
                 twiHidden_ = false;
                 return twiPlan(Phase::Last, t + 0.5 * bit), true;

@@ -2,6 +2,7 @@
 // mini-computer with its console; and, with nothing picked, the circuit as a whole: what is wrong with it, and its energy.
 #include "lab.hpp"
 
+#include "../circuit/cards.hpp"
 #include "../circuit/letters.hpp"
 #include "../circuit/light.hpp"
 #include "../circuit/modules.hpp"
@@ -179,6 +180,19 @@ void Lab::drawSide() {
     const int        now   = picked_.size() == 1 ? *picked_.begin() : picked_.empty() ? 0 : -1;
     if (now != sideFor_) sideFor_ = now, sideScroll_ = 0.0f;
     float y = side_.top + 12.0f;
+    const auto wider = [this] {  // its left edge can be moved
+        stroke(side_.left + 0.5f, side_.top, side_.left + 0.5f, side_.bottom, hex(theme::kLine));
+        const Id split{wSplit, 1, 0};
+        Hot&     h = hot({side_.left - 4.0f, side_.top, side_.left + 5.0f, side_.bottom}, split, nullptr);
+        h.cursor   = IDC_SIZEWE;
+        h.drag     = [this](float x, float, bool) { codeShare_ = std::clamp((a_.clientW_ - x) / a_.clientW_, 0.2f, 0.6f), laidW_ = 0.0f; };
+        if (over(split) || down(split)) fill({side_.left - 1.0f, side_.top, side_.left + 1.0f, side_.bottom}, hex(theme::kAccent));
+    };
+    if (p && p->is == ckt::Is::SdCard) {
+        watchCode();
+        onCard(*p, livePart(p->id));
+        if (showsCard(*p)) return sideMost_ = 0.0f, drawCardFile(*p, livePart(p->id), y), wider();
+    }
     if (board) {
         drawHead(*p, y);
         drawBoardTabs(*p, y);
@@ -186,13 +200,7 @@ void Lab::drawSide() {
             sideMost_ = 0.0f;
             if (boardTab_ == 0) drawProgram(*p, livePart(p->id), y);
             else drawScrolled(y, [&](const Box& r) { drawNetworks(*p, livePart(p->id), r, y); });
-            stroke(side_.left + 0.5f, side_.top, side_.left + 0.5f, side_.bottom, hex(theme::kLine));
-            const Id split{wSplit, 1, 0};
-            Hot&     h = hot({side_.left - 4.0f, side_.top, side_.left + 5.0f, side_.bottom}, split, nullptr);
-            h.cursor   = IDC_SIZEWE;
-            h.drag     = [this](float x, float, bool) { codeShare_ = std::clamp((a_.clientW_ - x) / a_.clientW_, 0.2f, 0.6f), laidW_ = 0.0f; };
-            if (over(split) || down(split)) fill({side_.left - 1.0f, side_.top, side_.left + 1.0f, side_.bottom}, hex(theme::kAccent));
-            return;
+            return wider();
         }
     }
     stroke(side_.left + 0.5f, side_.top, side_.left + 0.5f, side_.bottom, hex(theme::kLine));
@@ -284,6 +292,7 @@ void Lab::drawPart(const ckt::Part& p, float& y) {
     for (size_t i = 0; i < findings_.size(); ++i)
         if (findings_[i].part == id && !(ruined && findings_[i].renew && findings_[i].fix == ckt::Finding::Replace)) drawFinding(static_cast<int>(i), y);
     if (p.is == ckt::Is::Router) drawCell(p, y);
+    if (p.is == ckt::Is::SdCard) drawCardFiles(p, live, y);
     drawFields(p, y);
     if (p.is == ckt::Is::Router) drawNet(p, y);
     if (p.is == ckt::Is::Camera) drawCameraButtons(p, y);
@@ -555,6 +564,9 @@ std::vector<std::pair<std::wstring, std::wstring>> Lab::seenOf(const ckt::Part& 
         case Is::Damp: say(L"Last measured", d->words().empty() ? L"nothing yet" : oneLine(d->words())); break;
         case Is::Dallas: say(L"Its number", fromUtf8(d->words())); break;
         case Is::Tft: say(L"Light behind it", seen(ckt::kGlow) > 0.5 ? L"on" : L"off"); break;
+        case Is::SdCard:
+            if (ckt::CardLook c; ckt::lookAtCard(d, c)) say(L"Blocks read", std::to_wstring(c.blocksRead)), say(L"Blocks written", std::to_wstring(c.blocksWritten));
+            break;
         case Is::Digits8:
         case Is::Digits4: say(L"It shows", seen(ckt::kGlow) > 0.5 ? fromUtf8(d->screen()->words) : L"nothing: a program must wake it"); break;
         case Is::Matrix:
@@ -898,7 +910,7 @@ void Lab::drawBoardTabs(const ckt::Part& p, float& y) {
 
 void Lab::watchCode() {
     const ckt::Part* p = onlyPart();
-    if (!p || !ckt::isBoard(p->is)) {
+    if (!p || !(ckt::isBoard(p->is) || p->is == ckt::Is::SdCard)) {
         codeFor_ = 0, codeFocus_ = false;
         return;
     }
@@ -920,7 +932,8 @@ void Lab::watchCode() {
     // Its colours are those of its language.
     const auto             ends     = [this](const char* e) { return codeFile_.size() > std::strlen(e) && codeFile_.compare(codeFile_.size() - std::strlen(e), std::string::npos, e) == 0; };
     const bool             python   = ends(".py"), cpp = ends(".h") || ends(".hpp") || ends(".c") || ends(".cpp") || ends(".ino");
-    const ckt::Language    language = cpp ? ckt::Language::Arduino : python && ckt::languageOf(*p) == ckt::Language::Arduino ? ckt::Language::Python : ckt::languageOf(*p);
+    const ckt::Language    own      = ckt::isBoard(p->is) ? ckt::languageOf(*p) : ckt::Language::MicroPython;
+    const ckt::Language    language = cpp ? ckt::Language::Arduino : python && own == ckt::Language::Arduino ? ckt::Language::Python : own;
     int                    state    = 0;
     std::vector<ckt::Ink>  ink;
     codeInks_.resize(code_.lines().size());
@@ -947,13 +960,17 @@ void Lab::codeChanged() {
     const int i = sheet_.part(codeFor_);
     if (i < 0) return;
     std::string t = toUtf8(code_.text());
+    const bool  card = sheet_.parts[static_cast<size_t>(i)].is == ckt::Is::SdCard;
+    if (card && codeWas_.find("\r\n") != std::string::npos)  // (its lines go on ending as they did)
+        for (size_t k = t.find('\n'); k != std::string::npos; k = t.find('\n', k + 2)) t.insert(k, 1, '\r');
     if (t != codeWas_) {
         before(codeFile_.empty() ? std::wstring(L"the program") : fromUtf8(codeFile_), "code" + std::to_string(codeFor_) + codeFile_);
         codeWas_ = t;
         ckt::Part& p = sheet_.parts[static_cast<size_t>(i)];
         if (codeFile_.empty()) p.text = std::move(t);
         else p.files.put(codeFile_, std::move(t));
-        values();
+        if (card) cardLands_ = now_ + 0.8;  // (somebody has to take it out for that: not for every letter)
+        else values();
     }
     caretSince_ = now_;
     showCaret();
@@ -971,9 +988,11 @@ void Lab::showCaret() {
 bool Lab::codeKey(WPARAM k, bool shift, bool ctrl) {
     caretSince_ = now_;
     if (k == VK_ESCAPE) return codeFocus_ = false, true;
-    if (k == VK_F5 || (ctrl && k == VK_RETURN)) return runProgram(codeFor_), true;
+    const ckt::Part* const p = onlyPart();
+    const bool board = p && ckt::isBoard(p->is);
+    if (k == VK_F5 || (ctrl && k == VK_RETURN)) return board && (runProgram(codeFor_), true);
     if (ctrl) {
-        const std::wstring mark = ckt::languageOf(*onlyPart()) == ckt::Language::Arduino ? L"//" : L"#";
+        const std::wstring mark = board && ckt::languageOf(*p) == ckt::Language::Arduino ? L"//" : L"#";
         switch (k) {
             case 'A': return code_.all(), true;
             case 'C':

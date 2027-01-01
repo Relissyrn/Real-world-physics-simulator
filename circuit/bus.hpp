@@ -25,6 +25,14 @@
 
 namespace ckt {
 
+// What a chip on an SPI bus puts out with the next bytes, as far as that is certain. Then whoever reads from it need not ask after
+// each of them. The first one is certain in any case.
+struct Offer {
+    std::string bytes;
+    double      until = 1e300;  // s: for a byte after that the one before it has to be over by then
+    bool        blind = true;   // whatever goes in meanwhile; false: as long as nothing but 0xff does
+};
+
 // A chip that something can be sent to. Times are seconds of the circuit's time.
 class Listener {
 public:
@@ -43,8 +51,12 @@ public:
     // ---- SPI: a byte goes in while another one comes out
     virtual bool chosen() const { return false; }            // its chip select is down
     virtual bool shifts() const { return false; }            // it takes in what others are told, too, and does nothing with it yet
+    virtual bool numb() const { return false; }              // whatever it is told is lost, and it says nothing but ones, until its chip select has gone up
     virtual int  swaps(int byte, double t) { return (void)byte, (void)t, 0xff; }
-    virtual bool replies() const { return false; }           // a computer wants to know what comes out
+    virtual bool replies() const { return false; }           // a computer wants to know what comes out,
+    virtual bool answersAt(int pin) const { return (void)pin, false; }  // at this pin of it
+    virtual int  atInput() const { return -1; }              // what stands just now where its orders come in: 1 or 0; -1: it does not say
+    virtual Offer offers() const { return {}; }
     // ---- A wire that only goes there: a serial port's bytes, the colours of a string of LEDs
     virtual void hears(int byte, double t) { (void)byte, (void)t; }
     // ---- Many wires side by side (a text display): 0 to 7 carry data, 8 says what they mean, 9 goes down when they are to be

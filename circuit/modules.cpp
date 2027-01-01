@@ -1146,7 +1146,7 @@ static int vitalPins(Is is) {
     switch (is) {
         case Is::Gps: case Is::Damp: case Is::Dallas: case Is::Strip: case Is::Ring: case Is::Square: return 3;
         case Is::Matrix: case Is::Banner: case Is::Digits8: return 5;
-        case Is::Tft: return 6;
+        case Is::Tft: case Is::SdCard: return 6;
         case Is::Pendulum: return 11;
         default: return 4;
     }

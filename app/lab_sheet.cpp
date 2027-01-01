@@ -418,6 +418,7 @@ void Lab::sheetDown(float x, float y, bool twice) {
             const ckt::Part* const open = onlyPart();
             const int              grip = more ? 0 : gripAt(x, y, p);
             const bool             uses = open && ckt::isBoard(open->is) && !more && (ball || grip || paperUnder(x, y));
+            known_ = picked_ == std::set<int>{u.id} && (!twice || known_);  // (a double click on something new is no wish to take it apart)
             if (more || (!uses && !picked_.count(u.id))) pick(u.id, more);
             if ((p.is == ckt::Is::Button && !more) || grip == kPushes) {
                 p.pressed = true;
@@ -562,6 +563,7 @@ void Lab::sheetUp(float x, float y) {
                 if (GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0) {
                     picked_ = {pressed_.id};
                     if (i >= 0 && (sheet_.parts[static_cast<size_t>(i)].is == ckt::Is::Switch || sheet_.parts[static_cast<size_t>(i)].is == ckt::Is::Changeover)) flick(i);
+                    else if (i >= 0 && cardAt(x, y, sheet_.parts[static_cast<size_t>(i)], known_)) swapCard(i);
                 }
             }
             break;
@@ -582,7 +584,10 @@ void Lab::partMenu(float x, float y) {
             if (p.is == ckt::Is::Camera) {
                 m.push_back({L"Load a picture \u2026", L"", [this, id] { loadPicture(id); }});
                 m.push_back({L"Clear the sheet", L"", [this, id] { clearPaper(id); }});
-            } else m.push_back({L"Voltage on the scope", L"", [this, id] { setTrace(id, ckt::kTraceVolts); }, (p.trace & ckt::kTraceVolts) != 0});
+            } else if (p.is == ckt::Is::SdCard) {
+                m.push_back({p.get("card") > 0.5 ? L"Take the card out" : L"Put the card in", L"", [this, id] { swapCard(sheet_.part(id)); }});
+            }
+            if (p.is != ckt::Is::Camera) m.push_back({L"Voltage on the scope", L"", [this, id] { setTrace(id, ckt::kTraceVolts); }, (p.trace & ckt::kTraceVolts) != 0});
             if (p.is != ckt::Is::Probe && p.is != ckt::Is::Camera) {
                 m.push_back({L"Current on the scope", L"", [this, id] { setTrace(id, ckt::kTraceAmps); }, (p.trace & ckt::kTraceAmps) != 0});
                 m.push_back({L"Power on the scope", L"", [this, id] { setTrace(id, ckt::kTraceWatts); }, (p.trace & ckt::kTraceWatts) != 0});
@@ -1210,6 +1215,7 @@ std::wstring Lab::hintText(const Under& u) const {
     const ckt::Part& p = sheet_.parts[static_cast<size_t>(i)];
     if (p.is == ckt::Is::Switch || p.is == ckt::Is::Changeover) return L"Click to switch it";
     if (p.is == ckt::Is::Button) return L"Hold it down with the mouse";
+    if (p.is == ckt::Is::SdCard) return !cardAt(a_.mouseX_, a_.mouseY_, p, picked_ == std::set<int>{p.id}) ? L"" : p.get("card") > 0.5 ? L"Click the card: it comes out" : L"Click the card: it goes in again";
     if (p.is == ckt::Is::Pendulum) return L"Take a ball with the mouse and pull";
     if (p.is == ckt::Is::Keypad) return L"Hold a key down with the mouse";
     if (p.is == ckt::Is::Encoder) return L"Drag the knob round, or Shift + wheel; press its middle";

@@ -67,7 +67,7 @@ void Lab::layout() {
     } else {
         const ckt::Part* p      = onlyPart();
         const float      shelfW = snap(W < 1250.0f ? 174.0f : 212.0f), usual = W < 1250.0f ? 300.0f : 348.0f;
-        const float      sideW  = snap(p && ckt::isBoard(p->is) && (boardTab_ == 0 || boardTab_ == 4) ? std::clamp(codeShare_ * W, usual, std::max(usual, 0.6f * W)) : usual);
+        const float      sideW  = snap(p && ((ckt::isBoard(p->is) && (boardTab_ == 0 || boardTab_ == 4)) || showsCard(*p)) ? std::clamp(codeShare_ * W, usual, std::max(usual, 0.6f * W)) : usual);
         const float      barH   = snap(kBarH);  // (all edges on whole pixels: the kept pictures must not overlap)
         const float      scopeH = snap(scopeOpen_ ? std::clamp(scopeShare_ * H, 130.0f, std::max(130.0f, H - barH - 160.0f)) : 34.0f);
         bar_   = {0.0f, 0.0f, W, barH};

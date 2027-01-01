@@ -31,6 +31,7 @@ CardLook lookOf(ckt::Is is) {
         case ckt::Is::Damp: return {0x2A2F37, L"DHT22", -2.5f, -3.5f};
         case ckt::Is::Dallas: return {0x2A2F37, L"DS18B20", 3.5f, -2.5f};
         case ckt::Is::Tft: return {0x8E2A32, L"ST7735", 7.2f, 10.03f};
+        case ckt::Is::SdCard: return {0x1B4B91, L"", 7.35f, -5.35f};
         case ckt::Is::Matrix: return {0x17462F, L"MAX7219", 7.5f, -4.45f};
         case ckt::Is::Banner: return {0x17462F, L"MAX7219", 16.5f, -4.45f};
         case ckt::Is::Digits8: return {0x17462F, L"MAX7219", 13.5f, -4.45f};
@@ -192,7 +193,8 @@ void Lab::drawCard(const Pen& pen, const ckt::Part& p, int live, float alpha, bo
 void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, bool tiny) {
     using ckt::Is;
     const ckt::Kind&     k     = p.kind();
-    const CardLook       look  = lookOf(p.is);
+    CardLook             look  = lookOf(p.is);
+    if (p.is == Is::SdCard && p.get("board") > 0.5) look.mask = p.get("board") < 1.5 ? 0x23282E : 0x7A1F2B;
     const ckt::Device*   d     = live >= 0 ? live_.device(live) : nullptr;
     const ckt::Listener* chip  = dynamic_cast<const ckt::Listener*>(d);
     const bool           on    = chip && chip->ready();
@@ -403,6 +405,7 @@ void Lab::drawModule(const Pen& pen, const ckt::Part& p, int live, float alpha, 
             drawPendulum(pen, p, d, on || !used, alpha);
             break;
         }
+        case Is::SdCard: drawMemoryCard(pen, p, d, on, alpha); break;
         default: drawKit(pen, p, d, on, alpha); break;
     }
 }
@@ -420,6 +423,7 @@ Way wayOf(ckt::Is is) {
         case ckt::Is::Damp:
         case ckt::Is::Dallas: return {L"1 wire", L"not asked yet", L"answers"};
         case ckt::Is::Adc:
+        case ckt::Is::SdCard:
         case ckt::Is::Pendulum: return {L"SPI", L"not asked yet", L"answers"};
         case ckt::Is::Digits4: return {L"2 wires", L"hears nothing yet", L"hears it"};
         case ckt::Is::Strip:

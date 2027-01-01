@@ -40,6 +40,7 @@ public:
     virtual std::vector<std::pair<std::string, std::string>> knows() const = 0;  // its variables, or whatever else there is to look at
     virtual Windows*           windows() { return nullptr; }                    // the pictures that it shows
     virtual std::vector<std::shared_ptr<Mind>> minds() const { return {}; }     // the neural networks that it has loaded
+    virtual std::vector<Unsaved> unsaved() const { return {}; }
 };
 
 // ---- Machine code -------------------------------------------------------------------------------------------------------------

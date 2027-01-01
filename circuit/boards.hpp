@@ -77,7 +77,7 @@ struct Board {
     double                 usbVolts = 5.0, usbAmps = 0.5, usbOhms = 0.2;
     double                 draws = 0.05;        // A: for itself
     double                 asleep = 0.0;        // A: in a deep sleep: hardly anything for the chip, but the lamp and the regulator on the board go on
-    double                 most5 = 6.5;         // V on the 5 V rail that it survives
+    double                 most5 = 6.5, most3 = 4.2;  // V on the 5 V and on the 3.3 V rail that it survives
     double                 brown = 2.7;         // V of the logic's rail below which it goes out
     Regulated              first, second;       // VIN to 5 V, 5 V to 3.3 V
     double                 hertz = 490.0;       // of analogWrite
@@ -132,9 +132,10 @@ public:
     virtual double             light() const = 0;                  // of the LED on the board, 0 to 1
     virtual double             flash() const = 0;                  // and of the bright one beside its camera
     // By pin: how much time a scope shows that looks at its wire (0: none does), and whether nothing hangs there but parts
-    // that belong to a bus; which wire of a text display it is (Listener::lead; -2: several); and which of these parts are there.
+    // that belong to a bus; which wire of a text display it is (Listener::lead; -2: several); which of these parts are there, and which have
+    // the output for their answers there (Listener::answersAt).
     // True: its pins have changed.
-    virtual bool               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<int>& leads, const std::vector<std::vector<Listener*>>& there) = 0;
+    virtual bool               watched(const std::vector<double>& looks, const std::vector<char>& lonely, const std::vector<int>& leads, const std::vector<std::vector<Listener*>>& there, const std::vector<std::vector<Listener*>>& from) = 0;
     // The cameras at its connectors. A computer looks for them when it starts: a program that has done so starts again if there is another one now (true).
     virtual bool               sees(const std::vector<Camera*>& cameras) = 0;
     virtual void               tunes(Air& air, double t) = 0;      // the network around it, when it has taken over what the old one was doing
@@ -144,6 +145,7 @@ public:
     virtual double             blind(int pin, double now) const = 0;
     virtual const std::deque<Spoken>& spoken() const = 0;          // the newest conversations over its buses
     virtual const std::vector<std::array<int, 11>>& displays() const = 0;  // the GPIOs that its program takes for the wires of text displays (Listener::lead)
+    virtual const std::vector<CardUse>& cards() const = 0;         // what its libraries have said about memory cards
 };
 inline Computer* computerOf(Device* d) { return dynamic_cast<Computer*>(d); }
 inline const Computer* computerOf(const Device* d) { return dynamic_cast<const Computer*>(d); }

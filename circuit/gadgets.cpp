@@ -1745,6 +1745,7 @@ NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
     }
     if (g.thing == Thing::Network || g.thing == Thing::Tensor) return networkMethod(g, name);
     if (g.thing == Thing::Film) return cameraMethod(name);
+    if (g.thing >= Thing::Card) return cardMethod(g, name);
     return g.thing == Thing::Canvas ? canvasMethod(name) : g.thing == Thing::File ? fileMethod(name) : portMethod(g, name);
 }
 

@@ -47,6 +47,16 @@ struct Four {                                // SPI
     bool   lowest = false;                   // the lowest bit of a byte comes first
     double gap    = 0.0;                     // s between two bytes
 };
+struct Stretch {                             // a part of a longer exchange over SPI
+    std::string out;                         // these bytes go out ...
+    int         waits = -1;                  // ... or one of 0xff after the other, until something else than this comes back (-1: no)
+    size_t      most  = 1;                   // for so many of them at most
+    int         wants = -1;                  // and this is what has to have come then, or everything ends here (-1: anything)
+    double      rest  = 0.0;                 // s before it begins
+    // ---- What comes of it
+    std::string got;                         // of one that waits only the last byte
+    bool        over = false;                // it has come to its end, and in the right way
+};
 struct Pulses {                              // one wire on which how long a pulse is says what the bit is: a string of lights
     int    gpio = -1;
     double high[2] = {4e-7, 8e-7}, low[2] = {8.5e-7, 4.5e-7};  // s, of a 0 and of a 1
@@ -73,6 +83,7 @@ public:
     const Talk&              write(const Wires& w, int address, std::string out, double rest = 0.0);
     const Talk&              ask(const Wires& w, int address, std::string out, int in);  // writes (a register's number), then reads
     const std::string&       swap(const Four& w, std::string out);
+    const std::vector<Stretch>& row(const Four& w, std::vector<Stretch> all);  // with its chip select down from the first to the last
     void                     shine(const Pulses& w, std::string out);
     const std::string&       slots(int gpio, PinHost::Pull pull, std::vector<Dip> all);  // for each one that is looked at: 1 or 0
     // Pulls a wire down for so long, lets go of it, and measures how long it then stays high, low, high ... (s): 'count' times

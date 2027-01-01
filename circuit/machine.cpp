@@ -2560,7 +2560,12 @@ void Machine::later(Fiber& f, size_t floor, Apart& apart) {
     throw Later{floor - 1};
 }
 void Machine::forgets(Frame& fr) {
-    if (Notes* const n = fr.notes.get()) n->all.clear(), n->iters.clear(), n->next = 0;
+    if (Notes* const n = fr.notes.get()) n->all.clear(), n->iters.clear(), n->lent.clear(), n->next = 0;
+}
+std::vector<Value>& Machine::lends(Fiber& f) {
+    Frame& fr = f.frames.back();
+    if (!fr.notes) fr.notes = std::make_unique<Notes>();
+    return noted_ = f.frames.size(), ++worked_, fr.notes->lent;
 }
 void Machine::tidy(Fiber& f) {
     if (noted_ > 0 && noted_ <= f.frames.size()) forgets(f.frames[noted_ - 1]);
@@ -4020,6 +4025,7 @@ public:
     long long          saidInAll() const override { return m.printed; }
     Windows*           windows() override { return &m.windows; }
     std::vector<std::shared_ptr<Mind>> minds() const override { return m.mindsNow(); }
+    std::vector<Unsaved> unsaved() const override { return m.unsaved; }
     void               goesOn(const std::string& was, long long inAll) override { m.out = was, m.printed = inAll; }
     void               keeps() override { if (!m.over) keepAll(m); }
     std::vector<std::pair<std::string, std::string>> knows() const override {
@@ -4142,6 +4148,7 @@ void      Program::goesOn(const std::string& said, long long inAll) {
 }
 Windows* Program::windows() const { return r_ ? r_->windows() : nullptr; }
 std::vector<std::shared_ptr<Mind>> Program::minds() const { return r_ ? r_->minds() : std::vector<std::shared_ptr<Mind>>(); }
+std::vector<Unsaved> Program::unsaved() const { return r_ ? r_->unsaved() : std::vector<Unsaved>(); }
 std::vector<std::pair<std::string, std::string>> Program::variables() const { return r_ ? r_->knows() : std::vector<std::pair<std::string, std::string>>(); }
 
 }  // namespace ckt

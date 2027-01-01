@@ -105,6 +105,8 @@ public:
     char   speaks() const override { return 'S'; }
     bool   chosen() const override { return !high(cs_[0]) || !high(cs_[1]); }
     bool   replies() const override { return true; }
+    bool   answersAt(int pin) const override { return pin == outs_[static_cast<size_t>(miso_)].pin; }
+    int    atInput() const override { return high(mosi_); }
     int    swaps(int byte, double t) override {  // eight clocks that end here
         (void)t;
         Eye&      e    = eye();

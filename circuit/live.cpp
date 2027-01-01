@@ -3,6 +3,7 @@
 // =============================================================================
 #include "live.hpp"
 #include "camera.hpp"
+#include "cards.hpp"
 #include "curves.hpp"
 #include "devices.hpp"
 #include "modules.hpp"
@@ -502,6 +503,7 @@ const Device*   Live::device(int part) const { return deviceOf(part) < 0 ? nullp
 Computer*       Live::computer(int part) { return deviceOf(part) < 0 ? nullptr : computerOf(&engine_->device(deviceOf(part))); }
 const Computer* Live::computer(int part) const { return deviceOf(part) < 0 ? nullptr : computerOf(device(part)); }
 Camera*         Live::camera(int part) { return deviceOf(part) < 0 ? nullptr : dynamic_cast<Camera*>(&engine_->device(deviceOf(part))); }
+bool            Live::eraseOnCard(int part, const std::string& path) { return deviceOf(part) >= 0 && ckt::eraseOnCard(&engine_->device(deviceOf(part)), path) && (engine_->refresh(), true); }
 double          Live::volts(int part, int pin) const {
     if (part < 0 || part >= static_cast<int>(nets_.pins.size())) return 0.0;
     // (an unwired pin of a computer has no net in the equations)
@@ -806,13 +808,14 @@ void Live::update(const Sheet& s) {
                 if (a.v != b.v || a.text != b.text || !(a.files == b.files)) d.set(b);
                 continue;
             }
-            if (a.v == b.v && a.pressed == b.pressed && a.model == b.model && !dice && !air) continue;
+            if (a.v == b.v && a.pressed == b.pressed && a.model == b.model && !dice && !air && (b.is != Is::SdCard || a.files == b.files)) continue;
             const Part r = real(b);
             if (!d.fits(r)) same = false;
             else d.set(r), touched = true;
             peaks_[i] = Peak{};
             // (A sensor may be warmed up without its bus becoming another one.)
-            if (i < carries_.size() && carries_[i] && (!isModule(b.is) || a.get("pull") != b.get("pull"))) hub_->renew();
+            const bool pulls = b.kind().field("pull") >= 0 && a.get("pull") != b.get("pull");
+            if (i < carries_.size() && carries_[i] && (!isModule(b.is) || pulls)) hub_->renew();
         }
         for (size_t w = 0; same && nets_.apart && w < sheet_.wires.size(); ++w) {
             if (was.length(was.wires[w]) == sheet_.length(sheet_.wires[w])) continue;
@@ -979,7 +982,7 @@ void Live::lookAround() {
         std::vector<double> looks(nets_.pins[i].size(), 0.0);
         std::vector<char>   lonely(nets_.pins[i].size(), 1);
         std::vector<int>    leads(nets_.pins[i].size(), -1);
-        std::vector<std::vector<Listener*>> there(nets_.pins[i].size());
+        std::vector<std::vector<Listener*>> there(nets_.pins[i].size()), from(there);
         for (size_t k = 0; k < looks.size(); ++k) {
             if (nets_.loose[i][k] || boardOf(sheet_.parts[i].is).pins[k].gpio < 0) continue;
             // From net to net, through what only passes a signal on.
@@ -994,8 +997,9 @@ void Live::lookAround() {
                     if (const int at = deviceOf(part); at >= 0 && part != static_cast<int>(i))
                         if (Listener* who = dynamic_cast<Listener*>(&engine_->device(at)); who && who->talks()) {
                             if (const int lead = who->lead(pin); lead >= 0) leads[k] = leads[k] == -1 ? lead : -2;
-                            if (std::find(there[k].begin(), there[k].end(), who) == there[k].end()) {
-                                there[k].push_back(who);
+                            std::vector<Listener*>& all = who->answersAt(pin) ? from[k] : there[k];
+                            if (std::find(all.begin(), all.end(), who) == all.end()) {
+                                all.push_back(who);
                                 if (!who->speaks() || (bus && bus != who->speaks())) lonely[k] = 0;
                                 bus = who->speaks();
                                 if (std::find(mates.begin(), mates.end(), part) == mates.end()) mates.push_back(part);
@@ -1014,11 +1018,11 @@ void Live::lookAround() {
                     if (!firm[static_cast<size_t>(to)] && std::find(ways.begin(), ways.end(), to) == ways.end()) ways.push_back(to);
                 }
             }
-            if (there[k].empty()) continue;
+            if (there[k].empty() && from[k].empty()) continue;
             for (int n : ways)
                 for (const auto& q : on[static_cast<size_t>(n)]) carries_[static_cast<size_t>(q.first)] = 1;
         }
-        if (c->watched(looks, lonely, leads, there)) engine_->jump();
+        if (c->watched(looks, lonely, leads, there, from)) engine_->jump();
         std::vector<Camera*> cameras;
         for (size_t k = 0; k < looks.size(); ++k) {
             if (nets_.loose[i][k] || boardOf(sheet_.parts[i].is).pins[k].foot != Foot::Camera) continue;

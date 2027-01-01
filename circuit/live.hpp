@@ -127,6 +127,7 @@ public:
     Computer*      computer(int part);
     const Computer* computer(int part) const;
     Camera*        camera(int part);
+    bool           eraseOnCard(int part, const std::string& path);  // what programs have put on a memory card; false: it is not there
     // The displays, sensors and other parts that a computer's pins lead to and that it can talk to over a bus.
     const std::vector<int>& partners(int part) const {
         static const std::vector<int> none;

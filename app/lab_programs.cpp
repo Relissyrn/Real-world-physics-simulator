@@ -37,20 +37,6 @@ std::vector<Entry> entriesIn(const std::wstring& folder) {
     FindClose(h);
     return all;
 }
-// All of it, and of the folders in it: "folder/name". false: that is too much.
-bool gather(const std::wstring& folder, const std::string& front, ckt::Files& to, size_t most, int deep = 0) {
-    for (const Entry& e : entriesIn(folder)) {
-        const std::wstring at = folder + L"\\" + e.name;
-        if (e.folder) {
-            if (deep < 6 && !gather(at, front + toUtf8(e.name) + "/", to, most, deep + 1)) return false;
-            continue;
-        }
-        std::string bytes;
-        if (to.all().size() >= kMostFiles || to.bytes() + e.size > most) return false;
-        if (readFile(at, bytes)) to.put(front + toUtf8(e.name), Lab::isText(bytes) ? plain(bytes) : std::move(bytes));
-    }
-    return true;
-}
 bool isPython(const std::string& name) { return name.size() > 3 && name.compare(name.size() - 3, 3, ".py") == 0; }
 // The modules that a program in Python imports, if they lie beside it: helper.py, or a folder of that name.
 void modules(const std::wstring& folder, const std::string& itself, ckt::Part& q, size_t most) {
@@ -77,6 +63,21 @@ void modules(const std::wstring& folder, const std::string& itself, ckt::Part& q
 }
 
 }  // namespace
+
+// All that is in a folder, and in the folders in it: "folder/name".
+bool gather(const std::wstring& folder, const std::string& front, ckt::Files& to, size_t most, bool raw, int deep) {
+    for (const Entry& e : entriesIn(folder)) {
+        const std::wstring at = folder + L"\\" + e.name;
+        if (e.folder) {
+            if (deep < 6 && !gather(at, front + toUtf8(e.name) + "/", to, most, raw, deep + 1)) return false;
+            continue;
+        }
+        std::string bytes;
+        if (to.all().size() >= kMostFiles || to.bytes() + e.size > most) return false;
+        if (readFile(at, bytes)) to.put(front + toUtf8(e.name), !raw && Lab::isText(bytes) ? plain(bytes) : std::move(bytes));
+    }
+    return true;
+}
 
 // ---- Running one -----------------------------------------------------------------------------------------------------------------
 void Lab::runProgram(int id, bool agreed) {
@@ -168,7 +169,15 @@ bool Lab::isProgram(const std::wstring& path) { return endsWith(path, L".ino") |
 
 bool Lab::takes(const std::wstring& path) const {
     const ckt::Part* p = onlyPart();
-    return isProgram(path) || isFolder(path) || (p && ckt::isBoard(p->is) && !path.empty()) || (isPicture(path) && cameraFor());
+    return isProgram(path) || isFolder(path) || (p && (ckt::isBoard(p->is) || p->is == ckt::Is::SdCard) && !path.empty()) || (isPicture(path) && cameraFor());
+}
+void Lab::dropAt(float x, float y) {
+    if (gallery_ || !inside(area_, x, y)) return;
+    const Under u = under(x, y);
+    const int   i = u.what == Under::Part || u.what == Under::Pin ? sheet_.part(u.id) : -1;
+    if (i < 0) return;
+    const ckt::Is is = sheet_.parts[static_cast<size_t>(i)].is;
+    if (ckt::isBoard(is) || is == ckt::Is::SdCard || is == ckt::Is::Camera) picked_ = {u.id};
 }
 
 // For the computer that is picked, or for the only one there is.
@@ -249,6 +258,7 @@ bool Lab::openFolder(const std::wstring& path) {
     return false;
 }
 void Lab::openFiles(std::vector<std::wstring> paths) {
+    if (const ckt::Part* p = onlyPart(); p && p->is == ckt::Is::SdCard && std::none_of(paths.begin(), paths.end(), [](const std::wstring& f) { return App::isCircuit(f); })) return void(putOnCard(p->id, paths));
     // Which one is the program? main.py, a sketch, or the only .py there is; several of them are modules for the computer that is picked.
     const bool one  = std::count_if(paths.begin(), paths.end(), [](const std::wstring& p) { return endsWith(p, L".py"); }) == 1;
     const auto rank = [one](const std::wstring& p) { return App::isCircuit(p) ? 0 : _wcsicmp(fileNameOf(p).c_str(), L"main.py") == 0 ? 1 : isProgram(p) && (one || !endsWith(p, L".py")) ? 2 : isProgram(p) ? 3 : 4; };
@@ -268,7 +278,7 @@ bool Lab::isText(const std::string& bytes) {
            });
 }
 
-static std::wstring sizeText(size_t n) { return n < 1000 ? wfmt(L"%u B", static_cast<unsigned>(n)) : n < 1000000 ? wfmt(L"%.3g KB", static_cast<double>(n) / 1e3) : wfmt(L"%.3g MB", static_cast<double>(n) / 1e6); }
+std::wstring sizeText(size_t n) { return n < 1000 ? wfmt(L"%u B", static_cast<unsigned>(n)) : n < 1000000 ? wfmt(L"%.3g KB", static_cast<double>(n) / 1e3) : wfmt(L"%.3g MB", static_cast<double>(n) / 1e6); }
 
 void Lab::showFile(const std::string& name, int row) {
     codeFile_    = name;
@@ -419,6 +429,9 @@ void Lab::drawWritten(const Box& r, const ckt::Part& p, const std::string& name,
     write(sizeText(bytes.size()), {r.left + 14.0f + widthOf(cut(fromUtf8(name), std::max(20.0f, x - r.left - 80.0f), kFontKey), kFontKey), r.top, x, r.top + 25.0f}, kFontSmall, hex(theme::kMuted));
     const Box in = {r.left, r.top + head, r.right, r.bottom};
     if (!isText(bytes)) return drawData(in, name, bytes);
+    drawLines(in, name, bytes, changes);
+}
+void Lab::drawLines(const Box& in, const std::string& name, const std::string& bytes, unsigned changes) {
     if (writtenSeen_ != std::make_pair(name, changes)) {
         writtenSeen_ = {name, changes};
         writtenLines_.assign(1, 0);
@@ -470,7 +483,7 @@ void Lab::saveWritten(const std::string& name, const std::string& bytes) {
     a_.showNotice(done ? L"Saved " + fileNameOf(file) : fileNameOf(file) + L" could not be written", !done);
 }
 
-void Lab::addFile(int id) {
+std::vector<std::wstring> Lab::askFiles(const wchar_t* title) {
     endEdit(true);
     std::vector<wchar_t> file(1 << 15);  // (several can be chosen)
     OPENFILENAMEW        ofn{};
@@ -479,17 +492,21 @@ void Lab::addFile(int id) {
     ofn.lpstrFilter = L"All files\0*.*\0";
     ofn.lpstrFile   = file.data();
     ofn.nMaxFile    = static_cast<DWORD>(file.size());
-    ofn.lpstrTitle  = L"Files for this computer";
+    ofn.lpstrTitle  = title;
     ofn.Flags       = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     const bool ok   = GetOpenFileNameW(&ofn) != FALSE;
     a_.lastFrame_   = 0.0;  // (the dialog held the program)
-    if (!ok) return;
+    if (!ok) return {};
     // One path, or their folder and then their names, each with a zero behind it.
-    const std::wstring first = file.data();
-    const wchar_t*     more  = file.data() + first.size() + 1;
-    if (!*more) return void(addFile(id, first));
-    for (; *more; more += std::wcslen(more) + 1)
-        if (!addFile(id, first + L"\\" + more)) return;
+    const std::wstring        first = file.data();
+    std::vector<std::wstring> all;
+    for (const wchar_t* more = file.data() + first.size() + 1; *more; more += std::wcslen(more) + 1) all.push_back(first + L"\\" + more);
+    if (all.empty()) all.push_back(first);
+    return all;
+}
+void Lab::addFile(int id) {
+    for (const std::wstring& path : askFiles(L"Files for this computer"))
+        if (!addFile(id, path)) return;
 }
 bool Lab::addFile(int id, const std::wstring& path) {
     const std::wstring name = fileNameOf(path);
