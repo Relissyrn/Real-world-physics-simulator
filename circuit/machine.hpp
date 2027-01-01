@@ -309,6 +309,7 @@ enum class Thing {
     Post,                                                                 // tasks.cpp
     Film,                                                                 // camera_python.cpp
     Line,                                                                 // air_python.cpp
+    Hearing,                                                              // infrared_python.cpp
     Card, Drive, Far                                                      // card_python.cpp
 };
 struct Gadget : Object {
@@ -539,7 +540,7 @@ public:
 };
 // Something that happens by itself: a blinking LED, a timer, a button that is held.
 struct Job {
-    enum Kind { Blink, Timer, Silence, Held, Dog, Fade } kind = Blink;
+    enum Kind { Blink, Timer, Silence, Held, Dog, Fade, Over } kind = Blink;
     int    id      = 0;
     double when    = 0.0;
     Value  gadget;
@@ -972,6 +973,8 @@ const std::vector<Book>& boardBooks();    // books_board.cpp
 const std::vector<Book>& controlBooks();  // books_controls.cpp
 const std::vector<Book>& letterBooks();   // books_letters.cpp
 const std::vector<Book>& cardBooks();     // books_cards.cpp
+const std::vector<Book>& infraredBooks(); // books_infrared.cpp
+const std::vector<Book>& remoteBooks();   // books_remotes.cpp
 const std::vector<Book>& colourBooks();   // books_colour.cpp
 const std::vector<Book>& taskBooks();     // books_tasks.cpp
 const std::vector<Book>& espBooks();      // books_esp.cpp
@@ -1087,6 +1090,14 @@ const std::vector<Entry>& taskEntries();
 // card_python.cpp: _card
 const std::vector<Entry>& cardEntries();
 NativeFn    cardMethod(const Gadget& g, const std::string& name);
+// infrared_python.cpp: _ir
+const std::vector<Entry>& infraredEntries();
+NativeFn    infraredMethod(const std::string& name);
+void        infraredEdge(Machine& m, Gadget& g, bool high, double at);      // the pin of a Hearing has changed
+double      infraredOver(Machine& m, Gadget& g, double now);                // is its message over? Gives when to look again
+void        infraredTimer(Machine& m, int by, double tick);                 // an Uno's tone() (1) or PWM (its pin) works with the timer that counts for it
+bool        infraredCounts(const Machine& m);                               // does it count for one of them?
+std::vector<RayUse> infraredUses(const Machine& m);
 const std::vector<Entry>& espEntries();
 Did                       espWatch(Call& c);  // gadgets.cpp
 Did                       espFade(Call& c);

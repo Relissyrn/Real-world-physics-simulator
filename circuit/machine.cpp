@@ -433,11 +433,12 @@ std::string Machine::show(const Value& v) const {
             if (Around::holds(around_, v.o)) return again(v);
             const Around in(around_, v.o);  // an exception shows its message
             const List&  l = *static_cast<List*>(a.o);
-            if (!l.v.empty() && l.v.size() <= 2 && l.v[0].whole() && isError(v, "OSError")) {  // [Errno 5] EIO
+            if (!l.v.empty() && l.v.size() <= 3 && l.v[0].whole() && isError(v, "OSError")) {  // [Errno 5] EIO
                 const std::string n = "[Errno " + std::to_string(l.v[0].i) + "] ";
                 const char* const name = l.v.size() == 1 && language == Language::MicroPython ? errorName(*this, static_cast<int>(l.v[0].i)) : nullptr;
                 if (name) return n + name;
                 if (l.v.size() == 2) return n + show(l.v[1]);
+                if (l.v.size() == 3) return n + show(l.v[1]) + ": " + repr(l.v[2]);  // (and the file that it is about)
             }
             return l.v.empty() ? "" : l.v.size() > 1 ? repr(a) : std::strcmp(typeName(v), "KeyError") == 0 ? repr(l.v[0]) : show(l.v[0]);
         }
@@ -3884,8 +3885,8 @@ void Machine::goOn(double until) {
         if (pins.arrives(std::min(least, until))) continue;  // (something has come through the air, and may have woken one that waits)
         if (f && f->parked >= 0.0 && !pins.surely(least)) break;  // (its time is over, unless something comes before: the others have not got there yet)
         if (sees && !watches.empty() && scanned_ < until) {
-            // Look no further than the next one to do something: it might stop watching.
-            const double to = std::max(scanned_, std::min(least, until));
+            // Look no further than the next one to do something: it might stop watching. (One that waits stays a little behind while the steps are tiny.)
+            const double to = std::max(scanned_, least > until - 1.5 * pace.instruction ? until : least);
             Watch*       w  = nullptr;
             double       at = kForever;
             for (Watch& x : watches) {
@@ -4026,6 +4027,7 @@ public:
     Windows*           windows() override { return &m.windows; }
     std::vector<std::shared_ptr<Mind>> minds() const override { return m.mindsNow(); }
     std::vector<Unsaved> unsaved() const override { return m.unsaved; }
+    std::vector<RayUse>  rays() const override { return infraredUses(m); }
     void               goesOn(const std::string& was, long long inAll) override { m.out = was, m.printed = inAll; }
     void               keeps() override { if (!m.over) keepAll(m); }
     std::vector<std::pair<std::string, std::string>> knows() const override {
@@ -4149,6 +4151,7 @@ void      Program::goesOn(const std::string& said, long long inAll) {
 Windows* Program::windows() const { return r_ ? r_->windows() : nullptr; }
 std::vector<std::shared_ptr<Mind>> Program::minds() const { return r_ ? r_->minds() : std::vector<std::shared_ptr<Mind>>(); }
 std::vector<Unsaved> Program::unsaved() const { return r_ ? r_->unsaved() : std::vector<Unsaved>(); }
+std::vector<RayUse>  Program::rays() const { return r_ ? r_->rays() : std::vector<RayUse>(); }
 std::vector<std::pair<std::string, std::string>> Program::variables() const { return r_ ? r_->knows() : std::vector<std::pair<std::string, std::string>>(); }
 
 }  // namespace ckt

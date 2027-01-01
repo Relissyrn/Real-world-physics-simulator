@@ -25,6 +25,8 @@
 
 namespace ckt {
 
+class Device;  // device.hpp
+
 // What a chip on an SPI bus puts out with the next bytes, as far as that is certain. Then whoever reads from it need not ask after
 // each of them. The first one is certain in any case.
 struct Offer {
@@ -78,6 +80,7 @@ public:
     }
     int id = 0;                      // another one after every change of the circuit: whatever was proven has to be proven anew
     std::vector<Listener*> all;
+    std::vector<const Device*> lamps, remotes;  // whose light the infrared receivers see: LEDs and remote controls (remotes.cpp)
     struct Note {
         Listener* who;
         double    at;

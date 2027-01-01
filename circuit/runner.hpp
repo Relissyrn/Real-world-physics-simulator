@@ -41,6 +41,7 @@ public:
     virtual Windows*           windows() { return nullptr; }                    // the pictures that it shows
     virtual std::vector<std::shared_ptr<Mind>> minds() const { return {}; }     // the neural networks that it has loaded
     virtual std::vector<Unsaved> unsaved() const { return {}; }
+    virtual std::vector<RayUse>  rays() const { return {}; }
 };
 
 // ---- Machine code -------------------------------------------------------------------------------------------------------------

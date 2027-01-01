@@ -206,5 +206,6 @@ std::unique_ptr<Device> makeSignal(const Part& p);    // signals.cpp
 std::unique_ptr<Device> makePendulum(const Part& p);  // pendulum.cpp
 std::unique_ptr<Device> makeControl(const Part& p);   // controls.cpp
 std::unique_ptr<Device> makeStepper(const Part& p);   // steppers.cpp
+std::unique_ptr<Device> makeRemote(const Part& p);    // remotes.cpp
 
 }  // namespace ckt

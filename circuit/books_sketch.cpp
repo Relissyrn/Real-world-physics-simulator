@@ -2036,6 +2036,8 @@ public:
 };
 extern EEPROMClass EEPROM;
 )h"},
+    {"assert.h", kHere, "def _assertThat(ok):\n    if not ok: raise AssertionError(\"what assert() stands for is not true here\")\n", "void _assertThat(bool ok);\n#define assert(x) _assertThat(x)\n"},
+    {"cassert", kHere, "", "#include <assert.h>\n"},
 };
 
 }  // namespace

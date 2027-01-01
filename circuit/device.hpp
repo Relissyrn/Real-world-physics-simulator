@@ -163,7 +163,7 @@ struct Unknown {
 
 // What can be seen of a part while it runs.
 enum Seen {
-    kGlow,      // light: 1 is its normal brightness
+    kGlow,      // light: 1 is its normal brightness; of an infrared receiver: an LED shines on it, and does not flicker
     kAngle,     // rad: of a motor's shaft or a servo's arm
     kClosed,    // 1: its contact is closed
     kSound,     // loudness, 0 to 1
@@ -173,7 +173,10 @@ enum Seen {
     kCharge,    // of a battery: 0 to 1
     kAngle2, kSpeed1, kSpeed2, kTorque1, kTorque2, kUpright,  // of a double pendulum: rad (both arms from hanging straight down), rad/s, N m; s: since when it stands on its head
     kRed, kGreen, kBlue,  // light of an RGB LED, each 1 at its rated current
-    kLost       // which of its three crystals have burnt out: 1 red, 2 green, 4 blue, added up
+    kLost,      // which of its three crystals have burnt out: 1 red, 2 green, 4 blue, added up
+    kFaint,     // of an infrared receiver: light has come lately that was no stronger than this part of what it needs (0: none has)
+    kDeaf,      // 1: it ignores a light that never pauses
+    kFlicker    // Hz: so often the light of an LED comes and goes on it, strong enough, but that is not what it listens for (0: else)
 };
 
 // How hot a part gets: the small inside, where the heat is made, and the case that the air cools.
@@ -249,6 +252,7 @@ public:
     virtual std::string words() const { return {}; }          // what else there is to say of it now
     virtual double  share(int pin) const { return (void)pin, 0.0; }  // of an output that pulses: how much of the time it is high
     virtual double  answered() const { return -1.0; }         // s: when a computer last had an answer from it over a bus
+    virtual double  beams(const double* x, const int* row) const { return (void)x, (void)row, 0.0; }  // W/sr: the infrared light that it sends out at these voltages (x[row[0]]: of its first terminal)
 
 protected:
     void burn(const std::string& what) {

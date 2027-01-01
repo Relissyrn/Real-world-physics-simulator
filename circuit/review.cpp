@@ -9,6 +9,7 @@
 #include "modules.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -259,6 +260,7 @@ void openPins(const Map& m, int i, Writer& w) {
             break;
         case Is::Joystick: wire({"+5V", "GND"}, "Its potentiometers divide the voltage between the two."); break;
         case Is::Pir: supply({"VCC", "GND"}), wire({"OUT"}, "There it says that somebody moves."); break;
+        case Is::Infrared: supply({"VCC", "GND"}), wire({"OUT"}, "There it tells what it hears."); break;
         case Is::GearStepper: wire({"red"}, "The current of all four windings comes in there."), wire({"blue", "pink", "yellow", "orange"}, "Without one of its windings it only trembles."); break;
         case Is::Stepper:
             for (int k = 0; k < 4; k += 2)
@@ -1031,7 +1033,7 @@ void modules(const Map& m, Writer& w) {
         const int       i    = static_cast<int>(k);
         const Part&     p    = m.part(i);
         const Listener* chip = dynamic_cast<const Listener*>(l.device(i));
-        if ((!isModule(p.is) && p.is != Is::Pir) || !chip || l.device(i)->burnt) continue;
+        if ((!isModule(p.is) && p.is != Is::Pir && p.is != Is::Infrared) || !chip || l.device(i)->burnt) continue;
         const int vcc = Rails(p).plus, gnd = Rails(p).minus;
         if (m.loose(i, vcc) || m.loose(i, gnd)) continue;
         int computer = -1;  // the one that talks to it
@@ -1359,6 +1361,110 @@ void controls(const Map& m, Writer& w) {
                 pin = 100;
                 break;
             }
+    }
+}
+
+// Remote controls, infrared LEDs, and the receivers that hear them.
+void rays(const Map& m, Writer& w) {
+    const Live&      l = m.l;
+    std::vector<int> ears, sources;
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const Part& p = m.s.parts[k];
+        if (p.is == Is::Infrared) ears.push_back(static_cast<int>(k));
+        if (p.is == Is::Remote || (p.is == Is::Led && std::lround(p.get("colour")) == 6)) sources.push_back(static_cast<int>(k));
+    }
+    if (ears.empty() && !sources.empty() && m.part(sources[0]).is == Is::Remote)
+        w.add(Finding::Note, m.part(sources[0]).id, "Nobody hears " + m.part(sources[0]).name + ": there is no infrared receiver here.", "It is among the modules on the shelf: OUT leads to a pin of a computer, VCC and GND to its supply.");
+    if (sources.empty() && !ears.empty())
+        w.add(Finding::Note, m.part(ears[0]).id, "Nothing here sends light to " + m.part(ears[0]).name + ".", "A remote control does, or an LED with the colour \"infrared\" that a program lets flicker.");
+    // Who listens at a pin of his? (A program in machine code does not tell.)
+    struct Ear {
+        int         computer, pin;
+        const Part* part;
+    };
+    std::vector<Ear> wired;
+    for (int i : ears) {
+        const int out = m.part(i).kind().pin("OUT");
+        if (m.loose(i, out)) continue;
+        for (int net : m.reach(m.net(i, out)))
+            for (const Tap& t : m.on(net))
+                if (isBoard(m.part(t.part).is) && boardOf(m.part(t.part).is).pins[static_cast<size_t>(t.pin)].foot == Foot::Gpio) wired.push_back({t.part, t.pin, &m.part(i)});
+    }
+    const auto named = [&](int board, int pin) { return m.part(board).name + "." + boardOf(m.part(board).is).pins[static_cast<size_t>(pin)].name; };
+    for (int i : ears) {
+        const Part&   p = m.part(i);
+        const Device* d = l.device(i);
+        if (!d || d->burnt || d->seen(kLevel) < 0.5) continue;
+        // ---- 5 V at a computer that is made for 3.3 V
+        const double volts = l.volts(i, Rails(p).plus) - l.volts(i, Rails(p).minus);
+        for (const Ear& e : wired)
+            if (const Part& c = m.part(e.computer); e.part == &p && volts > boardOf(c.is).logic + 0.5) {
+                w.add(Finding::Warning, p.id, p.name + " lifts OUT to " + showValue(volts, "V", 2) + ". " + c.name + " is made for " + showValue(boardOf(c.is).logic, "V", 2) + ".",
+                      "So little current comes through its 30 k" + std::string(kOhmSign) + " that it often goes well, but the maker of the computer does not allow it. It runs with " + showValue(boardOf(c.is).logic, "V", 2) + " as well: connect its VCC there.");
+                break;
+            }
+        // ---- Light that it cannot use
+        const Part*       from = sources.size() == 1 ? &m.part(sources[0]) : nullptr;
+        const std::string what = from ? from->name : "An infrared LED", hertz = showValue(std::array<double, 6>{30e3, 33e3, 36e3, 38e3, 40e3, 56e3}[static_cast<size_t>(std::clamp(std::lround(p.get("carrier")), 0l, 5l))], "Hz", 2);
+        if (d->seen(kGlow) > 0.5)
+            w.add(Finding::Warning, p.id, what + " shines steadily, and " + p.name + " ignores that.",
+                  "It hears only light that flickers, " + hertz + ", in flashes with pauses between them. A library does that (IrSender in an Arduino, ir_tx in MicroPython), or tone(pin, 38000) for a moment.");
+        else if (d->seen(kDeaf) > 0.5)
+            w.add(Finding::Warning, p.id, what + " never pauses, and so " + p.name + " ignores it, as it does with lamps.", "A flash may last some 70 periods, and a pause has to follow that is at least as long. Let the light come and go, as a remote control does.");
+        else if (const double comes = d->seen(kFlicker); comes > 0.0)
+            w.add(Finding::Warning, p.id, what + " flickers at " + showValue(comes, "Hz", 2) + ", and " + p.name + " hears only " + hertz + ".",
+                  "What analogWrite() makes comes and goes 490 or 980 times a second, which is far too slow. A library sends flashes of the right frequency (IrSender in an Arduino, ir_tx in MicroPython), and tone(pin, 38000) does it for a test.");
+        else if (const double share = d->seen(kFaint); share > 0.0) {
+            std::string why;
+            if (from && from->is == Is::Remote) why = from->name + " is " + showValue(from->get("metres"), "m", 2, true) + " away. It reaches 10 m in the dark, 4 m in daylight, and less if " + p.name + " is made for another frequency than that of its light. ";
+            else why = "An LED gives more light with more current: a transistor can give it 100 mA. And its light has to flicker at the frequency that " + p.name + " is made for, " + hertz + ". ";
+            w.add(Finding::Warning, p.id, "The light at " + p.name + " is too weak: " + std::to_string(std::max(1l, std::lround(100.0 * share))) + " % of what it needs.", why + "The less daylight falls on it, the weaker a light may be.");
+        }
+    }
+    // ---- What the programs make of it
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int       i = static_cast<int>(k);
+        const Part&     p = m.part(i);
+        const Computer* c = l.computer(i);
+        if (!c || !c->on() || c->program().over() || l.time() < 0.5) continue;
+        const std::vector<RayUse> uses = c->program().rays();
+        const bool                pi   = boardOf(p.is).language == Language::Python;
+        const auto                ours = [&](int gpio) { return std::find_if(wired.begin(), wired.end(), [&](const Ear& e) { return e.computer == i && boardOf(p.is).pins[static_cast<size_t>(e.pin)].gpio == gpio; }); };
+        const auto                mine = std::find_if(wired.begin(), wired.end(), [i](const Ear& e) { return e.computer == i; });
+        if (uses.empty()) {
+            if (mine == wired.end()) continue;
+            const std::string& text = p.text;
+            if (pi && (text.find("evdev") != std::string::npos || text.find("ir-keytable") != std::string::npos || text.find("ir-ctl") != std::string::npos))
+                w.add(Finding::Warning, p.id, "The system of " + p.name + " does not know of " + mine->part->name + ".",
+                      "It needs a file config.txt with the line dtoverlay=gpio-ir,gpio_pin=" + std::to_string(boardOf(p.is).pins[static_cast<size_t>(mine->pin)].gpio) + ". (\"+ File\" above the program makes one. A real one reads /boot/firmware/config.txt when it starts.)");
+            continue;
+        }
+        for (const RayUse& u : uses) {
+            if (ours(u.pin) == wired.end()) {
+                if (mine == wired.end() || std::any_of(uses.begin(), uses.end(), [&](const RayUse& o) { return ours(o.pin) != wired.end(); })) continue;
+                const std::vector<HeaderPin>& feet  = boardOf(p.is).pins;  // (nothing need be at that pin)
+                const auto                    there = std::find_if(feet.begin(), feet.end(), [&](const HeaderPin& h) { return h.gpio == u.pin && u.pin >= 0; });
+                const std::string             at    = there != feet.end() ? named(i, static_cast<int>(there - feet.begin())) : p.name + " pin " + std::to_string(u.pin);
+                w.add(Finding::Warning, p.id, (pi ? "The system of " + p.name + " listens at GPIO" + std::to_string(u.pin) : "The program listens at " + at) + ", but OUT of " + mine->part->name + " leads to " + named(i, mine->pin) + ".",
+                      pi ? "Change gpio_pin in config.txt, or the wire." : "Change the number in the program, or the wire.");
+                continue;
+            }
+            if (u.taken)
+                w.add(Finding::Warning, p.id, std::string(u.taken == 1 ? "tone()" : "analogWrite() at pin " + std::to_string(u.taken)) + " has taken the timer with which " + p.name + " measures the flashes.",
+                      u.taken == 1 ? "An Uno has only one that both can use, timer 2. Call IrReceiver.restartTimer() when the tone is over." : "An Uno makes the pulses of its pins 3 and 11 with the same timer 2. Take 5, 6, 9 or 10 for them.");
+            else if (u.waits >= 0.0 && l.time() - u.waits > 0.4 && u.lost > 10)
+                w.add(Finding::Warning, p.id, u.read ? p.name + " has read one message, and hears no other since." : "Messages come, but the program of " + p.name + " does not fetch them.",
+                      u.read ? "After each one the program has to call resume(): only then the library listens again." : "The library keeps one until decode() fetches it, and what comes meanwhile is lost. Does a delay() keep loop() from looking?");
+            if (!u.refused.empty()) {
+                std::string cure = "Take the class for it, from ir_rx.nec, ir_rx.sony or ir_rx.philips.";
+                if (pi) cure = "Switch its language on: ir-keytable -p " + std::string(u.refused == "RC5" ? "rc-5" : u.refused.compare(0, 3, "RC6") == 0 ? "rc-6" : u.refused.compare(0, 4, "Sony") == 0 ? "sony" : "nec") + ", or a table of keys that names it.";
+                else if (boardOf(p.is).language != Language::MicroPython || p.get("language") > 0.5) cure = "The program only asks for others. Leave out its #define DECODE_... lines, or add the one for this language.";
+                w.add(Finding::Warning, p.id, "The last message was " + u.refused + ", which the program of " + p.name + " does not take.", cure);
+            } else if (!u.nameless.empty() && p.text.find("KEY") != std::string::npos) {
+                w.add(Finding::Note, p.id, p.name + " heard the key " + u.nameless + ", and no table says which one that is.",
+                      "So programs that wait for keys get none. A line such as " + u.nameless + " = \"KEY_1\" in a file tells it, which ir-keytable -w loads.");
+            }
+        }
     }
 }
 
@@ -1721,7 +1827,7 @@ std::vector<Finding> review(const Live& l) {
     drawing(m, w);
     cameras(m, w);
     buses(m, w);
-    if (l.error().empty() || l.time() > 0.0) modules(m, w), letters(m, w), controls(m, w), talks(m, w), radios(m, w);
+    if (l.error().empty() || l.time() > 0.0) modules(m, w), letters(m, w), controls(m, w), rays(m, w), talks(m, w), radios(m, w);
     std::stable_sort(w.all.begin(), w.all.end(), [](const Finding& a, const Finding& b) { return a.level > b.level; });
     return std::move(w.all);
 }

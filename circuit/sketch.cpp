@@ -48,7 +48,8 @@ struct Macro {
     bool                     takes = false, rest = false;  // its last name stands for all that are left: (what, ...)
     std::vector<std::string> names;
     std::vector<Token>       body;
-    const Book*              book = nullptr;  // the library that defines it
+    const Book*              book  = nullptr;  // the library that defines it
+    bool                     meant = false;    // a library asks for it (#ifdef): what the sketch says there counts in its header, too
 };
 
 bool isLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
@@ -369,6 +370,12 @@ private:
         };
         const std::string what = word();
         const bool        none = dead(live);
+        if (book && (what == "ifdef" || what == "ifndef" || what == "if" || what == "elif"))
+            for (size_t k = i; k < d.size(); ++k) {
+                std::string w;
+                while (k < d.size() && (isLetter(d[k]) || isDigit(d[k]))) w += d[k++];
+                if (const auto it = macros_.find(w); it != macros_.end()) it->second.meant = true;
+            }
         if (what == "ifdef" || what == "ifndef" || what == "if") {
             live.push_back(none ? 2 : (what == "if" ? holds(d.substr(i), line) : (macros_.count(word()) > 0) == (what == "ifdef")) ? 1 : 0);
             return;
@@ -434,7 +441,7 @@ private:
     }
     void include(const std::string& name, int line, std::vector<Token>& out) {
         static const std::set<std::string> kPlain = {"Arduino.h", "Servo.h", "ESP32Servo.h", "math.h", "stdint.h", "stdlib.h", "string.h", "stdio.h", "stdbool.h", "stddef.h", "inttypes.h", "ctype.h",
-                                                     "avr/pgmspace.h", "pgmspace.h", "avr/interrupt.h", "util/delay.h", "avr/power.h", "avr/io.h", "avr/wdt.h", "limits.h", "float.h", "assert.h",
+                                                     "avr/pgmspace.h", "pgmspace.h", "avr/interrupt.h", "util/delay.h", "avr/power.h", "avr/io.h", "avr/wdt.h", "limits.h", "float.h",
                                                      "cmath", "cstdint", "cstdlib", "cstring", "climits", "cfloat", "algorithm", "functional", "vector", "utility", "WString.h", "cstdio", "cctype", "cstddef", "esp_timer.h",
                                                      "esp32-hal-timer.h", "esp32-hal-psram.h", "esp32-hal-cam.h", "esp_heap_caps.h", "freertos/FreeRTOS.h", "freertos/task.h", "freertos/semphr.h", "freertos/event_groups.h", "freertos/timers.h", "driver/ledc.h", "pico/stdlib.h",
                                                      "sdkconfig.h", "esp_log.h", "esp32-hal-log.h", "esp32-hal.h", "esp_idf_version.h", "esp_event.h"};
@@ -526,7 +533,7 @@ private:
                 return ++i, v;
             }
             if (t[i].kind == Tok::Whole || t[i].kind == Tok::Char) return t[i++].whole;
-            if (t[i].kind == Tok::Name) return ++i, 0;  // (what is not defined counts as 0)
+            if (t[i].kind == Tok::Name) return t[i++].text == "true";  // (what is not defined counts as 0)
             throw Oops{t[i].line, "this #if is not finished"};
         }
         long long a = reckon(t, i, least + 1);
@@ -653,7 +660,7 @@ private:
                 out.push_back(t);
                 continue;
             }
-            if (it == macros_.end() || (in[i].book && !it->second.book) || (it->second.takes && !(i + 1 < in.size() && in[i + 1].text == "(" && in[i + 1].kind == Tok::Sign))) {
+            if (it == macros_.end() || (in[i].book && !it->second.book && !it->second.meant) || (it->second.takes && !(i + 1 < in.size() && in[i + 1].text == "(" && in[i + 1].kind == Tok::Sign))) {
                 if (in[i].kind == Tok::Text && !out.empty() && out.back().kind == Tok::Text) out.back().text += in[i].text;
                 else out.push_back(in[i]);
                 continue;
@@ -3263,6 +3270,7 @@ private:
     }
     void survey() {  // from here to the next end
         std::vector<Function> announced;
+        std::vector<std::pair<Function, std::string>> owed;
         while (now().kind != Tok::End) {
             if (take(";")) continue;
             const size_t from = i_;
@@ -3285,7 +3293,12 @@ private:
                 continue;
             }
             if (takeWord("extern")) {
-                if (now().book) {  // an object that a library has: Wire
+                if (now().book && isFunction()) {  // the sketch writes this one, and the library calls it
+                    const size_t k = i_;
+                    Function     f = head(nullptr);
+                    if (contents(f)) throw Oops{l, "extern before a function that is written here"};
+                    owed.emplace_back(std::move(f), now().book ? now().book->name : t_[k].book->name);
+                } else if (now().book) {  // an object that a library has: Wire
                     Symbol s;
                     s.where = Symbol::Global, s.type = type();
                     const std::string n = name();
@@ -3329,6 +3342,9 @@ private:
             }
             past(";");
         }
+        for (const auto& [f, book] : owed)
+            if (std::none_of(functions_.begin(), functions_.end(), [&f = f](const Function& g) { return alike(f, g); }))
+                throw Oops{1, book + " calls a function of the sketch, and it is missing: " + f.name + "() { ... }"};
         for (Function& a : announced)
             for (Function& f : functions_)
                 for (size_t i = 0; alike(a, f) && i < a.otherwise.size(); ++i)
@@ -4835,7 +4851,17 @@ private:
             ++i_;
             return step(unary(), up, true, l);
         }
-        if (take("&")) return place(unary(), l);
+        if (take("&")) {
+            // For a const that is known beforehand there is no variable: here is a place with its value.
+            const Symbol* known_ = now().kind == Tok::Name ? symbol(now().text) : nullptr;
+            if (!known_ || known_->where != Symbol::Constant || !known_->type.number()) return place(unary(), l);
+            Ptr own         = call(nBox, cVoid, l, list(number(known_->value, known_->type.base, l)));
+            own->type       = known_->type;
+            own->type.dims  = {-1};
+            own->type.fixed = true;
+            ++i_;
+            return own;
+        }
         if (take("*")) return pointed(unary(), l);
         if (takeWord("new")) {
             Type t = type();

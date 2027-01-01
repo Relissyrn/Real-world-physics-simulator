@@ -30,7 +30,7 @@ enum class Is {
     Pi5, Pi4, PiZero, Pico, PicoW, Uno, Nano, Esp32, EspCam,
     Oled, TextLcd, Climate, Motion, Lux, Clock, Volts16, Power, Dac12, Expander, Servos16, Memory,  // on an I²C bus
     Lcd16, Gps, Damp, Dallas, Tft, Matrix, Banner, Digits8, Digits4, Strip, Ring, Square, SdCard, Pendulum,  // on other wires
-    Keypad, Encoder, Joystick, Pir, GearStepper, Uln2003, Stepper, A4988,                           // for hands, for people who walk past, for steps
+    Keypad, Encoder, Joystick, Pir, Remote, Infrared, GearStepper, Uln2003, Stepper, A4988,         // for hands, for people who walk past, for light that says something, for steps
     Camera,                                                                                         // on a ribbon
     Router,                                                                                         // on nothing at all
     kCount

@@ -1510,7 +1510,7 @@ def _pil(image):
 
 
 # ---- Files and commands of the Raspberry Pi's Linux: the lab has them, not this computer ---------------------------------------------------
-_COMMANDS = frozenset("sudo vcgencmd hostname uname i2cdetect free df top cat clear shutdown poweroff halt reboot systemctl service raspi-config raspi-gpio pinctrl modprobe dtoverlay".split())
+_COMMANDS = frozenset("sudo vcgencmd hostname uname i2cdetect free df top cat clear shutdown poweroff halt reboot systemctl service raspi-config raspi-gpio pinctrl modprobe dtoverlay ir-keytable ir-ctl".split())
 _files = types.SimpleNamespace(open=io.open, listdir=os.listdir, exists=os.path.exists, isfile=os.path.isfile, isdir=os.path.isdir, system=os.system)
 
 

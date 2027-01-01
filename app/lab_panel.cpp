@@ -46,6 +46,8 @@ std::wstring shortName(ckt::Is is) {
         case ckt::Is::GearStepper: return L"28BYJ-48";
         case ckt::Is::Uln2003: return L"ULN2003";
         case ckt::Is::Pir: return L"PIR sensor";
+        case ckt::Is::Remote: return L"Remote";
+        case ckt::Is::Infrared: return L"IR receiver";
         case ckt::Is::Stepper: return L"Stepper";
         case ckt::Is::A4988: return L"A4988";
         default: return fromUtf8(ckt::kindOf(is).name);

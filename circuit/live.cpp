@@ -511,13 +511,13 @@ double          Live::volts(int part, int pin) const {
 }
 double Live::amps(int part, int pin) const { return deviceOf(part) < 0 ? 0.0 : engine_->amps(deviceOf(part), pin); }
 double Live::across(int part) const {
-    if (deviceOf(part) < 0) return 0.0;
+    if (deviceOf(part) < 0 || sheet_.parts[static_cast<size_t>(part)].kind().pins.empty()) return 0.0;  // (a remote control has none)
     int a, b;
     mainPins(sheet_.parts[static_cast<size_t>(part)], a, b);
     return volts(part, a) - volts(part, b);
 }
 double Live::through(int part) const {
-    if (deviceOf(part) < 0) return 0.0;
+    if (deviceOf(part) < 0 || sheet_.parts[static_cast<size_t>(part)].kind().pins.empty()) return 0.0;
     const Is is = sheet_.parts[static_cast<size_t>(part)].is;
     int      a, b;
     mainPins(sheet_.parts[static_cast<size_t>(part)], a, b);

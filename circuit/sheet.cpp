@@ -572,7 +572,7 @@ int bottomOf(const Part& p) {
     switch (p.is) {
         case Is::Battery: case Is::Supply: case Is::Sine: case Is::Generator: case Is::Solar: case Is::CurrentSource: return 1;
         case Is::Timer: return 0;
-        case Is::Regulator: return 1;
+        case Is::Regulator: case Is::Infrared: return 1;
         case Is::Bridge: return 6;
         case Is::Adc: return 15;
         case Is::Servo: return 2;

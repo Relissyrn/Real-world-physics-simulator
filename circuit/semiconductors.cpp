@@ -13,6 +13,7 @@
 //              and the body diode.
 //  All of them warm up, and their curves move with the temperature.
 // =============================================================================
+#include "bus.hpp"
 #include "devices.hpp"
 #include "light.hpp"
 
@@ -85,6 +86,8 @@ struct Breakdown {
 
 // ---- Diodes ------------------------------------------------------------------------------------------------------
 class Diode : public Device {
+    static constexpr int kInfrared = 6;  // as a colour
+
 public:
     explicit Diode(const Part& p) : is_(p.is) { curved = true; }
     void set(const Part& p) override {
@@ -128,6 +131,12 @@ public:
         body_.set(inner, cool - inner, 0.02 / inner, 40.0 / cool);
         warm(), j_.follow(flowed);
     }
+    bool fits(const Part& p) const override { return is_ != Is::Led || (p.get("colour") > 5.5) == (colour_ == kInfrared); }  // (only then it is among those that receivers see)
+    void join(Hub& hub) override {
+        if (is_ == Is::Led && colour_ == kInfrared) hub.lamps.push_back(this);
+    }
+    // (TSAL6200 and its like: 60 mW/sr at 100 mA)
+    double beams(const double* x, const int* row) const override { return burnt ? 0.0 : 0.6 * std::max(0.0, (x[row[0]] - x[row[2]]) / std::max(1e-4, rs_)); }
     void suit(double* x) const override {
         if (!burnt && j_.past(x[2] - x[1])) x[2] = x[1] + j_.least();
     }
