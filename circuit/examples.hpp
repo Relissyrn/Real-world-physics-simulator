@@ -18,7 +18,8 @@ struct Example {
     const char* brings = nullptr;  // a file from the program's own folder that its computer needs
 };
 const std::vector<Example>& examples();
-const std::vector<Example>& controlExamples();  // the last groups of them
+const std::vector<Example>& lightExamples();  // the last groups of them
+const std::vector<Example>& controlExamples();
 const std::vector<Example>& softwareExamples();
 const std::vector<Example>& networkExamples();
 const std::vector<Example>& wifiExamples();

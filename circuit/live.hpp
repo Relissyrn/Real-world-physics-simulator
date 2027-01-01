@@ -92,6 +92,7 @@ struct Limit {
     const char* unit = "";
     double      lasting = 0.0;                         // on average, over about the scope's window; right after the start it counts what was before as nothing
     double      mean = 0.0;                            // on average since the start, then over about the scope's window
+    bool        slow = false;                          // it harms by what it is on average, as heat does; a voltage harms at once
 };
 
 class Live {
@@ -158,13 +159,15 @@ public:
     double         wireAmps(int wire) const { return static_cast<size_t>(wire) < flows_.size() ? flows_[static_cast<size_t>(wire)] : 0.0; }  // from its first corner to its last
     double         wireVolts(int wire, bool end) const;
     // What an eye sees: the means over the last run(), that is over the time of one picture. (Looked at just once in each
-    // picture, mains voltage and PWM would flicker.)
+    // picture, mains voltage and PWM would flicker.) Light it goes on seeing for a moment after it has gone.
     struct NetLook {
         double above = 0.0, below = 0.0, peak = 0.0;  // V: the mean of what is above ground and of what is below it, both counted as positive; the farthest from ground
     };
     NetLook          seenNet(int n) const;
     double         seenAmps(int part, int pin) const { return deviceOf(part) < 0 ? 0.0 : seenAt(deviceOf(part), pin); }
+    void           persistence(double seconds) { persists_ = seconds; }  // how long it does (in the circuit's time). 0: the mean over the last run() alone
     double         seenLight(int part) const;         // of an LED or a lamp: Seen's kGlow
+    double         seenColour(int part, int colour) const;  // of an RGB LED: Seen's kRed (0), kGreen (1) and kBlue (2)
     std::vector<Limit> limits(int part) const;
     double         strain(int part) const;            // V: at a transistor's gate, or at its base in reverse
     // Of a computer's pin: the highest voltage so far, against its ground, and the current that its protection diode had to take.
@@ -209,6 +212,9 @@ private:
         double weight = 0.0;                                                 // of the means so far, and their sums: see means()
         Means  sum;
         Gauge  gauge;
+        struct Flow {
+            double now = 0.0, most = 0.0, mean = 0.0;
+        } colours[3];                                                        // of an RGB LED: as now, amps and flow
         struct Pin {
             float volts = 0.0f, clamp = 0.0f, flow = 0.0f, load = 0.0f;
         };
@@ -229,13 +235,17 @@ private:
     };
     struct Eye {
         std::vector<int>    first;                      // of each device: where its terminals begin in 'amps'
-        std::vector<double> above, below, amps, light;  // by net, by net, by terminal, by device
-        std::vector<double> sums[4];                    // of them, times seconds
+        std::vector<int>    mixers;                     // the devices whose light has a colour that changes
+        std::vector<double> above, below, amps, light, colours;  // by net, by net, by terminal, by device; three for each of the mixers
+        std::vector<double> sums[5];                    // of them, times seconds
+        std::vector<double> early[2];                   // of light and of colours: the first of two stages in which they come and go
         std::vector<double> peak, peakNow;              // by net
         double              time = 0.0;
+        bool                past = false;               // light and colours are from before a change: what shines now counts until time goes on
         void begin(const Engine& e);
         void add(const Engine& e);
-        void end();
+        void end(double persists);
+        void renew();                                   // a value of the circuit has changed
     };
     struct Books {  // the energy's, by device of the engine
         std::vector<char>   source;
@@ -289,7 +299,7 @@ private:
     std::set<int>               sparks_;       // nets that a spark has jumped off, and that this has been told of
     std::vector<Channel>          channels_ = std::vector<Channel>(Record::kMost);
     std::vector<Event>          events_;
-    double                      window_ = 0.02, gate_ = 0.5;
+    double                      window_ = 0.02, gate_ = 0.5, persists_ = 0.0;
     double                      shown_[Record::kMost] = {};  // see sample()
     std::string                 none_;
 };

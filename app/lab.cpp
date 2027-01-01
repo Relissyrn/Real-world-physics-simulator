@@ -295,7 +295,7 @@ void Lab::frame(double dt) {
     }
     if (!held()) built();
     const bool runs = !paused_ && !gallery_ && live_.error().empty();  // (behind the gallery nobody sees it)
-    live_.gate(0.5 * speed_);  // (meters settle within half a second of yours)
+    live_.gate(0.5 * speed_), live_.persistence(0.03 * speed_);  // (meters settle within half a second of yours; so long an eye sees what has gone)
     if (runs) {
         const double want = std::min(dt, 0.1) * speed_;
         if (!live_.engine() || live_.engine()->count() == 0) pace_ = 1.0;  // (nothing to calculate, nothing to be late with)
@@ -337,7 +337,7 @@ void Lab::frame(double dt) {
         if (!tick_) continue;
         double worst = 0.0;
         for (const ckt::Limit& l : live_.limits(static_cast<int>(i)))
-            if (l.allowed > 0.0) worst = std::max(worst, (std::strcmp(l.what, "Heat") == 0 || std::strcmp(l.what, "Current") == 0 ? l.lasting : l.now) / l.allowed);
+            if (l.allowed > 0.0) worst = std::max(worst, (l.slow ? l.lasting : l.now) / l.allowed);
         stress_[p.id] = static_cast<float>(worst);
     }
     if (tick_ || !runs) balance_ = live_.balance();

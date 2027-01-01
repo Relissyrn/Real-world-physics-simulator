@@ -2,11 +2,14 @@
 // part is doing at the moment - a lever that closes, a shaft that turns, an LED that glows - and the mini-computers as boards.
 #include "lab_pen.hpp"
 
+#include "../circuit/light.hpp"
+
 namespace dpapp {
 
 namespace {
 
 constexpr uint32_t kLedColours[7] = {0xFF4A3D, 0xFF8A2B, 0xFFD233, 0x35DE68, 0x4B7BFF, 0xF2F6FF, 0xA86A86};  // the last one: infrared
+constexpr uint32_t kThree[3]      = {kLedColours[0], kLedColours[3], kLedColours[4]};                        // the crystals of an RGB LED
 constexpr uint32_t kMetals[4]     = {0xC77B45, 0xB4BBC4, 0x80868E, 0xDADFE5};                                // copper, aluminium, iron, silver
 
 struct BoardLook {
@@ -25,6 +28,23 @@ BoardLook lookOf(ckt::Is is) {
         case ckt::Is::EspCam: return {0x1E2227, L"ESP32", -1.7f, 1.35f};
         default: return {0x23272E, L"ESP32", -3.4f, 3.4f};
     }
+}
+
+// The eye sees four times the light as about twice as bright.
+double eyeSees(double light) { return std::pow(std::clamp(light, 0.0, 1.5), 0.45); }
+
+// What a mix of red, green and blue light looks like here. One alone has the colour that an LED of that kind has on the sheet, and what
+// all three have in common is white. (Light adds up; the numbers of a screen do not, before their curve is taken off.)
+uint32_t colourOf(const ckt::Mix& m) {
+    auto         linear = [](uint32_t rgb, int shift) { const double x = (rgb >> shift & 255) / 255.0; return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); };
+    const double own[3] = {m.red, m.green, m.blue}, white = std::min({m.red, m.green, m.blue});
+    double       sum[3] = {white, white, white};
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) sum[i] += (own[k] - white) * linear(kThree[k], 16 - 8 * i);
+    const double most = std::max({sum[0], sum[1], sum[2], 1e-9});
+    uint32_t     c    = 0;
+    for (double x : sum) x /= most, c = c << 8 | static_cast<uint32_t>(std::lround(255.0 * (x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1.0 / 2.4) - 0.055)));
+    return c;
 }
 
 }  // namespace
@@ -177,7 +197,7 @@ void Lab::drawBoard(const Pen& pen, const ckt::Part& p, int live, float alpha, b
 void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* only, bool tiny) {
     using ckt::Is;
     const ckt::Device* d     = live >= 0 ? live_.device(live) : nullptr;
-    const bool         burnt = d && d->burnt;
+    const bool         burnt = d && d->burnt && (p.is != Is::Rgb || d->seen(ckt::kLost) > 6.5);  // (of an RGB LED one crystal may be gone, and the others shine)
     Pen                pen{*this, a_, p, only ? *only : hex(burnt ? theme::kFaint : theme::kText, 0.94f), hex(theme::light ? 0xFFFFFF : 0x121820), alpha, only != nullptr, tiny};
     pen.ink.a *= alpha, pen.face.a *= alpha;
     if (const auto hot = stress_.find(p.id); live >= 0 && hot != stress_.end() && hot->second > 0.7f && !burnt)  // near its limit: it shows
@@ -393,8 +413,7 @@ void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* on
             if (p.is == Is::Led) {
                 const int      which = std::clamp(static_cast<int>(p.get("colour")), 0, 6);
                 const uint32_t rgb   = kLedColours[which];
-                // The eye sees four times the light as about twice as bright.
-                const double how = burnt || live < 0 ? 0.0 : std::pow(std::clamp(live_.seenLight(live), 0.0, 1.5), 0.45) * (which == 6 ? 0.25 : 1.0);
+                const double   how   = burnt || live < 0 ? 0.0 : eyeSees(live_.seenLight(live)) * (which == 6 ? 0.25 : 1.0);
                 pen.light(0.0f, 0.0f, 1.25f, rgb, how);
                 const Colour fill = only ? pen.face : mix(mix(pen.face, pen.shade(rgb), 0.16f), pen.shade(rgb), static_cast<float>(std::min(1.0, how)));
                 pen.shape({{-0.6f, -0.68f}, {-0.6f, 0.68f}, {0.6f, 0.0f}}, fill, pen.ink);
@@ -404,6 +423,35 @@ void Lab::drawSymbol(const ckt::Part& p, int live, float alpha, const Colour* on
             }
             if (p.is == Is::Zener) pen.way({{0.28f, -0.86f}, {0.6f, -0.68f}, {0.6f, 0.68f}, {0.92f, 0.86f}}, pen.ink, 2.2f);
             else pen.line(0.6f, -0.68f, 0.6f, 0.68f, pen.ink, 2.2f);
+            break;
+        }
+        case Is::Rgb: {
+            const bool anode = p.get("common") > 0.5, clear = p.get("lens") > 0.5;
+            const int  lost  = static_cast<int>(seen(ckt::kLost));
+            double     light[3], how[3], most = 0.0;
+            for (int k = 0; k < 3; ++k) light[k] = live < 0 ? 0.0 : live_.seenColour(live, k), how[k] = std::min(1.0, eyeSees(light[k])), most = std::max(most, how[k]);
+            const uint32_t mixed = colourOf(ckt::mixOf(light[0] * p.get("lr"), light[1] * p.get("lg"), light[2] * p.get("lb")));
+            // A milky housing glows in the colour that they mix; through a clear one each crystal is seen by itself.
+            pen.light(0.0f, 0.0f, 1.9f, mixed, clear ? 0.7 * most : most);
+            const Colour dark = clear ? pen.face : mix(pen.face, pen.shade(theme::light ? 0xAEB8C2 : 0x8792A0), 0.38f);
+            pen.box(-1.75f, -2.9f, 1.75f, 2.9f, 1.4f * kStep, only ? pen.face : mix(dark, pen.shade(mixed), static_cast<float>(clear ? 0.3 * most : most)), pen.ink);
+            const float tip = anode ? -0.6f : 0.5f, foot = anode ? 0.5f : -0.6f;
+            for (int k = 0; k < 3; ++k) {
+                const float  y    = 2.0f * static_cast<float>(k) - 2.0f;
+                const Colour fill = only ? pen.face : mix(mix(hex(theme::light ? 0xFFFFFF : 0x121820, alpha), pen.shade(kThree[k]), 0.35f), pen.shade(kThree[k]), static_cast<float>(how[k]));
+                pen.lead(k, {{-3.0f, y}, {-0.6f, y}});
+                if (p.get("board") > 0.0) pen.box(-2.62f, y - 0.24f, -1.92f, y + 0.24f, 1.0f, hex(theme::light ? 0xFFFFFF : 0x121820, alpha), pen.pin(k), 1.3f);
+                pen.line(0.5f, y, 1.2f, y, pen.pin(3), kLead);
+                if (clear) pen.light(0.0f, y, 0.55f, kThree[k], how[k]);
+                pen.shape({{foot, y - 0.62f}, {foot, y + 0.62f}, {tip, y}}, fill, pen.ink, 1.5f);
+                pen.line(tip, y - 0.62f, tip, y + 0.62f, pen.ink, 2.0f);
+                if (lost >> k & 1) pen.line(-0.62f, y - 0.6f, 0.58f, y + 0.6f, red, 2.2f), pen.line(-0.62f, y + 0.6f, 0.58f, y - 0.6f, red, 2.2f);
+                if (!tiny) pen.word(std::wstring(1, L"RGB"[k]), -2.55f, y - (p.get("board") > 0.0 ? 0.85f : 0.55f), kFontPin, pen.soft(0.7f));
+            }
+            pen.line(1.2f, -2.0f, 1.2f, 2.0f, pen.pin(3), kLead);
+            pen.lead(3, {{1.2f, 0.0f}, {3.0f, 0.0f}});
+            if (!tiny) pen.word(anode ? L"+" : L"\u2212", 2.45f, -0.5f, kFontSmall, pen.soft(0.8f));
+            pen.arrow(1.2f, -2.95f, 1.68f, -3.65f, pen.ink, kFine, 0.32f), pen.arrow(1.75f, -2.5f, 2.23f, -3.2f, pen.ink, kFine, 0.32f);
             break;
         }
         case Is::Npn:
@@ -619,7 +667,7 @@ void Lab::drawTile(ckt::Is is, const Box& r) {
     a_.dc_->SetTransform(D2D1::Matrix3x2F::Translation(-0.5f * (x0 + x1) * kStep, -0.5f * (y0 + y1) * kStep) * D2D1::Matrix3x2F::Scale(s, s) *
                          D2D1::Matrix3x2F::Translation(0.5f * (r.left + r.right), 0.5f * (r.top + r.bottom)) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was));
     const Colour ink = hex(theme::kText, 0.88f);
-    drawSymbol(p, -1, 1.0f, isCard(is) ? nullptr : &ink, true);
+    drawSymbol(p, -1, 1.0f, isCard(is) || is == ckt::Is::Rgb ? nullptr : &ink, true);
     a_.dc_->SetTransform(was);
 }
 

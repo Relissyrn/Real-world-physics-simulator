@@ -736,7 +736,7 @@ void Lab::drawMiniature(const ckt::Sheet& s, const Box& r) {
                 const ckt::Spot q = p.pin(static_cast<int>(i)), c = p.place(p.kind().pins[i].x > 0 ? 6 : -6, p.kind().pins[i].y);
                 if (ends.count(q)) a_.line({static_cast<float>(q.x) * kStep, static_cast<float>(q.y) * kStep}, {static_cast<float>(c.x) * kStep, static_cast<float>(c.y) * kStep}, hex(theme::kAccent, 0.85f), 1.8f * thick_, a_.roundStroke_);
             }
-        drawSymbol(p, -1, 1.0f, isCard(p.is) || p.is == ckt::Is::Led || p.is == ckt::Is::Solar ? nullptr : &ink, true);
+        drawSymbol(p, -1, 1.0f, isCard(p.is) || p.is == ckt::Is::Led || p.is == ckt::Is::Rgb || p.is == ckt::Is::Solar ? nullptr : &ink, true);
     }
     thick_ = 1.0f;
     a_.dc_->SetTransform(was);

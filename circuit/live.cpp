@@ -277,6 +277,10 @@ void mainPins(const Part& p, int& a, int& b) {
         case Is::Uln2003: a = 5, b = 4; break;
         case Is::Stepper: a = 2, b = 3; break;
         case Is::A4988: a = 8, b = 9; break;
+        case Is::Rgb:  // in at red and out at the common leg, or the other way round
+            a = 0, b = 3;
+            if (p.get("common") > 0.5) std::swap(a, b);
+            break;
         default:
             if (isBoard(p.is)) {
                 const Board& k = boardOf(p.is);
@@ -464,6 +468,12 @@ void Live::sample() {
         p.flow  = p.flow * fade + (1.0 - fade) * p.now;
         const double u = across(part), a = through(part), power = watts(part), w = 1.0 - fade;
         p.gauge.add(engine_->time(), h, u, a, power, gate_ / static_cast<double>(Gauge::kPerGate));
+        if (sheet_.parts[i].is == Is::Rgb)
+            for (int c = 0; c < 3; ++c) {
+                Peak::Flow& q = p.colours[c];
+                q.now += (std::fabs(amps(part, c)) - q.now) * blur;
+                q.most = std::max(q.most, q.now), q.mean = q.mean * fade + w * q.now;
+            }
         p.weight       = p.weight * fade + w;
         p.sum.volts    = p.sum.volts * fade + w * u, p.sum.rmsVolts = p.sum.rmsVolts * fade + w * u * u;
         p.sum.amps     = p.sum.amps * fade + w * a, p.sum.rmsAmps = p.sum.rmsAmps * fade + w * a * a;
@@ -510,6 +520,7 @@ double Live::through(int part) const {
     mainPins(sheet_.parts[static_cast<size_t>(part)], a, b);
     if (isBoard(is) || is == Is::OpAmp || is == Is::Comparator || is == Is::Timer || is == Is::Regulator || is == Is::Bridge || is == Is::CurrentGain || is == Is::VoltageGain) return -amps(part, a);  // what its output gives
     if (is == Is::Battery || is == Is::Supply || is == Is::Sine || is == Is::Generator || is == Is::Solar || is == Is::CurrentSource) return -amps(part, a);  // what a source gives
+    if (is == Is::Rgb) return a == 3 ? amps(part, a) : -amps(part, b);  // of all three colours together
     return amps(part, a);
 }
 double Live::watts(int part) const { return deviceOf(part) < 0 ? 0.0 : engine_->watts(deviceOf(part)); }
@@ -549,20 +560,28 @@ std::vector<Limit> Live::limits(int part) const {
     auto        v = [&](const char* key) { return p.get(key); };
     const double a = std::fabs(through(part)), u = std::fabs(across(part)), heat = k.mean, whole = std::max(1e-9, k.weight);
     auto         volts = [&](double allowed) { r.push_back({"Voltage", u, k.volts, allowed, "V", u, u}); };
-    auto         amps  = [&](double allowed) { r.push_back({"Current", a, k.amps, allowed, "A", k.flow, k.weight > 0.0 ? k.flow / whole : a}); };
+    auto         amps  = [&](double allowed) { r.push_back({"Current", a, k.amps, allowed, "A", k.flow, k.weight > 0.0 ? k.flow / whole : a, true}); };
     auto         largest = [&](const char* what, int from, int to, double allowed) {  // of the currents at these pins
         double now = 0.0;
         for (int pin = from; pin < to; ++pin) now = std::max(now, std::fabs(this->amps(part, pin)));
         r.push_back({what, now, now, allowed, "A", now, now});
     };
     auto         warm  = [&](const char* what, double allowed) { r.push_back({what, d->celsius(), d->celsius(), allowed, kCelsius, d->celsius(), d->celsius()}); };
-    auto         power = [&](double allowed) { r.push_back({"Heat", heat, std::max(heat, k.most), allowed, "W", heat, k.weight > 0.0 ? heat / whole : d->heat()}); };
+    auto         power = [&](double allowed) { r.push_back({"Heat", heat, std::max(heat, k.most), allowed, "W", heat, k.weight > 0.0 ? heat / whole : d->heat(), true}); };
     switch (p.is) {
         case Is::Resistor: case Is::Pot: case Is::Speaker: power(v("watts")); break;
         case Is::Capacitor: case Is::Electrolytic: volts(v("volts")); break;
         case Is::Diode: amps(v("amps")); break;
         case Is::Zener: power(v("heat")); break;
         case Is::Led: amps(v("amps")); break;
+        case Is::Rgb:
+            for (int c = 0; c < 3; ++c) {
+                static const char* const kNames[3] = {"Red", "Green", "Blue"};
+                const Peak::Flow&        q         = k.colours[c];
+                const double             now       = std::fabs(this->amps(part, c));
+                r.push_back({kNames[c], now, q.most, v("amps"), "A", q.mean, k.weight > 0.0 ? q.mean / whole : now, true});
+            }
+            break;
         case Is::Npn: case Is::Pnp: case Is::Nmos: case Is::Pmos: {
             amps(v("amps")), volts(v("volts")), power(v("heat"));
             const bool   mos = p.is == Is::Nmos || p.is == Is::Pmos;
@@ -666,6 +685,7 @@ Part Live::real(const Part& p) const {
         case Is::Npn: case Is::Pnp: off("beta", 0.5); break;
         case Is::Nmos: case Is::Pmos: off("threshold", 0.25); break;
         case Is::Led: case Is::Zener: off("volts", 0.05); break;
+        case Is::Rgb: off("vr", 0.05), off("vg", 0.05), off("vb", 0.05), off("lr", 0.25), off("lg", 0.25), off("lb", 0.25); break;
         case Is::OpAmp: case Is::Comparator: q.put("offset", p.get("offset") * chance(dice, p.id, 1)); break;
         default: break;
     }
@@ -794,7 +814,11 @@ void Live::update(const Sheet& s) {
     }
     if (!same) build(engine_ != nullptr), touched = true;
     else if (touched) engine_->refresh();
-    if (touched) settleDown(), eye_ = Eye{}, books_ = Books{};
+    if (touched) {
+        settleDown(), books_ = Books{};
+        if (same) eye_.renew();
+        else eye_ = Eye{};
+    }
     weave();
     retrace();
     lookAround();
@@ -1038,7 +1062,7 @@ double Live::run(double seconds, double budget) {
         eye_.add(*engine_), books_.add(*engine_);
         if (n % often == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count() > budget) break;
     }
-    eye_.end(), books_.end(*engine_, window_);
+    eye_.end(persists_), books_.end(*engine_, window_);
     return engine_->time() - from;
 }
 
@@ -1050,6 +1074,10 @@ void Live::Eye::begin(const Engine& e) {
     for (std::vector<double>* v : {&sums[0], &sums[1], &peakNow}) v->assign(static_cast<size_t>(e.nets()) + 1, 0.0);
     sums[2].assign(static_cast<size_t>(first[devices]), 0.0);
     sums[3].assign(devices, 0.0);
+    mixers.clear();
+    for (size_t k = 0; k < devices; ++k)
+        if (e.device(static_cast<int>(k)).coloured()) mixers.push_back(static_cast<int>(k));
+    sums[4].assign(3 * mixers.size(), 0.0);
     time = 0.0;
 }
 void Live::Eye::add(const Engine& e) {
@@ -1064,16 +1092,34 @@ void Live::Eye::add(const Engine& e) {
         for (int i = first[k]; i < first[k + 1]; ++i) sums[2][static_cast<size_t>(i)] += h * e.amps(static_cast<int>(k), i - first[k]);
         sums[3][k] += h * e.device(static_cast<int>(k)).seen(kGlow);
     }
+    for (size_t k = 0; k < sums[4].size(); ++k) sums[4][k] += h * e.device(mixers[k / 3]).seen(static_cast<Seen>(kRed + static_cast<int>(k % 3)));
     time += h;
 }
-void Live::Eye::end() {
+void Live::Eye::end(double persists) {
     if (!(time > 0.0)) return;  // (nothing has happened: what was seen last still holds)
-    peak = peakNow;
-    std::vector<double>* const to[4] = {&above, &below, &amps, &light};
-    for (int i = 0; i < 4; ++i) {
+    peak = peakNow, past = false;
+    std::vector<double>* const to[3] = {&above, &below, &amps};
+    for (int i = 0; i < 3; ++i) {
         to[i]->resize(sums[i].size());
         for (size_t k = 0; k < sums[i].size(); ++k) (*to[i])[k] = sums[i][k] / time;
     }
+    // Light comes and goes in two stages, so that pulses which are too fast for an eye merge, whether a picture takes in two of them or a tenth of one.
+    const double fresh = persists > 0.0 ? 1.0 - std::exp(-time / persists) : 1.0;
+    for (int i = 0; i < 2; ++i) {
+        const std::vector<double>& s = sums[3 + i];
+        std::vector<double>&       a = early[i], &b = i ? colours : light;
+        const bool                 begins = a.size() != s.size();
+        a.resize(s.size()), b.resize(s.size());
+        for (size_t k = 0; k < s.size(); ++k) {
+            const double mean = s[k] / time;
+            a[k] = begins ? mean : a[k] + fresh * (mean - a[k]);
+            b[k] = begins ? mean : b[k] + fresh * (a[k] - b[k]);
+        }
+    }
+}
+void Live::Eye::renew() {
+    for (std::vector<double>* v : {&above, &below, &amps, &peak}) v->clear();
+    past = true;
 }
 Live::NetLook Live::seenNet(int n) const {
     const size_t i = static_cast<size_t>(n);
@@ -1125,7 +1171,14 @@ double Live::seenAt(int device, int pin) const {
 double Live::seenLight(int part) const {
     const int k = deviceOf(part);
     if (k < 0) return 0.0;
-    return static_cast<size_t>(k) < eye_.light.size() ? eye_.light[static_cast<size_t>(k)] : device(part)->seen(kGlow);
+    return !eye_.past && static_cast<size_t>(k) < eye_.light.size() ? eye_.light[static_cast<size_t>(k)] : device(part)->seen(kGlow);
+}
+double Live::seenColour(int part, int colour) const {
+    const int k = deviceOf(part);
+    if (k < 0) return 0.0;
+    for (size_t i = 0; !eye_.past && i < eye_.mixers.size() && 3 * i < eye_.colours.size(); ++i)
+        if (eye_.mixers[i] == k) return eye_.colours[3 * i + static_cast<size_t>(colour)];
+    return device(part)->seen(static_cast<Seen>(kRed + colour));
 }
 
 // ---- Currents in the wires ---------------------------------------------------------------------------------------------------

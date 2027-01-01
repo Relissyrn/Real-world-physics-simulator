@@ -386,21 +386,21 @@ it was left, and `E` or `Esc` goes back to it.
 
 ![The circuit lab: a Raspberry Pi 4 asks an A/D converter how warm a thermistor is. The scope shows the clock of its bus and the ten bits of the answer, 1001000110 = 582: 582/1023 of 3.3 V are the 1.88 V at the sensor](screenshot_lab.png)
 
-`G` shows 57 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
-amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, and 38 with
-mini-computers: a weather station, a clock, a spirit level, a ring of lights, a running text, a dial on a colour
-display, a GPS receiver, two computers that talk to each other, a lock with a code, a joystick that turns a head, a
-machine's axis, a sine out of machine code, a spectrum by NumPy, a camera and a network that read the digits you draw, a
-network that balances a double pendulum, a lamp that a web page switches, a thermostat of three boards that know nothing
-of each other. Each says what there is to see in it and what to try. The shelf has 103 kinds of parts, and 138 real
-components to choose for them:
+`G` shows 60 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
+amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, three knobs that mix
+any colour, and 40 with mini-computers: a weather station, a clock, a spirit level, a ring of lights, a rainbow from one
+LED, a running text, a dial on a colour display, a GPS receiver, two computers that talk to each other, a lock with a
+code, a joystick that turns a head, a machine's axis, a sine out of machine code, a spectrum by NumPy, a camera and a
+network that read the digits you draw, a network that balances a double pendulum, a lamp that a web page switches, a
+thermostat of three boards that know nothing of each other. Each says what there is to see in it and what to try. The
+shelf has 104 kinds of parts, and 141 real components to choose for them:
 
 | Shelf | Parts |
 |---|---|
 | Wiring | ground, labels (what has the same name is connected), notes, probes, voltmeters, ammeters |
 | Basics | resistors, capacitors, electrolytics, inductors, transformers, potentiometers, switches, push buttons, thermistors, light sensors, fuses, crystals |
 | Sources | batteries from a coin cell to a car's, a bench supply, mains and signal voltages, a function generator, a current source, solar panels, two ideal amplifiers |
-| Diodes | 1N4148, 1N4007, 1N5408, UF4007, 1N5819, BAT85, six Zener diodes, LEDs in seven colours |
+| Diodes | 1N4148, 1N4007, 1N5408, UF4007, 1N5819, BAT85, six Zener diodes, LEDs in seven colours, RGB LEDs (milky or clear, with a common cathode or anode, on a KY-016 board) |
 | Transistors | 2N3904, 2N3906, BC547B, BC557B, 2N2222A, BD139, BD140, TIP31C, TIP32C; the MOSFETs IRLZ44N, 2N7000, AO3400A, IRF540N, AO3401A, IRF9540N, BS250 |
 | Chips | op-amps (LM358, MCP6002, TL072, NE5532, LM741), a comparator, the 555, voltage regulators (7805, 7812, AMS1117-3.3, LM317, LP2950), logic gates and flip-flops (74HC, 74LVC, CD4000), motor drivers (DRV8833, L298N, L293D, TB6612FNG), an A/D converter (MCP3008) |
 | Computers | Raspberry Pi 5, 4 and Zero 2 W, Raspberry Pi Pico and Pico W, Arduino Uno and Nano, ESP32, ESP32-CAM, a Wi-Fi router |
@@ -416,9 +416,10 @@ round the other parts; if something new is joined all the same, a note says what
 one step to undo.
 
 **Seeing.** The colour of a wire is its voltage, and the dots on it run with its current. LEDs shine, lamps glow, motors
-turn, relays pull. Click a switch to turn it over, and hold a push button down. `V` writes the voltages and currents as
-numbers, and `M` shows the magnetic field of all the currents as if the circuit lay on the table. The part you pick
-shows its readings and how near it is to its limits.
+turn, relays pull. An RGB LED has the colour that its three crystals mix in the eye, also when a computer dims them with
+pulses, and the panel names it: "orange, 5 cd". Click a switch to turn it over, and hold a push button down. `V` writes
+the voltages and currents as numbers, and `M` shows the magnetic field of all the currents as if the circuit lay on the
+table. The part you pick shows its readings and how near it is to its limits.
 
 **Measuring.** The instruments under the sheet show whatever you put a probe on, and the voltage, current or power of any
 part:
@@ -446,6 +447,7 @@ A program is written as for the real board, with the libraries that people use t
 | I²C | `smbus2`, `busio` | `machine.I2C`, `SoftI2C` | `Wire` |
 | SPI | `spidev`, `busio` | `machine.SPI`, `SoftSPI` | `SPI` |
 | Serial ports | `serial` | `machine.UART` | `Serial`, `Serial1`, `Serial2`, `SoftwareSerial` |
+| RGB LEDs, colours | `RGBLED` of `gpiozero`, `colorzero`, `adafruit_rgbled` | `RGBLED` of `picozero` | `RGBLed` |
 | One wire, light strips | `adafruit_dht`, `w1thermsensor`, `neopixel`, `rpi_ws281x` | `dht`, `onewire`, `ds18x20`, `neopixel` | `DHT`, `OneWire`, `DallasTemperature`, `Adafruit_NeoPixel` |
 | Displays | `luma.oled`, `luma.lcd`, `luma.led_matrix`, `adafruit_ssd1306`, `RPLCD`, `PIL` | `ssd1306`, `ST7735`, `max7219`, `tm1637`, `pico_i2c_lcd`, `framebuf` | `Adafruit_SSD1306`, `Adafruit_ST7735`, `LiquidCrystal_I2C`, `LedControl`, `MD_Parola`, `TM1637Display` |
 | Sensors, clocks … | Adafruit's CircuitPython libraries, `bme280`, `mpu6050`, `ina219`, `pynmea2` … | `bme280`, `imu`, `ds3231`, `ads1x15`, `micropyGPS` … | `Adafruit_BME280`, `MPU6050_light`, `RTClib`, `Adafruit_ADS1X15`, `TinyGPS++` … |
@@ -1024,6 +1026,11 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
   their data sheets.
 * **Heat.** What a part takes and does not store or pass on warms it, and its values move with its temperature. Above
   what it stands, it burns out.
+* **RGB LEDs.** Each of the three crystals has a junction, a contact that gives way as the current grows, and a thin wire,
+  fitted to the curves in a maker's data sheet. They warm each other through the housing, and each burns out by itself. What
+  colour they give together follows from their wavelengths, how bright each of them is, and how the eye weighs each
+  wavelength (CIE 1931). The sheet shows it as nearly as a screen can. An eye goes on seeing for a moment what has gone: so
+  the pulses of a computer merge into steady light, unless you slow time down to look at them.
 * **Stepper motors.** A winding has its resistance, its inductance and the voltage that the turning rotor makes in it, and
   its current pulls the rotor by the sine of the angle between them, which goes round 50 times in a turn of a NEMA 17. The
   rotor has its inertia, some friction and, in a 28BYJ-48, a gear. Steps, holding torque, resonance and lost steps follow from
@@ -1079,7 +1086,7 @@ These are the latest results:
 |---|---|---|
 | Ohm, Kirchhoff | a cube and an endless ladder of resistors | 833.3333 Ω (5/6 of 1 kΩ) and 1.6180350 Ω (the golden ratio, 1.6180340) |
 | Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 0.05 µA, and what all parts take within 0.2 µW, for each ampere and watt where there are more |
-| Conservation of energy | the 261 parts of the 57 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.48 %; the whole circuit within 0.01 % |
+| Conservation of energy | the 278 parts of the 60 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.48 %; the whole circuit within 0.01 % |
 | Q = CU, U = L dI/dt | a capacitor charges; a coil, a capacitor and a resistor ring down | within 0.0003 V of 5 V; 25.01 µJ given = 12.52 µJ of heat + 12.51 µJ in the fields |
 | Faraday's induction | a transformer 10 : 1; a coil with 49 mJ in its field is cut off | 10.0000 : 1, and 8 Ω behind it look like 799.9 Ω; the coil makes a spark at 8 kV, or 11.9 V with a diode |
 | Biot and Savart | the field in the middle of a square of wire, 10 cm wide, at 1 A | 11.3137 µT (exact: 11.3137) |
@@ -1091,6 +1098,7 @@ These are the latest results:
 | Transistors | a differential pair, an amplifier, a MOSFET | within 0.0007 of tanh; gain 40.6 (g·R: 40.7); the square law within 0.00 %, 59.8 mV per tenfold below the threshold |
 | Johnson and Nyquist | the noise of a resistor beside a capacitor | 4.06 nV/√Hz for 1 kΩ, as √(4kTR); 2.029 µV in all, as √(kT/C) |
 | Frequency response | an RC filter; a resonant circuit from 100 Hz to 10 MHz | 0.707106 and −45.0000° at the corner; within 0.0003 of R/(R + jωL + 1/jωC) |
+| RGB LED | the curves from 1 to 29 mA and the temperature coefficients in Kingbright's sheets; three currents and one leg for all; sweep, frequency response and noise against the slope of its curve; 2000 mixes of its light against the spectra of its crystals; pulses for 10, 50 and 100 % of the time, and how much they flicker; the same colour from five libraries | 9 mV (red), 35 mV (green) and 23 mV (blue) off at most, −2.00, −3.00 and −3.00 mV/K; the common leg carries the sum; 10⁻⁷ dB and 0.001 %; within 0.0002 of the eye's numbers; 10, 50 and 100 % of the light; 100 pulses a second look steady within 1.6 %; 94 examples from the documentation of `colorzero` give what it says there |
 | Motors | speed, starting current, run-up, load | 9600 rpm, 1.47 A, 28 ms, 5628 rpm at 3 mN·m, as in the formulas |
 | Stepper motors | a 28BYJ-48 with its ULN2003 board, a NEMA 17 with an A4988: their steps, their currents, how fast they start and what they can carry | 510 steps of the small one turn its shaft by 90.09° (2038 for a turn, as its gear says); it keeps up or loses steps at 10 of 10 rates and loads as its data sheet has them; the A4988's currents keep to its table within 1.8 mA at 258 places; the NEMA 17 swings about a step at 196 Hz, and a mass at such a spring at 198; what the supply gives is heat and moving mass within 0.24 % |
 | Heat | a lamp, a fuse, a resistor | the cold filament takes 14 times its current; a 1 A fuse melts after 26.6 ms at 3 A; 2.5 W burn a ¼ W resistor in 1.9 s |
@@ -1111,12 +1119,12 @@ These are the latest results:
 | NumPy, Pillow, OpenCV | programs whose every line was printed by the real ones | 468, 208 and 1,412 lines as there: numbers, shapes, pictures dot by dot, messages for mistakes |
 | Cameras | sizes, times, exposure, colours and focus; a digit on the sheet; the pendulum seen through a Raspberry Pi's camera by OpenCV | the angle found in the pictures is that of the arm, within 0.4° on average and 1.1° at worst |
 | Double pendulum | its energy, an arm held by a motor, three computers that read its angles; `policy.onnx` on a Raspberry Pi 5 | energy within 0.01 %; 2 V hold the arm at 29.79° (by hand: 29.79°); it stands on its head after about 1 s and stays there |
-| Libraries | 121 for sketches, 61 of MicroPython, 183 of Python | none minds another one, whichever comes first |
+| Libraries | 122 for sketches, 61 of MicroPython, 185 of Python | none minds another one, whichever comes first |
 | What the boards do themselves | an Uno's port registers, eleven ways to dim, tasks, timers, interrupts that come at the same moment, second cores, restarts and watchdogs, `rand()`, the converters' ranges | registers change their pins at the same moment, as the data sheet says; frequencies and duties within 0.04 %; everything else at its time and with its numbers |
 | An ESP32's tasks | two cores, priorities, locks, queues, event groups, notifications, timers, interrupts over wires, on an Uno too | two sums on two cores take half the time; what is added without a lock gets lost, with one it does not; a task wakes within 60 µs of an edge; who never pauses is started again after 5 s |
 | Sleep | deep and light, ended by a time, a button or one of two pins; a supply that fails; a slower processor | a DevKit takes 59 mA at 240 MHz, 30 mA at 80 MHz and 9 mA asleep; reasons, clock and lasting memory are right, and a held pin keeps its 3.3 V |
 | Size | 1000 transistors at one supply; programs that ask for ever more memory, depth or time | each transistor within 7·10⁻⁹ V of one alone; 53 of 53 programs end with a message, and the simulator goes on |
-| Ready circuits | 112 values in 45 circuits; the six with Wi-Fi, while their buttons are pressed, their knobs turned and their pages asked; 49 values in the six with keys, knobs and motors, worked as their texts say | as the textbook formulas give them, within the tolerance of each; and what stands on the displays, read from their pictures, is what there is to measure |
+| Ready circuits | 112 values in 45 circuits; the six with Wi-Fi, while their buttons are pressed, their knobs turned and their pages asked; 49 values in the six with keys, knobs and motors and 29 in the three with an RGB LED, worked as their texts say | as the textbook formulas give them, within the tolerance of each; and what stands on the displays, read from their pictures, is what there is to measure |
 
 The parts are also measured the way their makers do it and compared with the data sheets: 268 numbers of 57 parts. All
 of them keep the sheets' limits, and where a sheet gives a typical value, this is how near they come to it:
@@ -1244,6 +1252,17 @@ The libraries of the programs are written anew, with the names and the behaviour
 [ESP32](https://github.com/espressif/arduino-esp32/blob/master/cores/esp32/HardwareSerial.h) and the
 [Pico](https://github.com/earlephilhower/arduino-pico/blob/master/cores/rp2040/SerialUART.cpp).
 
+RGB LEDs: Kingbright's [WP154A4SUREQBFZGC](https://static.chipdip.ru/lib/188/DOC011188118.pdf) and
+[WP154A4SEJ3VBDZGW/CA](https://www.kingbrightusa.com/images/catalog/SPEC/WP154A4SEJ3VBDZGW-CA.pdf), the
+[YSL-R596CR3G4B5C-C10](https://www.sparkfun.com/datasheets/Components/YSL-R596CR3G4B5C-C10.pdf) and its
+[sister with a common anode](https://www.wiltronics.com.au/wp-content/uploads/datasheets/led-rgbca-common-anode-datasheet.pdf), the
+milky ones of [SparkFun](https://www.sparkfun.com/products/9264) and [Adafruit](https://www.adafruit.com/product/302), and the
+[KY-016](https://arduinomodules.info/ky-016-rgb-full-color-led-module/). Their libraries do what the documentation of
+[gpiozero](https://gpiozero.readthedocs.io/en/stable/api_output.html#rgbled),
+[colorzero](https://colorzero.readthedocs.io/en/latest/api_color.html),
+[adafruit_rgbled](https://docs.circuitpython.org/projects/rgbled/en/latest/api.html),
+[picozero](https://picozero.readthedocs.io/en/latest/api.html) and [RGBLed](https://github.com/wilmouths/RGBLed) says.
+
 Keys, knobs and motors: Parallax's [4x4 keypad](https://cdn.sparkfun.com/assets/f/f/a/5/0/DS-16038.pdf), the
 [KY-040](https://eclass.uth.gr/modules/document/file.php/E-CE_U_269/Sensors/Sensors_%20Datasheets/KY-040-Joy-IT.pdf), the
 [KY-023](https://components101.com/modules/joystick-module), the
@@ -1308,7 +1327,7 @@ their own: `app_tests.exe bench rewind`.
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
-| Circuit lab | the 57 ready circuits run and are drawn, and each of their 708 parts can be picked; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 329 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers |
+| Circuit lab | the 60 ready circuits run and are drawn, and each of their 745 parts can be picked; an RGB LED looks as its crystals mix, and a click gives each colour its resistor; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 345 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers |
 | Keys, knobs, motors | each key of a keypad is under the mouse where it is drawn, however the part is turned; a code typed with the mouse opens the lock; an encoder is dragged round its middle, pressed there, and the turning is one step to undo; a stick follows the mouse, stops at its rim and springs back; somebody walks past while the mouse holds the motion sensor; the panel counts the steps that an overloaded motor loses |
 | Real software | a program opens with the modules that it imports, a folder with all that belongs to it, several files as what they are; their tabs, changes, undo; what a program writes is shown and kept; a mistake in a module leads to its line; machine code runs on two chips while the circuit is changed, and is saved with it; without the Arduino IDE it is said what is missing; with it (left out where there is none), its compiler builds a sketch of several files, and what it finds wrong leads to the line; real Python waits until it is allowed to run, and then reads and sets the circuit's pins |
 | Cameras and networks | a digit is drawn before the camera with the mouse, and the Raspberry Pi reads it; a step back, and it reads the one before; the tab *Network* shows its layers and answers the mouse, also while the program runs; a network's file dropped on the window; a program's window moved, resized, closed, with its sliders, keys and the mouse; a picture from a file |

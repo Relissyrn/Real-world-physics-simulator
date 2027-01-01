@@ -1928,7 +1928,7 @@ void testSearch() {
     } kTries[] = {{"tft", Is::Tft, 1}, {"led strip", Is::Strip, 2}, {"NeoPixel", Is::Strip, 3}, {"gyro", Is::Motion, 1}, {"7-segment", Is::Digits8, 2}, {"adc", Is::Adc, 2}, {"2N3904", Is::Npn, 1}, {"humidity", Is::Climate, 2},
                   {"dht11", Is::Damp, 1}, {"eeprom", Is::Memory, 1}, {"ring led", Is::Ring, 1}, {"  raspberry   pi ", Is::Pi5, 40}, {"satellite", Is::Gps, 1}, {"oled", Is::Oled, 1},
                   {"keypad", Is::Keypad, 2}, {"rotary encoder", Is::Encoder, 2}, {"KY-040", Is::Encoder, 1}, {"joystick", Is::Joystick, 2}, {"motion sensor", Is::Pir, 3}, {"HC-SR501", Is::Pir, 1},
-                  {"28BYJ-48", Is::GearStepper, 2}, {"ULN2003", Is::Uln2003, 2}, {"NEMA 17", Is::Stepper, 2}, {"stepper driver", Is::Stepper, 3}, {"A4988", Is::A4988, 2}, {"knob", Is::Pot, 2}, {"resistor", Is::Resistor, 40}, {"h-bridge", Is::Bridge, 2}};
+                  {"28BYJ-48", Is::GearStepper, 2}, {"ULN2003", Is::Uln2003, 2}, {"NEMA 17", Is::Stepper, 2}, {"stepper driver", Is::Stepper, 3}, {"A4988", Is::A4988, 2}, {"rgb led", Is::Rgb, 4}, {"KY-016", Is::Rgb, 1}, {"knob", Is::Pot, 2}, {"resistor", Is::Resistor, 40}, {"h-bridge", Is::Bridge, 2}};
     std::string bad;
     for (const auto& t : kTries) {
         const std::vector<Is> found = findKinds(t.words);
@@ -1995,7 +1995,7 @@ void testRandom(int seed, bool all) {
     double       worst = 0.0, power = 0.0;
     std::string  which;
     const Is     two[] = {Is::Resistor, Is::Resistor, Is::Capacitor, Is::Inductor, Is::Diode, Is::Led, Is::Zener, Is::Lamp, Is::Motor, Is::Electrolytic, Is::Switch, Is::Fuse};
-    const Is     three[] = {Is::Npn, Is::Pnp, Is::Nmos, Is::Pmos, Is::Pot, Is::Regulator};
+    const Is     three[] = {Is::Npn, Is::Pnp, Is::Nmos, Is::Pmos, Is::Pot, Is::Regulator, Is::Rgb};
     const int    first = static_cast<int>(Is::Resistor), kinds = static_cast<int>(Is::Line) - first + 1;
     for (int round = 0; round < (all ? 60 : 25); ++round) {
         Rig       r;
@@ -2008,7 +2008,7 @@ void testRandom(int seed, bool all) {
             else r.part(Is::Generator, {{"shape", below(4)}, {"hertz", std::pow(10.0, 1 + below(4))}, {"low", -5.0}}, {a, b}), made += "generator ";
         }
         for (int k = 0; k < 5 + below(20); ++k) {
-            const Is is = all ? static_cast<Is>(first + below(kinds)) : below(3) ? two[below(12)] : three[below(6)];
+            const Is is = all ? static_cast<Is>(first + below(kinds)) : below(3) ? two[below(12)] : three[below(7)];
             if (is == Is::VoltageGain || is == Is::CurrentGain) continue;
             Part     p  = makePart(is);
             const Kind& kind = p.kind();
@@ -2051,7 +2051,7 @@ void testRandomBoards(int seed) {
     std::string  which;
     const Is     mix[] = {Is::Resistor, Is::Resistor, Is::Resistor, Is::Capacitor, Is::Led, Is::Led, Is::Button, Is::Pot, Is::Npn, Is::Nmos, Is::Motor, Is::Servo, Is::Buzzer, Is::Relay, Is::Ultrasonic,
                           Is::OpAmp, Is::Bridge, Is::Adc, Is::Regulator, Is::Schmitt, Is::Diode, Is::Zener, Is::Thermistor, Is::Speaker, Is::Inductor, Is::Timer,
-                          Is::Keypad, Is::Encoder, Is::Joystick, Is::Pir, Is::GearStepper, Is::Uln2003, Is::Stepper, Is::A4988};
+                          Is::Keypad, Is::Encoder, Is::Joystick, Is::Pir, Is::GearStepper, Is::Uln2003, Is::Stepper, Is::A4988, Is::Rgb};
     const int kinds = static_cast<int>(sizeof mix / sizeof mix[0]);
     for (int round = 0; round < 30; ++round) {
         Rig         r;
@@ -2174,14 +2174,14 @@ Record::Figures figuresOf(const Live& l, const char* name, double last) { return
 void testSheets() {
     std::mt19937 rng(3);
     auto         below = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
-    const Is     some[] = {Is::Resistor, Is::Capacitor, Is::Npn, Is::OpAmp, Is::Battery, Is::Timer, Is::Pico, Is::Led};
+    const Is     some[] = {Is::Resistor, Is::Capacitor, Is::Npn, Is::OpAmp, Is::Battery, Is::Timer, Is::Pico, Is::Led, Is::Rgb};
     int          wrong = 0, moved = 0, lost = 0, files = 0, turned = 0, copies = 0;
     const int    rounds = 300;
     for (int round = 0; round < rounds; ++round) {
         Sheet s;
         for (int i = 0, n = 6 + below(8); i < n; ++i)
             for (int t = 0; t < 60; ++t) {
-                Part p = makePart(some[below(8)], {below(70), below(45)});
+                Part p = makePart(some[below(9)], {below(70), below(45)});
                 p.turn = below(4), p.flip = below(2) != 0;
                 Rect a = s.box(p);
                 a.x0 -= 3, a.y0 -= 3, a.x1 += 3, a.y1 += 3;
@@ -2279,7 +2279,7 @@ void testSheets() {
 
 // Random circuits are changed while they run: they must go on, and Kirchhoff's law must hold in every corner of every wire.
 void testLive(int seeds, int from) {
-    const Is some[] = {Is::Resistor, Is::Capacitor, Is::Npn, Is::OpAmp, Is::Battery, Is::Timer, Is::Led, Is::Diode, Is::Inductor, Is::Nmos, Is::Sine, Is::Nand, Is::Motor, Is::Uno, Is::Relay, Is::Ground, Is::Label, Is::Switch, Is::Generator, Is::Probe,
+    const Is some[] = {Is::Resistor, Is::Capacitor, Is::Npn, Is::OpAmp, Is::Battery, Is::Timer, Is::Led, Is::Rgb, Is::Diode, Is::Inductor, Is::Nmos, Is::Sine, Is::Nand, Is::Motor, Is::Uno, Is::Relay, Is::Ground, Is::Label, Is::Switch, Is::Generator, Is::Probe,
                        Is::Encoder, Is::Joystick, Is::Stepper, Is::Uln2003};
     int      stopped = 0, rounds = 0, corners = 0;
     double   worst = 0.0;
@@ -3009,6 +3009,7 @@ struct Mistakes {
 #include "circuit_tests_wifi.hpp"
 #include "circuit_tests_tasks.hpp"
 #include "circuit_tests_controls.hpp"
+#include "circuit_tests_light.hpp"
 namespace {
 
 // Mistakes that people make: each is found, and where a remedy is offered it helps.
@@ -3248,7 +3249,9 @@ int main(int argc, char** argv) {
                            {"sleep", testDeepSleep}, {"sleep", testWaking}, {"sleep", testBrownOut}, {"sleep", testSpeed}, {"sleep", testFades}});
     all.insert(all.end(), {{"controls", testKeypad}, {"controls", testKnob}, {"controls", testStick}, {"controls", testMotionSensor}, {"controls", testKeypadLibraries}, {"controls", testKnobLibraries},
                            {"controls", testHandsAndPrograms}, {"controls", testControlMistakes}, {"controls", testControlCircuits}, {"steppers", testSmallStepper}, {"steppers", testDarlingtons}, {"steppers", testChopper},
-                           {"steppers", testLargeStepper}, {"steppers", testSteppersEnergy}, {"steppers", testStepperLibraries}, {"faults", testDestroyed}});
+                           {"steppers", testLargeStepper}, {"steppers", testSteppersEnergy}, {"steppers", testStepperLibraries}, {"faults", testDestroyed},
+                           {"light", testCrystals}, {"light", testThreeTogether}, {"light", testColours}, {"light", testItsMeans}, {"light", testItsInstruments}, {"light", testItsNetlist}, {"light", testColourLibraries}, {"light", testColourMistakes},
+                           {"light", testColourCircuits}});
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took
     gTable = wanted.count("makers") > 0;

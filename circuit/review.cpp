@@ -8,9 +8,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <queue>
 #include <set>
+#include <sstream>
 
 namespace ckt {
 
@@ -101,9 +103,10 @@ struct Map {
         }
         return most;
     }
-    // A resistor that nothing but this part shares a net with: it already limits this part's current.
-    int series(int i) const {
+    // A resistor that nothing but this part shares a net with: it already limits this part's current. (At one of its pins, or at any.)
+    int series(int i, int pin = -1) const {
         for (size_t k = 0; k < n.pins[static_cast<size_t>(i)].size(); ++k) {
+            if (pin >= 0 && static_cast<int>(k) != pin) continue;
             const std::vector<Tap>& q = on(net(i, static_cast<int>(k)));
             if (q.size() != 2) continue;
             for (const Tap& t : q)
@@ -194,6 +197,10 @@ void openPins(const Map& m, int i, Writer& w) {
         case Is::OpAmp: case Is::Comparator: supply({"V+", "V-"}), input({"in+", "in-"}, "Its output then goes to one end, as chance has it."); break;
         case Is::Timer: supply({"VCC", "GND"}), input({"TRIG", "THR"}, "The timer waits for it for ever."); break;
         case Is::Regulator: supply({"in", "gnd"}); break;
+        case Is::Rgb:
+            wire({"COM"}, "All three colours share this leg: without it no current can flow.");
+            if (open("R") && open("G") && open("B")) w.add(Finding::Note, p.id, "No colour of " + n + " is connected.", "No current can flow through it.");
+            break;
         case Is::Bridge: supply({"VM", "GND"}); break;
         case Is::Adc: supply({"VDD", "VREF", "AGND", "DGND"}), input({"CLK", "DIN", "CS"}, "The computer cannot ask it."); break;
         case Is::Servo: supply({"+", "-"}); break;
@@ -343,14 +350,27 @@ void drawing(const Map& m, Writer& w) {
 }
 
 // ---- What the running circuit tells --------------------------------------------------------------------------------------
-// Remedies for a part that has to bear too much.
-void limitLed(const Map& m, int i, Finding& f) {
-    const Part&  p     = m.part(i);
-    const double volts = std::max(m.behind(m.net(i, 0), i), m.behind(m.net(i, 1), i)), want = nextE12(std::max(10.0, (volts - p.get("volts")) / (0.7 * p.get("amps"))));
-    const int    r     = m.series(i);
+// Remedies for a part that has to bear too much. (pin: where an LED's current goes in, or that of one colour of three.)
+void limitLed(const Map& m, int i, Finding& f, int pin = 0) {
+    static const char* const kThree[3] = {"vr", "vg", "vb"};
+    const Part&              p         = m.part(i);
+    const bool               three     = p.is == Is::Rgb;
+    const auto               needs     = [&](int k) {
+        const double volts = std::max(m.behind(m.net(i, k), i), m.behind(m.net(i, three ? 3 : 1), i));
+        return nextE12(std::max(10.0, (volts - p.get(three ? kThree[k] : "volts")) / (0.7 * p.get("amps"))));
+    };
+    std::string each;
+    for (int k = 0; three && k < 3; ++k)
+        if (!m.loose(i, k) && m.series(i, k) < 0) each += std::string(each.empty() ? "" : " ") + p.kind().pins[static_cast<size_t>(k)].name + "=" + std::to_string(std::lround(needs(k)));
+    if (each.find(' ') != std::string::npos) {  // several colours have none
+        f.fix = Finding::Each, f.key = each, f.offer = "Give each colour its resistor";
+        return;
+    }
+    const double want = needs(pin);
+    const int    r    = m.series(i, three ? pin : -1);
     if (r >= 0 && m.part(r).get("ohms") >= want) return;  // (it cannot have been that)
     if (r >= 0) f.fix = Finding::Set, f.other = m.part(r).id, f.key = "ohms", f.value = want, f.offer = "Make " + m.part(r).name + " " + ohms(want);
-    else f.fix = Finding::Series, f.pin = 0, f.value = want, f.offer = "Put " + ohms(want) + " in series";
+    else f.fix = Finding::Series, f.pin = pin, f.value = want, f.offer = "Put " + ohms(want) + (three ? " before its " + std::string(p.kind().pins[static_cast<size_t>(pin)].name) : " in series");
 }
 void largerResistor(double watts, Finding& f) {
     const double size = nextOf({0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0}, 1.5 * watts);
@@ -359,6 +379,26 @@ void largerResistor(double watts, Finding& f) {
 void strongerCapacitor(double volts, Finding& f) {
     const double size = nextOf({6.3, 10.0, 16.0, 25.0, 35.0, 50.0, 63.0, 100.0, 200.0, 400.0, 630.0, 1000.0, 2000.0}, 1.3 * volts);
     if (size > 0.0) f.fix = Finding::Set, f.key = "volts", f.value = size, f.offer = "Take one for " + showValue(size, "V", 3, true);
+}
+
+// An RGB LED that cannot do what it is for: one resistor serves all its colours, or its common leg is at the wrong end.
+void threeColours(const Map& m, int i, Writer& w) {
+    const Part& p     = m.part(i);
+    const bool  anode = p.get("common") > 0.5;
+    const int   r     = m.series(i, 3);
+    int         bare  = 0;
+    for (int k = 0; k < 3; ++k) bare += !m.loose(i, k) && m.series(i, k) < 0;
+    if (r >= 0 && bare > 1 && p.get("board") <= 0.0)
+        w.add(Finding::Warning, p.id, "One resistor, " + m.part(r).name + ", serves all three colours of " + p.name + ".",
+              "Red takes about 2 V, green and blue more than 3 V. As soon as they are on together, red takes nearly all of the current and the others stay dark. Give each colour a resistor of its own.");
+    // Where its common leg ends up, perhaps behind that resistor.
+    const int end = r < 0 ? m.net(i, 3) : m.net(r, m.net(r, 0) == m.net(i, 3) ? 1 : 0);
+    if (m.loose(i, 3) || !m.feeds(end) || m.l.time() <= 0.0 || (anode ? m.l.net(end) > 0.5 : m.l.net(end) < 1.5)) return;
+    for (const Limit& q : m.l.limits(i))
+        if (q.most > 0.01 * q.allowed) return;  // (it does shine)
+    Finding& f = w.add(Finding::Problem, p.id, std::string("The common leg of ") + p.name + (anode ? " is the anode (+), and it is at ground" : " is the cathode (\xE2\x88\x92), and it is at +" + showValue(m.l.net(end), "V", 3, true)) + ": no colour can shine.",
+                       anode ? "Current only flows from the common leg to the colours. Join it to the supply, or take the other sort." : "Current only flows from the colours to the common leg. Join it to ground, or take the other sort.");
+    f.fix = Finding::Set, f.other = p.id, f.key = "common", f.value = anode ? 0.0 : 1.0, f.offer = std::string("Take one with a common ") + (anode ? "cathode" : "anode");
 }
 
 void running(const Map& m, Writer& w) {
@@ -379,9 +419,11 @@ void running(const Map& m, Writer& w) {
         if (!d) continue;
         if (d->burnt) {
             const bool turned = d->fault.find("wrong way round") != std::string::npos;
-            Finding&   f = w.add(Finding::Problem, p.id, p.name + " has burnt out. " + d->fault, p.is == Is::Led ? "An LED does not limit its own current: a resistor in series does." : p.is == Is::Fuse ? "It did what it is for. Find what drew so much." : "Find the reason before you put in a new one.");
+            const int  lost = p.is == Is::Rgb ? static_cast<int>(d->seen(kLost)) : 7;  // (of the three crystals of an RGB LED)
+            Finding&   f = w.add(Finding::Problem, p.id, p.name + (lost == 7 ? " has burnt out. " : " is damaged. ") + d->fault, p.is == Is::Led || p.is == Is::Rgb ? "An LED does not limit its own current: a resistor in series does." : p.is == Is::Fuse ? "It did what it is for. Find what drew so much." : "Find the reason before you put in a new one.");
             f.fix = Finding::Replace, f.offer = "Put in a new one", f.renew = true;
             if (p.is == Is::Led) limitLed(m, i, f);
+            else if (p.is == Is::Rgb) limitLed(m, i, f, lost & 1 ? 0 : lost & 2 ? 1 : 2);
             else if (turned) f.fix = Finding::Turn, f.offer = "Put in a new one, turned round";
             for (const Limit& q : l.limits(i)) {
                 if (p.is == Is::Resistor && q.most > q.allowed) largerResistor(q.most, f);
@@ -390,13 +432,16 @@ void running(const Map& m, Writer& w) {
             continue;
         }
         if (!m.wired(i) && !isBoard(p.is)) continue;
+        if (p.is == Is::Rgb) threeColours(m, i, w);
         if (p.is == Is::Pendulum && d->celsius() > 0.7 * kMotorEnd)
             w.add(Finding::Warning, p.id, "A motor of " + p.name + " is at " + showValue(d->celsius(), kCelsius, 3) + ". At " + showValue(kMotorEnd, kCelsius, 3) + " it burns out.",
                   "Holding an arm that is not upright takes a current all the time, and all of it becomes heat in the winding.");
         for (const Limit& q : l.limits(i)) {
-            const std::string what = q.what, now = showValue(what == "Voltage" ? q.most : q.lasting, q.unit, 3), allowed = showValue(q.allowed, q.unit, 3, true);
+            const std::string what = q.what, now = showValue(what == "Voltage" ? q.most : q.mean, q.unit, 3), allowed = showValue(q.allowed, q.unit, 3, true);
             if (p.is == Is::Led && q.lasting > 1.05 * q.allowed) {
                 limitLed(m, i, w.add(Finding::Problem, p.id, p.name + " carries " + now + ". It is made for " + allowed + ".", "An LED does not limit its own current: a resistor in series does."));
+            } else if (p.is == Is::Rgb && q.lasting > 1.05 * q.allowed) {
+                limitLed(m, i, w.add(Finding::Problem, p.id, what + " of " + p.name + " carries " + now + ". It is made for " + allowed + ".", "An LED does not limit its own current: each colour needs a resistor."), what == "Red" ? 0 : what == "Green" ? 1 : 2);
             } else if (p.is == Is::Resistor && q.most > 1.02 * q.allowed) {
                 largerResistor(q.most, w.add(Finding::Warning, p.id, p.name + " has to turn " + showValue(q.most, "W", 3) + " into heat. It is made for " + allowed + ".", "It gets too hot. A larger one stays cool."));
             } else if ((p.is == Is::Capacitor || p.is == Is::Electrolytic) && q.most > q.allowed) {
@@ -1175,13 +1220,14 @@ std::vector<int> parted(std::vector<int> g, int k) {
     return g;
 }
 // Is there room for a part here, with a step of air around it?
-bool room(const Sheet& s, const Part& p, int onWire) {
+bool room(const Sheet& s, const Part& p, int onWire, double names = 0.0) {  // names: and so much beside it for its name and value
     Rect a = s.box(p);
     for (const Pin& k : p.kind().pins) {
         const Spot at = p.place(k.x, k.y);
         a.take(at.x, at.y);
     }
-    const Rect wide{a.x0 - 0.9, a.y0 - 0.9, a.x1 + 0.9, a.y1 + 0.9};
+    const double x = 0.9 + (p.turn & 1 ? names : 0.0), y = 0.9 + (p.turn & 1 ? 0.0 : names);
+    const Rect   wide{a.x0 - x, a.y0 - y, a.x1 + x, a.y1 + y};
     for (const Part& o : s.parts) {
         if (s.box(o).meets(wide)) return false;
         for (size_t k = 0; k < o.kind().pins.size(); ++k) {
@@ -1244,14 +1290,15 @@ bool series(Sheet& s, int id, int pin, double value) {
         const Wire        w   = s.wires[static_cast<size_t>(s.wire(here[0]))];
         std::vector<Spot> pts = w.pts;
         if (pts.front() != at) std::reverse(pts.begin(), pts.end());
-        for (size_t q = 0; q + 1 < pts.size(); ++q) {
-            const Spot a = pts[q], b = pts[q + 1];
-            const int  far = std::abs(b.x - a.x) + std::abs(b.y - a.y), dx = (b.x > a.x) - (b.x < a.x), dy = (b.y > a.y) - (b.y < a.y);
+        for (size_t step = 0; step + 1 < 2 * pts.size() - 1; ++step) {  // along it twice: the second time without room for its name
+            const size_t q = step % (pts.size() - 1);
+            const Spot   a = pts[q], b = pts[q + 1];
+            const int    far = std::abs(b.x - a.x) + std::abs(b.y - a.y), dx = (b.x > a.x) - (b.x < a.x), dy = (b.y > a.y) - (b.y < a.y);
             for (int g = 2; g + 2 <= far; ++g) {
                 Part p = resistor(value);
                 p.at   = {a.x + dx * g, a.y + dy * g};
                 p.turn = dx > 0 ? 0 : dx < 0 ? 2 : dy > 0 ? 1 : 3;
-                if (!room(s, p, w.id)) continue;
+                if (!room(s, p, w.id, step == q ? 1.0 : 0.0)) continue;
                 Sheet     t = s;
                 const int n = t.parts[static_cast<size_t>(t.add(p))].id;
                 t.tidy();
@@ -1402,6 +1449,17 @@ bool mend(Sheet& s, const Finding& f, std::string& error) {
     bool done = false;
     switch (f.fix) {
         case Finding::Series: done = f.pin >= 0 && series(s, f.part, f.pin, f.value); break;
+        case Finding::Each: {
+            Sheet              t = s;
+            std::istringstream all(f.key);
+            done = !f.key.empty();
+            for (std::string one; done && all >> one;) {
+                const size_t eq = one.find('=');
+                done            = eq != std::string::npos && series(t, f.part, p.kind().pin(one.substr(0, eq).c_str()), std::atof(one.c_str() + eq + 1));
+            }
+            if (done) s = std::move(t);
+            break;
+        }
         case Finding::Set: {
             const int o = f.other ? s.part(f.other) : i;
             done        = o >= 0 && s.parts[static_cast<size_t>(o)].put(f.key.c_str(), f.value);

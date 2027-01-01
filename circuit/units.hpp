@@ -21,7 +21,7 @@ constexpr const char* kPerRootHertz = "V/\xE2\x88\x9AHz";
 
 // Units that take a prefix in front: 4.7 kΩ, but not 4.7 k%.
 inline bool takesPrefix(const char* unit) {
-    for (const char* u : {"V", "A", "W", "F", "H", "Hz", "s", "m", "S", "J", "T", "Wb", "C", "Ah", "B", "V/s", "rad/s", "N", kOhm, kPerRootHertz})
+    for (const char* u : {"V", "A", "W", "F", "H", "Hz", "s", "m", "S", "J", "T", "Wb", "C", "Ah", "B", "V/s", "rad/s", "N", "cd", kOhm, kPerRootHertz})
         if (std::strcmp(unit, u) == 0) return true;
     return false;
 }

@@ -529,9 +529,7 @@ public:
         if (beyond(g)) return false;
         Line l = latest(g);
         if (l.mode == PinLook::Free) return false;
-        l      = Line();
-        l.pull = usual(g);
-        return act(g, l, at);
+        return act(g, Line(), at);  // (RPi.GPIO and gpiozero switch the pull off as well, whatever it was at the start)
     }
     bool drain(int g, bool low, Pull pull, double at) override {
         if (beyond(g)) return false;

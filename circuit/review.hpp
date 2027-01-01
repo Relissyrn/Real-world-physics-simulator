@@ -18,6 +18,7 @@ struct Finding {
     enum Fix {
         None,
         Series,   // a resistor of 'value' into the wire at the pin
+        Each,     // one into the wire at each of these pins; 'key': "R=150 G=100"
         Set,      // the value 'key' of the part 'other' (0: of this one)
         Beside,   // a diode from the pin 'pin' (its anode) to the pin 'pin2'
         Turn,     // the part the other way round

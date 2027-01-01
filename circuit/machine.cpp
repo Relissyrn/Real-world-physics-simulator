@@ -2985,7 +2985,7 @@ Machine::Went Machine::steps(Fiber& f, double until, size_t floor) {
                     went = gather(f, s.size() - 1);
                     break;
                 }
-                if ((a.is(Sort::Instance) || b.is(Sort::Instance)) && operated(in.x, in.n != 0, went)) break;
+                if (in.n < 2 && (a.is(Sort::Instance) || b.is(Sort::Instance)) && operated(in.x, in.n != 0, went)) break;
                 if (in.n && a.is(Sort::Array) && in.x != kAt && (b.number() || b.is(Sort::Array) || b.is(Sort::List) || b.is(Sort::Tuple))) {  // an array is changed itself
                     const Value of = a, with = b;
                     joinArrays(*this, in.x, of, with, &of);

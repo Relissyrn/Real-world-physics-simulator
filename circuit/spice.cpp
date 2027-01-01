@@ -8,6 +8,7 @@
 // =============================================================================
 #include "boards.hpp"
 #include "field.hpp"
+#include "light.hpp"
 #include "sheet.hpp"
 
 #include <algorithm>
@@ -60,8 +61,8 @@ private:
         two('V', own(1), b, what);
         r(own(1), a, ohms);
     }
-    std::string model(const Part& p, const std::string& line) {  // one for each component, not for each part
-        const std::string m = plain(p.model.empty() ? p.name : p.model);
+    std::string model(const Part& p, const std::string& line, const char* tail = "") {  // one for each component, not for each part
+        const std::string m = plain(p.model.empty() ? p.name : p.model) + tail;
         models_[m]          = ".model " + m + ' ' + line;
         return m;
     }
@@ -144,6 +145,18 @@ private:
             case Is::Zener: two('D', n[0], n[1], model(p, "D(IS=1e-14 RS=" + num(0.2 * v("ohms")) + " CJO=" + num(v("cj")) + " BV=" + num(v("volts")) + " IBV=" + num(v("at")) + ")")); break;
             case Is::Led:
                 two('D', n[0], n[1], model(p, "D(N=2 RS=" + num(v("rs")) + " IS=" + num(v("amps") / (std::exp((v("volts") - v("amps") * v("rs")) / (2.0 * volt)) - 1.0)) + ")"));
+                break;
+            case Is::Rgb:  // for each colour its junction, before it its contact (one diode for each way), and a resistance
+                for (int k = 0; k < 3; ++k) {
+                    static const char* const kTails[3][3] = {{"vr", "_red", "_red_contact"}, {"vg", "_green", "_green_contact"}, {"vb", "_blue", "_blue_contact"}};
+                    const Crystal&           c = kCrystals[k];
+                    const std::string        from = own(2 * k + 1), to = own(2 * k + 2), &com = n[3];
+                    const bool               anode = v("common") > 0.5;
+                    const std::string        m = model(p, "D(IS=" + num(v("amps") * c.soft / (2.0 * c.deep)) + " N=" + num(c.soft / volt) + ")", kTails[k][2]);
+                    r(n[static_cast<size_t>(k)], from, kWire / v("amps") + v("board"), k + 1);
+                    two('D', from, to, m, 3 * k + 1), two('D', to, from, m, 3 * k + 2);
+                    two('D', anode ? com : to, anode ? to : com, model(p, "D(N=2 IS=" + num(v("amps") / (std::exp((v(kTails[k][0]) - contactVolts(c, 1.0)) / (2.0 * volt)) - 1.0)) + " CJO=" + num(c.farads) + " TT=1e-08 BV=6.5 IBV=1e-05)", kTails[k][1]), 3 * k + 3);
+                }
                 break;
             case Is::Npn: case Is::Pnp:
                 out_ << 'Q' << name_ << ' ' << n[0] << ' ' << n[1] << ' ' << n[2] << ' '

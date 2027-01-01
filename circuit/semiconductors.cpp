@@ -3,6 +3,8 @@
 // =============================================================================
 //  Diode       Shockley's law with series resistance, breakdown, the charge of its
 //              depletion layer and the charge under way through it.
+//  RGB LED     Three of them that share a leg and a housing, each behind a contact that
+//              gives way with the current (light.hpp).
 //  Transistor  The model of Gummel and Poon: Ebers and Moll's two diodes, with the
 //              gain that falls off at small and at large currents and the Early
 //              effect; resistances and junction capacitances.
@@ -12,6 +14,7 @@
 //  All of them warm up, and their curves move with the temperature.
 // =============================================================================
 #include "devices.hpp"
+#include "light.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -52,6 +55,19 @@ struct Junction {
         return q + transit * i;
     }
 };
+// What a junction lets through once it breaks down, seen from the other side: 'amps' at 'volts', and ten times as much every 60 mV.
+struct Breakdown {
+    double volts = 100.0, amps = 1e-4, was = -1e3;
+    // Adds it between a and b, where the junction has 'v' in the direction that 'sign' gives it.
+    void load(Load& c, const Quad& s, int a, int b, double sign, double v, double nvt) {
+        if (!(v < -0.5 * volts || was > -0.5 * volts)) return;
+        was = stepUp(-v - volts, was, nvt, nvt * std::log(nvt / (1.414 * amps)), c.limited);
+        double       slope;
+        const double e = steep(was / nvt, slope), g = amps * slope / nvt;
+        c.current(a, b, -sign * (amps * e + g * (-v - volts - was)));
+        c.slope(s, g);
+    }
+};
 
 // ---- Diodes ------------------------------------------------------------------------------------------------------
 class Diode : public Device {
@@ -64,10 +80,10 @@ public:
             case Is::Zener: {
                 // In reverse: the curve goes through its voltage at the test current with its dynamic resistance there.
                 const double r = p.get("ohms");
-                at_ = p.get("at");
-                nz_ = std::min(1.0, 0.5 * r * at_ / vt);
-                rs_ = std::max(0.05, r - nz_ * vt / at_);
-                breaks_ = p.get("volts") - at_ * rs_;
+                const double at = p.get("at");
+                nz_ = std::min(1.0, 0.5 * r * at / vt);
+                rs_ = std::max(0.05, r - nz_ * vt / at);
+                back_.volts = p.get("volts") - at * rs_, back_.amps = at;
                 isAt25_ = 1e-14, n_ = 1.0, gap_ = 1.11;
                 j_.cj = p.get("cj"), j_.transit = 0.0;
                 rated_ = p.get("heat");
@@ -79,14 +95,14 @@ public:
                 amps_   = p.get("amps"), rs_ = p.get("rs"), gap_ = kGap[colour_];
                 n_      = 2.0;
                 isAt25_ = amps_ / (std::exp((p.get("volts") - amps_ * rs_) / (n_ * vt)) - 1.0);
-                breaks_ = 5.0 * 1.3, at_ = 1e-5;
+                back_.volts = 5.0 * 1.3, back_.amps = 1e-5;
                 j_.cj = 3e-11, j_.transit = 1e-8;
                 rated_ = 3.0 * amps_ * p.get("volts");
                 break;
             }
             default:
                 isAt25_ = p.get("is"), n_ = p.get("n"), rs_ = p.get("rs"), gap_ = isAt25_ > 1e-7 ? 0.69 : 1.11;
-                breaks_ = 1.1 * p.get("volts"), at_ = 1e-4;
+                back_.volts = 1.1 * p.get("volts"), back_.amps = 1e-4;
                 j_.cj = p.get("cj"), j_.transit = p.get("transit");
                 amps_  = p.get("amps");
                 rated_ = amps_ * 1.1;
@@ -112,14 +128,7 @@ public:
         c.current(2, 1, 1e-12 * v);
         c.charge(2, 1, q);
         c.capacity(inner_, cap);
-        if (v < -0.5 * breaks_ || back_ > -0.5 * breaks_) {  // the breakdown, seen from the other side
-            const double w = nz_ * vt_;
-            back_ = stepUp(-v - breaks_, back_, w, w * std::log(w / (1.414 * at_)), c.limited);
-            double       slope;
-            const double e = steep(back_ / w, slope), gb = at_ * slope / w;
-            c.current(2, 1, -(at_ * e + gb * (-v - breaks_ - back_)));
-            c.slope(inner_, gb);
-        }
+        back_.load(c, inner_, 2, 1, 1.0, v, nz_ * vt_);
     }
     bool accept(const View& v, const double* amps) override {
         flows_ = amps[0];
@@ -145,7 +154,7 @@ public:
     double seen(Seen s) const override { return s == kGlow && is_ == Is::Led && !burnt ? std::max(0.0, flows_ / amps_) : 0.0; }
     void   inherit(const Device& d) override {
         const Diode& o = static_cast<const Diode&>(d);
-        body_ = o.body_, j_.was = o.j_.was, back_ = o.back_;
+        body_ = o.body_, j_.was = o.j_.was, back_.was = o.back_.was;
         warm();
     }
 
@@ -158,10 +167,144 @@ private:
     Is       is_;
     Quad     lead_, inner_;
     Junction j_;
-    double   isAt25_ = 1e-14, n_ = 1.0, rs_ = 0.5, gap_ = 1.11, breaks_ = 100.0, at_ = 1e-4, nz_ = 1.0, amps_ = 0.3, rated_ = 0.5;
-    double   vt_ = 0.0259, at25_ = 25.0, back_ = -1e3, heat_ = 0.0, flows_ = 0.0;
+    Breakdown back_;
+    double   isAt25_ = 1e-14, n_ = 1.0, rs_ = 0.5, gap_ = 1.11, nz_ = 1.0, amps_ = 0.3, rated_ = 0.5;
+    double   vt_ = 0.0259, at25_ = 25.0, heat_ = 0.0, flows_ = 0.0;
     int      colour_ = 0;
     Body     body_;
+};
+
+// ---- Three LEDs in one housing ------------------------------------------------------------------------------------
+// They share one leg, all their cathodes or all their anodes. Each warms up by itself and all of them warm the housing; one may burn
+// out while the others shine on.
+class RgbLed : public Device {
+    enum { Com = 3, In = 4 };  // In: behind the contact of the red one; then the green and the blue one
+public:
+    RgbLed() { curved = true; }
+    void set(const Part& p) override {
+        static const char* const kVolts[3] = {"vr", "vg", "vb"};
+        const double             vt        = thermalVolts(25.0);
+        sign_ = p.get("common") > 0.5 ? -1.0 : 1.0, amps_ = p.get("amps"), ohms_ = p.get("board"), outer_ = p.get("rise");
+        for (int k = 0; k < 3; ++k) {
+            One&         o = one_[k];
+            const double v = p.get(kVolts[k]) - contactVolts(kCrystals[k], 1.0);  // of the junction alone
+            o.isAt25  = amps_ / (std::exp(v / (2.0 * vt)) - 1.0);
+            o.gap     = v - 3.0 * vt + (25.0 + kKelvin) * kCrystals[k].falls;     // so that it falls with the temperature as it should
+            o.j.cj    = kCrystals[k].farads, o.j.transit = 1e-8;
+            o.back.volts = 5.0 * 1.3, o.back.amps = 1e-5;
+            warm(k);
+        }
+    }
+    int     unknowns() const override { return 3; }
+    Unknown unknown(int) const override { return {1e-6, true}; }
+    void plan(Plan& p) override {
+        for (int k = 0; k < 3; ++k) one_[k].contact = p.pair(k, In + k), one_[k].inner = p.pair(In + k, Com);
+    }
+    void load(Load& c) override {
+        for (int k = 0; k < 3; ++k) {
+            One&      o  = one_[k];
+            const int in = In + k;
+            if (o.gone) {
+                c.ohmic(o.contact, k, in, 1.0), c.ohmic(o.inner, in, Com, 1e-10);
+                continue;
+            }
+            c.current(k, in, through(k, c.v(k, in))), c.slope(o.contact, o.siemens);
+            const double v = sign_ * c.v(in, Com);
+            double       g, cap;
+            const double i = o.j.at(v, g, c.limited), q = o.j.charge(v, i, g, cap);
+            c.current(in, Com, sign_ * (i + 1e-12 * v)), c.slope(o.inner, g + 1e-12);
+            c.charge(in, Com, sign_ * q), c.capacity(o.inner, cap);
+            o.back.load(c, o.inner, in, Com, sign_, v, o.vt);
+        }
+    }
+    bool accept(const View& v, const double* amps) override {
+        const double dt = v.t1 - v.t0, soon = quickExp(-dt / 0.02);
+        double       all = 0.0;
+        heat_ = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            One&         o    = one_[k];
+            const double took = v.v(k, Com) * amps[k], own = std::max(0.0, took - ohms_ * amps[k] * amps[k]) * kCrystals[k].inner;
+            o.flows = sign_ * amps[k], o.above = own + (o.above - own) * soon;
+            heat_ += took, all += own / kCrystals[k].inner;
+        }
+        house_ = all * outer_ + (house_ - all * outer_) * quickExp(-dt / 30.0);
+        bool news = false;
+        for (int k = 0; k < 3; ++k) {
+            One& o = one_[k];
+            if (o.gone) continue;
+            if (at(k) > 170.0) {
+                o.gone = news = true;
+                burn(std::string("Its ") + kCrystals[k].name + " crystal burnt out at " + showValue(std::fabs(o.flows), "A", 2) + ": it is made for " + showValue(amps_, "A", 2, true) + ".");
+            } else if (std::fabs(at(k) - o.at25) > 0.005) {
+                warm(k);
+            }
+        }
+        return news;
+    }
+    void noise(const double*, std::vector<Noise>& n) const override {
+        for (int k = 0; k < 3; ++k) {
+            const One& o = one_[k];
+            n.push_back({k, In + k, 4.0 * kBoltzmann * (at(k) + kKelvin) * (o.gone ? 1.0 : o.siemens)});
+            n.push_back({In + k, Com, 2.0 * kElectron * std::fabs(o.flows)});
+        }
+    }
+    double heat() const override { return heat_; }
+    double celsius() const override { return std::max({at(0), at(1), at(2)}); }
+    double seen(Seen s) const override {
+        switch (s) {
+            case kGlow: return std::max({light(0), light(1), light(2)});
+            case kRed: case kGreen: case kBlue: return light(s - kRed);
+            case kLost: return (one_[0].gone ? 1.0 : 0.0) + (one_[1].gone ? 2.0 : 0.0) + (one_[2].gone ? 4.0 : 0.0);
+            default: return 0.0;
+        }
+    }
+    bool coloured() const override { return true; }
+    void inherit(const Device& d) override {
+        const RgbLed& o = static_cast<const RgbLed&>(d);
+        house_ = o.house_;
+        for (int k = 0; k < 3; ++k) one_[k].above = o.one_[k].above, one_[k].j.was = o.one_[k].j.was, one_[k].back.was = o.one_[k].back.was, one_[k].share = o.one_[k].share, warm(k);
+    }
+
+private:
+    struct One {
+        Quad      contact, inner;
+        Junction  j;
+        Breakdown back;
+        double    isAt25 = 1e-20, gap = 2.0, vt = 0.0259, at25 = 25.0, dims = 1.0;  // dims: what its temperature makes of its light
+        double    share = 0.0, siemens = 1.0;  // of the contact: how many times the rated current the last round found, and its slope there
+        double    flows = 0.0, above = 0.0;    // A; K above the housing
+        bool      gone = false;
+    };
+    double at(int k) const { return ambient + house_ + one_[k].above; }
+    double light(int k) const { return one_[k].gone ? 0.0 : std::max(0.0, one_[k].flows / amps_) * one_[k].dims; }
+    void   warm(int k) {
+        One&         o = one_[k];
+        const double c = at(k);
+        o.at25 = c, o.vt = thermalVolts(c);
+        o.j.shape(o.isAt25 * warmer(c, o.gap, 2.0, 3.0), 2.0 * o.vt);
+        o.dims = std::pow((c + kKelvin) / (25.0 + kKelvin), -kCrystals[k].fades);
+    }
+    // The current through a contact (and the resistor before it) at the voltage v. The equation is solved for the current: its curve
+    // bends one way only, so that Newton's method, once it is below the answer, climbs up to it without ever passing it.
+    double through(int k, double v) {
+        const Crystal& c = kCrystals[k];
+        One&           o = one_[k];
+        const double   u = std::fabs(v), line = kWire + amps_ * ohms_, grow = c.deep / c.soft;
+        double         x = o.share, slope = 1.0;
+        for (int round = 0; round < 60; ++round) {
+            const double y = x * grow;
+            slope          = c.deep / std::sqrt(1.0 + y * y) + line;
+            const double next = std::max(0.0, x - (c.soft * std::asinh(y) + line * x - u) / slope), moved = std::fabs(next - x);
+            x = next;
+            if (moved <= 1e-13 * x) break;
+        }
+        o.share = x, o.siemens = amps_ / slope;
+        return v < 0.0 ? -amps_ * x : amps_ * x;
+    }
+
+    double sign_ = 1.0, amps_ = 0.02, ohms_ = 0.0, outer_ = 50.0;  // 1: the cathodes are joined, -1: the anodes; A, ohms on the board, K/W
+    double house_ = 0.0, heat_ = 0.0;                              // K above the air, W
+    One    one_[3];
 };
 
 // ---- Bipolar transistors ------------------------------------------------------------------------------------------
@@ -174,7 +317,7 @@ public:
         rb_ = std::max(0.01, p.get("rb")), rc_ = std::max(1e-3, p.get("rc")), re_ = std::max(1e-3, p.get("re"));
         be_.cj = p.get("cbe"), be_.transit = p.get("transit"), bc_.cj = p.get("cbc"), bc_.transit = p.get("recover");
         bc_.vj = 0.6, be_.diffused = bc_.diffused = true;
-        volts_ = p.get("volts"), amps_ = p.get("amps"), breaks_ = 1.25 * p.get("ebo");
+        volts_ = p.get("volts"), amps_ = p.get("amps"), zener_.volts = 1.25 * p.get("ebo"), zener_.amps = 1e-5;
         const double cool = p.get("rise"), inner = std::min(0.4 * cool, 125.0 / p.get("heat"));
         body_.set(inner, cool - inner, 0.02 / inner, 60.0 / cool);
         warm();
@@ -219,12 +362,7 @@ public:
         c.charge(Bi, Ci, sign_ * bc_.charge(vbc, ibc, gbc, cbc));
         c.capacity(bc2_, cbc);
         // Backwards the base breaks through a little above its rating, as a Zener diode does: 10 uA there.
-        if (vbe < -0.5 * breaks_ || zener_ > -0.5 * breaks_) {
-            zener_ = stepUp(-vbe - breaks_, zener_, vt_, vt_ * std::log(vt_ / (1.414 * 1e-5)), c.limited);
-            const double e = 1e-5 * steep(zener_ / vt_, slope), gz = 1e-5 * slope / vt_;
-            c.current(Bi, Ei, -sign_ * (e + gz * (-vbe - breaks_ - zener_)));
-            c.slope(be2_, gz);
-        }
+        zener_.load(c, be2_, Bi, Ei, sign_, vbe, vt_);
         // Above its rating the collector breaks through.
         const double over = sign_ * c.v(Ci, Ei) - 1.25 * volts_;
         if (over > -20.0) {
@@ -255,7 +393,7 @@ public:
     double celsius() const override { return ambient + body_.above(); }
     void   inherit(const Device& d) override {
         const Bipolar& o = static_cast<const Bipolar&>(d);
-        body_ = o.body_, be_.was = o.be_.was, bc_.was = o.bc_.was, zener_ = o.zener_;
+        body_ = o.body_, be_.was = o.be_.was, bc_.was = o.bc_.was, zener_.was = o.zener_.was;
         warm();
     }
 
@@ -271,8 +409,9 @@ private:
     double   sign_;
     Quad     lb_, lc_, le_, be2_, bc2_, f_, r_, ce_;
     Junction be_, bc_;
+    Breakdown zener_;
     double   beta25_ = 100.0, is25_ = 1e-14, leak25_ = 0.0, ne_ = 1.5, early_ = 75.0, knee_ = 0.1, back_ = 1.0, rb_ = 10.0, rc_ = 1.0, re_ = 0.0;
-    double   volts_ = 40.0, amps_ = 0.2, breaks_ = 7.5, zener_ = -1e3, beta_ = 100.0, leak_ = 0.0, vt_ = 0.0259, at25_ = 25.0, heat_ = 0.0, ic_ = 0.0, ib_ = 0.0;
+    double   volts_ = 40.0, amps_ = 0.2, beta_ = 100.0, leak_ = 0.0, vt_ = 0.0259, at25_ = 25.0, heat_ = 0.0, ic_ = 0.0, ib_ = 0.0;
     Body     body_;
 };
 
@@ -390,6 +529,7 @@ std::unique_ptr<Device> makeSemiconductor(const Part& p) {
     std::unique_ptr<Device> d;
     switch (p.is) {
         case Is::Diode: case Is::Zener: case Is::Led: d = std::make_unique<Diode>(p); break;
+        case Is::Rgb: d = std::make_unique<RgbLed>(); break;
         case Is::Npn: case Is::Pnp: d = std::make_unique<Bipolar>(p); break;
         case Is::Nmos: case Is::Pmos: d = std::make_unique<Mosfet>(p); break;
         default: return nullptr;
