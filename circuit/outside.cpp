@@ -34,7 +34,7 @@ enum Mark { kThing, kFunction, kBuffer, kList, kMethod, kFault, kArray, kKind };
 
 constexpr double kIdle  = 3e-3;    // s outside: a thread that has not computed for so long waits for something else
 constexpr double kAhead = 0.05;    // s: while it waits for something of this computer's, a second here is a second in the circuit; so much may be missing
-constexpr double kBirth = 20.0;    // s outside: that a Python may take until it says something
+constexpr double kBirth = 60.0;    // s outside: that a Python may take until it says something (its first start on a busy computer can take half a minute)
 constexpr int    kDeep  = 60;
 constexpr std::uint64_t kSpare = 1000000;  // cycles: what it takes a thread to hand over a message does not count, and is not known exactly
 
