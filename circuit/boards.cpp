@@ -269,9 +269,11 @@ struct Line {  // a GPIO
     bool          state = false;                            // what the input sees
     bool          dead  = false;
     double        hurt  = 0.0;                              // how far it is from dying: 1
+    bool          held  = false;                            // the board's own hardware pulls it down, whatever the program does with it (Target)
     // What the circuit feels of it. (A new duty cycle is nothing yet: only the next edge is.)
     std::pair<int, double> drives() const {
         if (dead) return {0, 0.0};
+        if (held) return {1, 0.0};
         switch (mode) {
             case PinLook::Output: case PinLook::Pwm: case PinLook::Wave: return {high ? 2 : 1, 0.0};
             case PinLook::Analog: return {3, share};
@@ -364,6 +366,36 @@ struct Panel {
     bool high(int w) const { return (now >> w & 1) != 0; }
 };
 
+// The board's own hardware for being called over I²C (PinHost::attends): the logic behind SDA and SCL of a chip such as an Uno's, in what
+// its data sheet calls the slave modes. It acknowledges by itself, at once, and whenever it has something to report it holds SCL down
+// until the program has answered. How it counts: each byte is eight bits that are read while SCL is up, and a ninth with which the
+// receiver acknowledges; who puts a bit on SDA does so after SCL has gone down.
+struct Target {
+    static constexpr double kHolds = 3e-7;    // s from SCL's fall until SDA follows: everybody shall have noticed that first (UM10204, table 10)
+    static constexpr double kSettles = 2.5e-7;  // s that a bit lies on SDA before SCL is let go (the same table)
+    int    sda = -1, scl = -1;                // the GPIOs; -1: it is off
+    int    address = 0, mask = 0;             // its own, and the bits of that which do not count
+    bool   general = false;                   // what is sent to everybody, to address 0, is meant for it too
+    bool   acks    = true;                    // it acknowledges its address, and the next byte
+    bool   clock = true, data = true;         // the wires as it last saw them
+    enum { Idle, Address, Takes, Gives } state = Idle;
+    int    count = 0, byte = 0, out = 0xff;   // the bits of this byte so far, what they are, and the byte that goes out
+    bool   reads = false, all = false;        // it is read from; it was called as everybody
+    bool   meant = false;                     // it has been called, and that is not over
+    bool   acked = false, more = false, last = false;  // it has acknowledged this byte; the other side has; no byte comes after this one
+    bool   pulls = false, down = false;       // SDA: what it wants, and what it does (that follows a moment later)
+    bool   holds = false;                     // SCL is held down
+    double turns = kNever;                    // when SDA follows
+    bool   waits = false;                     // what has happened waits for the program
+    bool   gone  = false;                     // the program has begun anew since: what waits is no longer meant for it
+    PinHost::Called news;
+    int    as = 0;                            // the address that it was called with
+    double begun = 0.0, since = -1.0;         // when that was, this time and the last time
+    std::string said;                         // what has come or gone since
+    double heldAt = 0.0, longest = 0.0;       // since when SCL is held down; the longest time that it ever was
+    int    notes = 0;                         // PinHost::Remark
+};
+
 class Brain : public PinHost {
 public:
     explicit Brain(const Board& b) : board(b) {
@@ -411,6 +443,7 @@ public:
     };
     Hurry            hurry[64];       // the last bytes that have gone by without their edges
     Panel            panel;
+    Target           targets[2];      // where others call it over I²C
     double           past = 0.0;      // s: so far the circuit has got
     int              lead[64];        // which of its wires a GPIO is, or -1
     std::vector<std::array<int, 11>> shows_;  // what the program takes for the wires of text displays
@@ -457,6 +490,7 @@ public:
         if (panel.hides) catchUp(kNever);
         acts.clear(), dues.clear(), said.clear(), shows_.clear(), cards_.clear(), anew = asleep = false, films = 0.0, wants = 1.0;
         for (Ear& e : ears) e.quiet();
+        for (Target& t : targets) t = Target();
         for (int g = 0; g < 64; ++g) {
             if (origin().frozen >> g & 1) continue;
             Line fresh;
@@ -469,7 +503,7 @@ public:
         const bool  same = l.mode == PinLook::Pwm && to.mode == PinLook::Pwm && l.hertz == to.hertz;
         const Line  was  = l;
         l                = to;
-        l.state = was.state, l.dead = was.dead, l.hurt = was.hurt;
+        l.state = was.state, l.dead = was.dead, l.hurt = was.hurt, l.held = was.held;
         if (l.mode == PinLook::Wave) {
             if (was.mode == PinLook::Wave) l.high = was.high;
             return beat(l, t);
@@ -588,6 +622,122 @@ public:
     void when(double at, std::function<void()> what) override {
         expect(at, std::move(what));
         queue({at, -1, Line()});
+    }
+    // ---- Being called over I²C
+    bool attends(int port, int sda, int scl, int address, int mask, bool general, Pull pull, double at) override {
+        if (port < 0 || port > 1 || (address >= 0 && (beyond(sda) || beyond(scl) || sda == scl))) return false;
+        for (int g : {sda, scl})  // (a pin that somebody drives like this already is left as it is)
+            if (address >= 0 && latest(g).mode != PinLook::Drain) drain(g, false, pull, at);
+        targets[port].gone = true;
+        when(at, [this, port, sda, scl, address, mask, general] {
+            Target&      t = targets[port];
+            const Target old = t;
+            for (int g : {t.sda, t.scl})
+                if (g >= 0) lines[g].held = false;
+            t = Target();
+            t.news.number = old.news.number;  // (the reports go on being counted: a new one is told from an old one by that)
+            if (address < 0) return;
+            t.sda = sda, t.scl = scl, t.address = address & 0x7f, t.mask = mask & 0x7f, t.general = general;
+            t.clock = wireUp(scl), t.data = wireUp(sda);
+            if (old.sda == sda && old.scl == scl) t.since = old.since, t.longest = old.longest, t.notes = old.notes;
+        });
+        return true;
+    }
+    const Called* called(int port) const override {
+        return port >= 0 && port < 2 && targets[port].waits && !targets[port].gone ? &targets[port].news : nullptr;
+    }
+    bool answers(int port, bool acks, int byte, double at) override {
+        if (port < 0 || port > 1) return false;
+        when(at, [this, port, acks, byte, at] {
+            Target& t = targets[port];
+            if (t.sda < 0) return;
+            t.acks = acks;
+            if (byte < 0 || !std::exchange(t.waits, false)) return;
+            if (t.meant && t.state == Target::Gives && t.count == 0) {
+                // The next byte that is read from it: its first bit lies on SDA at once, and SCL is let go a moment later.
+                t.out = byte & 0xff, t.last = !acks, t.pulls = (t.out & 0x80) == 0;
+                lines[t.sda].held = t.down = t.pulls;
+                if (t.said.size() < 4000) t.said += static_cast<char>(t.out);
+                if (t.holds) expect(at + Target::kSettles, [this, port, at] { lets(targets[port], at + Target::kSettles); });
+            } else {
+                lets(t, at);
+            }
+        });
+        return true;
+    }
+    // Another computer is on both of its wires. (Chips that are only ever called, and nothing else on the wires: nobody has to listen.)
+    bool reached(const Target& t) const { return t.sda >= 0 && foot[t.sda] >= 0 && foot[t.scl] >= 0 && !lonely[t.sda] && !lonely[t.scl]; }
+    bool callable() const override {
+        return std::any_of(std::begin(targets), std::end(targets), [this](const Target& t) { return reached(t); });
+    }
+    // What a pin of it sees: the wire; a pin that nothing is connected to is up.
+    bool wireUp(int g) const { return foot[g] < 0 || lines[g].state; }
+    void lets(Target& t, double at) {
+        if (t.scl < 0 || t.waits) return;
+        if (t.holds) t.longest = std::max(t.longest, at - t.heldAt);
+        lines[t.scl].held = t.holds = false;
+    }
+    void remarks(int port, int what) override {
+        if (port >= 0 && port < 2 && targets[port].sda >= 0) targets[port].notes |= what;
+    }
+    // The two wires as they are now; true: it does something else with SCL than before.
+    bool hears(int port, bool clock, bool data, double at) {
+        Target&    t        = targets[port];
+        const bool wasClock = t.clock, wasData = t.data, held = t.holds;
+        t.clock = clock, t.data = data;
+        const auto tell = [&](int status, int byte) { t.news = {at, status, byte, t.news.number + 1}, t.waits = true; };
+        const auto over = [&](int end) {  // it is let go: what was said goes into the list
+            const size_t size = t.said.size();
+            spoke({t.begun, 'I', t.sda, t.as, t.reads, end, std::move(t.said), size, nullptr, true});
+            t.said.clear(), t.meant = false;
+        };
+        if (clock && wasClock) {  // SDA moves while SCL is up: a START, or a STOP
+            if (data == wasData) return false;
+            if (t.meant && t.state == Target::Takes) tell(0xa0, data ? 1 : 0);
+            if (t.meant) over(0);
+            t.state = data ? Target::Idle : Target::Address, t.count = t.byte = 0, t.pulls = false;
+        } else if (clock) {       // SCL rises: a bit counts
+            if (t.state == Target::Address || t.state == Target::Takes) t.byte = t.count < 8 ? t.byte << 1 | (data ? 1 : 0) : t.byte;
+            else if (t.state == Target::Gives && t.count == 8) t.more = !data;
+            if (t.state != Target::Idle) ++t.count;
+        } else if (wasClock) {    // it falls: the next bit may be put out
+            if (t.state == Target::Address && t.count == 8) {
+                t.as = t.byte >> 1, t.reads = (t.byte & 1) != 0, t.all = t.general && t.as == 0 && !t.reads;
+                // (A chip that sleeps lightly hears nothing: the clocks of an ESP32 and of a Pico stand still then.)
+                if (t.acks && wants > 0.0 && (t.all || ((t.as ^ t.address) & ~t.mask & 0x7f) == 0)) t.pulls = true;
+                else t.state = Target::Idle, t.count = 0;
+            } else if (t.state == Target::Address && t.count == 9) {
+                t.state = t.reads ? Target::Gives : Target::Takes, t.meant = true, t.pulls = false, t.count = t.byte = 0;
+                t.begun = t.since = at, t.said.clear();
+                tell(t.reads ? 0xa8 : t.all ? 0x70 : 0x60, 0);
+            } else if (t.state == Target::Takes && t.count == 8) {
+                t.acked = t.pulls = t.acks;
+            } else if (t.state == Target::Takes && t.count == 9) {
+                tell((t.all ? 0x90 : 0x80) | (t.acked ? 0 : 8), t.byte);
+                if (t.acked && t.said.size() < 4000) t.said += static_cast<char>(t.byte);
+                if (!t.acked) over(2), t.state = Target::Idle;
+                t.pulls = false, t.count = t.byte = 0;
+            } else if (t.state == Target::Gives && t.count == 9) {
+                tell(!t.more ? 0xc0 : t.last ? 0xc8 : 0xb8, 0);
+                if (!t.more || t.last) over(0), t.state = Target::Idle;
+                t.count = 0;
+            } else if (t.state == Target::Gives) {
+                t.pulls = t.count < 8 && (t.out >> (7 - t.count) & 1) == 0;
+            }
+        }
+        if (t.waits && !clock) {
+            if (!t.holds) t.heldAt = at;
+            lines[t.scl].held = t.holds = true;
+        }
+        if (t.pulls != t.down && t.turns >= kNever) {
+            t.turns = at + Target::kHolds;
+            expect(t.turns, [this, port] {
+                Target& x = targets[port];
+                x.turns   = kNever;
+                if (x.sda >= 0) lines[x.sda].held = x.down = x.pulls;
+            });
+        }
+        return t.holds != held;
     }
     double soonest(int port) const override {
         const Ear& e = ears[port & 3];
@@ -867,6 +1017,7 @@ private:
             beat(now, t);
             return now.high;
         }
+        if (l.held) return false;
         return l.mode == PinLook::Output ? l.high : l.mode == PinLook::Drain ? l.high && l.pull == Up : l.mode == PinLook::Analog ? l.share * board.logic > board.rises : l.pull == Up;
     }
     double across(int g, double at) const { return view.at(foot[g], at) - view.at(ground, at); }
@@ -993,14 +1144,15 @@ public:
             if (const double below = clamp(c.v(G, k), 0.1, g); g > 0.0) c.current(G, k, below), c.slope(f.down, g);
             if (b_.fixed > 0.0 && (f.gpio == 2 || f.gpio == 3)) c.ohmic(f.up, k, logic_, 1.0 / b_.fixed);
             if (f.gpio == b_.usbIn) c.ohmic(f.up, k, logic_, 1e-3);
-            switch (l.mode == PinLook::Drain && !l.high ? PinLook::Output : l.mode) {
+            const bool sinks = l.held || (l.mode == PinLook::Drain && !l.high), up = l.high && !sinks;
+            switch (sinks ? PinLook::Output : l.mode) {
                 case PinLook::Output: case PinLook::Pwm: case PinLook::Wave: {
                     // A transistor: a resistance as long as the current is small; more than its size allows does not flow.
                     const double most = 3.5 * b_.pinMost, r = ohms_;
-                    const int    to = l.high ? logic_ : G;
+                    const int    to = up ? logic_ : G;
                     double       st;
                     const double i = most * level(c.v(k, to) / (r * most), st);
-                    c.current(k, to, i), c.slope(l.high ? f.up : f.down, st / r);
+                    c.current(k, to, i), c.slope(up ? f.up : f.down, st / r);
                     break;
                 }
                 case PinLook::Analog: {
@@ -1034,6 +1186,12 @@ public:
             if (f.foot != Foot::Reset) continue;
             // (A Nano has two such pins: each of them holds it, and only both let it go.)
             reset = held_ ? std::max(reset, v.passes(f.pin, G, 1.5, true)) : std::min(reset, v.passes(f.pin, G, 0.9, false));
+        }
+        // Where others call it over I²C it must not miss an edge.
+        for (const Target& p : brain_->targets) {
+            if (!on_ || !brain_->reached(p)) continue;
+            for (int g : {p.scl, p.sda})
+                if (const int k = brain_->foot[g]; k >= 0) t = std::min(t, v.passes(k, G, brain_->lines[g].state ? b_.falls : b_.rises, !brain_->lines[g].state));
         }
         return std::min(t, reset);
     }
@@ -1138,6 +1296,16 @@ public:
                            : "The pin " + name + " is destroyed: " + showValue(std::fabs(i), "A", 2) + " flowed through it; " + showValue(b_.pinAmps, "A", 2) + " is what it may carry.";
         }
         heat_ = usb + sum;
+        // Its hardware for being called over I²C looks at the two wires.
+        for (int k = 0; k < 2 && on_; ++k) {
+            Target& p = m.targets[k];
+            if (!m.reached(p)) continue;
+            const bool clock = m.wireUp(p.scl), data = m.wireUp(p.sda);
+            if (clock == p.clock && data == p.data) continue;
+            // (Should both have changed at once: SDA must not seem to move while SCL is up.)
+            if (clock != p.clock && data != p.data) jump = m.hears(k, false, clock ? data : p.data, v.t1) || jump;
+            jump = m.hears(k, clock, data, v.t1) || jump;
+        }
         // A supply that is too high: a little too much takes 20 ms, twice what it survives a quarter of that.
         const double three = v.v(Three, G), over = std::max(five / b_.most5, three / b_.most3);
         strain_ = over > 1.0 ? strain_ + dt / 0.02 * over * over : std::max(0.0, strain_ - dt);
@@ -1222,7 +1390,11 @@ public:
         m.view = v;
         m.program.run(until);
         m.view = View{};
-        if (!m.ended && m.program.over()) m.hush(until, false);
+        if (!m.ended && m.program.over()) {
+            m.hush(until, false);
+            for (int k = 0; k < 2; ++k)  // (and nobody is left who could answer a call)
+                if (m.targets[k].sda >= 0) m.attends(k, -1, -1, -1, 0, false, PinHost::None, until);
+        }
         return !m.acts.empty() ? m.acts.front().at : m.program.halts() ? m.program.clock() : kNever;
     }
     double clock() const override { return on_ && brain_->good ? brain_->program.clock() : kNever; }
@@ -1250,6 +1422,15 @@ public:
     const std::deque<Spoken>& spoken() const override { return brain_->said; }
     const std::vector<std::array<int, 11>>& displays() const override { return brain_->shows_; }
     const std::vector<CardUse>& cards() const override { return brain_->cards_; }
+    Attending          attending(int port) const override {
+        const Target& t = brain_->targets[port & 1];
+        Attending     a;
+        if (t.sda < 0 || !on_) return a;
+        a.address = t.address, a.mask = t.mask, a.general = t.general, a.sda = brain_->foot[t.sda], a.scl = brain_->foot[t.scl];
+        a.since = t.since, a.listens = t.acks, a.held = t.longest, a.notes = t.notes, a.holds = t.holds ? t.heldAt : -1.0;
+        a.rests = brain_->wants <= 0.0;
+        return a;
+    }
     Unseen             hidden(int pin, double now) const override {
         const int g = b_.pins[static_cast<size_t>(pin)].gpio;
         if (g < 0 || brain_->looks[g] <= 0.0 || !brain_->quick(g, brain_->hurry[g].fine) || now <= brain_->hurry[g].at - 1.0 || now >= brain_->hurry[g].at + 3.0) return {};

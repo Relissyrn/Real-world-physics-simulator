@@ -459,6 +459,18 @@ void Lab::drawBuses(const ckt::Part& p, int live, float& y) {
     std::map<int, int> many;
     for (int i : live_.partners(live)) mates.push_back({ckt::addressOf(live_.device(i)), i, dynamic_cast<const ckt::Listener*>(live_.device(i))}), ++many[mates.back().address];
     std::stable_sort(mates.begin(), mates.end(), [](const Mate& a, const Mate& b) { return static_cast<unsigned>(a.address) < static_cast<unsigned>(b.address); });
+    // Other computers on these wires that answer to an address, and this one itself if it does. (From 0x78 on nobody is called: there
+    // the chip of an Uno answers as long as its program has not given it an address.)
+    struct Called {
+        int                      part;
+        ckt::Computer::Attending as;
+        bool                     itself;
+    };
+    std::vector<Called> called;
+    for (const ckt::Live::Neighbour& n : live_.callees(live)) called.push_back({n.part, static_cast<const ckt::Live&>(live_).computer(n.part)->attending(n.port), false});
+    for (int port = 0; port < 2; ++port) called.push_back({live, c->attending(port), true});
+    called.erase(std::remove_if(called.begin(), called.end(), [](const Called& x) { return x.as.address < 0 || x.as.address >= 0x78; }), called.end());
+    for (const Called& x : called) ++many[x.as.address];
     section(L"WHO IS THERE", y);
     for (const Mate& m : mates) {
         const ckt::Part&     q    = live_.sheet().parts[static_cast<size_t>(m.part)];
@@ -481,7 +493,25 @@ void Lab::drawBuses(const ckt::Part& p, int live, float& y) {
         write(says, boxOf(sideX_, y, sideW_, 21.0f), kFontSmallRight, hex(tone));
         y += 21.0f;
     }
-    if (mates.empty())
+    for (const Called& x : called) {
+        const ckt::Part& q = live_.sheet().parts[static_cast<size_t>(x.part)];
+        const Id         id{wPart, q.id, 10 + static_cast<int>(&x - called.data())};
+        std::wstring     says = x.itself ? L"not called yet" : L"not asked yet";
+        uint32_t         tone = theme::kMuted;
+        if (many[x.as.address] > 1) says = L"the address is taken twice", tone = theme::kBad;
+        else if (!x.as.listens) says = L"does not listen", tone = theme::kWarn;
+        else if (x.as.rests) says = L"sleeps", tone = theme::kWarn;
+        else if (x.as.since >= 0.0) says = x.itself ? L"is called" : L"answers", tone = theme::kGood;
+        hot(boxOf(sideX_ - 6.0f, y, sideW_ + 12.0f, 21.0f), id, [this, part = q.id] { picked_ = {part}, showPart(part); }).tip =
+            (x.itself ? std::wstring(L"Its program answers to this address itself") : fromUtf8(q.kind().name) + L": its program answers to this address") +
+            (x.as.since >= 0.0 ? L": the last time was " + labValue(std::max(0.0, live_.time() - x.as.since), "s", 2) + L" ago." : L".");
+        if (over(id)) round(boxOf(sideX_ - 6.0f, y, sideW_ + 12.0f, 21.0f), 4.0f, hex(theme::kInk, 0.05f));
+        write(fromUtf8(ckt::addressText(x.as.address)), boxOf(sideX_, y, 60.0f, 21.0f), kFontKey, hex(theme::kText));
+        write(cut(x.itself ? std::wstring(L"this computer") : fromUtf8(q.name + "  " + q.kind().name), sideW_ - 50.0f - widthOf(says, kFontSmall) - 10.0f, kFontBody), boxOf(sideX_ + 50.0f, y, sideW_, 21.0f), kFontBody, hex(theme::kText));
+        write(says, boxOf(sideX_, y, sideW_, 21.0f), kFontSmallRight, hex(tone));
+        y += 21.0f;
+    }
+    if (mates.empty() && called.empty())
         y = paragraph(L"No display and no sensor hangs on its pins. The shelf has them in the groups Displays and Modules. Those with SCL and SDA can all share the same two pins.", sideX_, y, sideW_, kFontSmall, hex(theme::kFaint));
     y += 10.0f;
 
@@ -499,20 +529,43 @@ void Lab::drawBuses(const ckt::Part& p, int live, float& y) {
         return;
     }
     if (saidRate_ > 0.0) write(steady({wReading, p.id, 40}, [&] { return wfmt(saidRate_ < 9.95 ? L"%.1f a second" : L"%.0f a second", saidRate_); }), {sideX_, y - 26.0f, sideX_ + sideW_, y - 8.0f}, kFontSmallRight, hex(theme::kFaint));
-    const float bytesAt = sideX_ + 132.0f;
+    // With whom, row by row. Their column is as wide as the longest of the names needs: "0x08 NANO1" more than "0x3C U1".
+    struct Row { const ckt::Part* part; std::wstring who; };
+    std::vector<Row>                                   rows;
+    std::vector<std::pair<std::wstring, std::wstring>> names;  // a name, and as much of it as there is room for
+    const float                                        nameRoom = 112.0f;
+    float                                              widest = 58.0f;
     for (const ckt::Spoken& s : said_) {
         const Mate* with = nullptr;
         for (const Mate& m : mates)
             if (!with && (s.bus == 'I' ? m.address == s.address : m.chip == s.who)) with = &m;
         const ckt::Part* part = with ? &live_.sheet().parts[static_cast<size_t>(with->part)] : nullptr;
         std::wstring     who  = part ? fromUtf8(part->name) : L"";
-        if (s.bus == 'I') who = fromUtf8(ckt::addressText(s.address)) + (who.empty() ? L"" : L" ") + who;
+        for (const Called& x : called)  // (another computer)
+            if (s.bus == 'I' && !s.called && who.empty() && !x.itself && x.as.address == s.address) who = fromUtf8(live_.sheet().parts[static_cast<size_t>(x.part)].name);
+        if (s.bus == 'I' && s.called) who = L"as " + fromUtf8(ckt::addressText(s.address));  // (somebody has called this one)
+        else if (s.bus == 'I') who = fromUtf8(ckt::addressText(s.address)) + (who.empty() ? L"" : L" ") + who;
         else if (who.empty())  // (another computer, or nobody: which pin it was)
             for (const ckt::HeaderPin& q : ckt::boardOf(p.is).pins)
                 if (q.gpio == s.pin && who.empty()) who = fromUtf8(q.name);
+        auto known = std::find_if(names.begin(), names.end(), [&](const auto& n) { return n.first == who; });
+        if (known == names.end()) {  // (measured once, not in every row)
+            const float needs = widthOf(who, kFontSmall);
+            widest            = std::max(widest, std::min(needs, nameRoom));
+            names.emplace_back(who, needs > nameRoom ? cut(who, nameRoom, kFontSmall) : who);
+            known = names.end() - 1;
+        }
+        rows.push_back({part, known->second});
+    }
+    const float arrowAt = sideX_ + 59.0f + widest, bytesAt = arrowAt + 15.0f;
+    size_t      row     = 0;
+    for (const ckt::Spoken& s : said_) {
+        const ckt::Part*    part = rows[row].part;
+        const std::wstring& who  = rows[row++].who;
         write(wfmt(L"%.4f", s.at), boxOf(sideX_ - 8.0f, y, 54.0f, 17.0f), kFontSmallRight, hex(theme::kFaint));
-        write(who, boxOf(sideX_ + 54.0f, y, 64.0f, 17.0f), kFontSmall, hex(theme::kMuted));
-        write(s.read ? L"\u2190" : L"\u2192", boxOf(sideX_ + 117.0f, y, 14.0f, 17.0f), kFontSmall, hex(s.read ? theme::kGood : theme::kAccent));
+        write(who, boxOf(sideX_ + 54.0f, y, widest + 6.0f, 17.0f), kFontSmall, hex(theme::kMuted));
+        const bool came = s.read != s.called;  // (who is called and read from sends)
+        write(came ? L"\u2190" : L"\u2192", boxOf(arrowAt, y, 14.0f, 17.0f), kFontSmall, hex(came ? theme::kGood : theme::kAccent));
         const wchar_t*     end  = !s.end ? L"" : s.bus == 'O' || (s.bus == 'I' && s.end == 1) ? L"nobody answers" : s.bus != 'I' ? s.read ? L"broken" : L"nothing is connected" : s.end == 2 ? L"refused" : L"SCL is held down";
         const std::wstring size = s.size > 8 && s.end == 0 ? wfmt(L"%d bytes", static_cast<int>(s.size)) : L"";
         const float        room = sideX_ + sideW_ - bytesAt - (size.empty() ? 0.0f : widthOf(size, kFontSmall) + 8.0f) - (*end ? widthOf(end, kFontSmall) + 8.0f : 0.0f);

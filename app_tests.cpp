@@ -1278,10 +1278,11 @@ struct AppChecks {
                 for (const double window : {0.01, 0.02, 0.05, 0.1, 0.2, 0.5}) {
                     l.setWindow(window), frame(a, 1.0 / 60.0), frame(a, 1.0 / 60.0);
                     if (l.live_.blind() > 0.0) for (int i = 0; i < 100 && l.live_.blind() > 0.0; ++i) frame(a, 1.0 / 60.0);  // (the rest of the message that is under way)
-                    const double from = l.live_.time();
+                    const double from = l.live_.time(), owed = l.owed_;
                     for (int i = 0; i < 12; ++i) frame(a, 1.0 / 60.0);
                     const double went = l.live_.time() - from;
-                    if (went > 12.0 / 60.0 + 1e-9) bad += fmt(" %s, %.0f ms: %.3f s instead of 0.2;", key, 1e3 * window, went);
+                    // (What earlier frames could not compute these may make up for, on a slow computer: that much more is no haste.)
+                    if (went > 12.0 / 60.0 + (owed - l.owed_) + 1e-9) bad += fmt(" %s, %.0f ms: %.3f s instead of 0.2;", key, 1e3 * window, went);
                     asked += 0.2;
                 }
             }
@@ -1332,6 +1333,57 @@ struct AppChecks {
             if (nobody.find("nobody answers") == std::string::npos) bad += " without its sensors: " + nobody.substr(0, 300) + ";";
             l.boardTab_ = 0;
             check(bad.empty(), "the side panel lists who hangs on a computer's pins and what was said last, and that nobody answers", bad.c_str());
+        }
+        // Two computers on one bus: the one that asks lists the other one by its address, and the one that is called lists itself.
+        {
+            std::string bad;
+            const auto  lacks = [&](const char* whose, const std::string& words, std::initializer_list<const char*> wanted) {
+                for (const char* want : wanted)
+                    if (words.find(want) == std::string::npos) bad += std::string(" ") + whose + ": no '" + want + "' in " + words.substr(0, 400) + ";";
+            };
+            openExample(a, "asks"), run(1.2);
+            l.picked_ = {part(a, "UNO1")->id}, l.boardTab_ = 3, l.saidFor_ = 0, frame(a);
+            lacks("the Uno that asks", wordsOn(a.overlayLayer_, l.side_), {"0x08|", "NANO1  Arduino Nano|", "answers|", "0x08 NANO1|", "00 00|"});
+            l.picked_ = {part(a, "NANO1")->id}, l.saidFor_ = 0, frame(a);
+            lacks("the Nano that is called", wordsOn(a.overlayLayer_, l.side_), {"0x08|", "this computer|", "is called|", "as 0x08|", "00 00|"});
+            // The name of the other one has its room: the arrow behind it begins where the longest name ends.
+            float name = 0.0f, arrow = 0.0f;
+            l.picked_ = {part(a, "UNO1")->id}, l.saidFor_ = 0, frame(a);
+            for (size_t i = 0; i < a.overlayLayer_.count; ++i) {
+                const DrawCall& d = a.overlayLayer_.calls[i];
+                if (d.kind != DrawCall::kText) continue;
+                if (const std::string words = toUtf8(d.text); words == "0x08 NANO1" && name == 0.0f) name = d.v[0] + l.widthOf(d.text, kFontSmall);
+                else if ((words == "\xe2\x86\x90" || words == "\xe2\x86\x92") && arrow == 0.0f && name > 0.0f) arrow = d.v[0];
+            }
+            if (name == 0.0f || arrow == 0.0f || arrow < name + 2.0f) bad += fmt(" the name ends at %.1f and the arrow begins at %.1f;", name, arrow);
+            // A Pico that sleeps lightly does not hear its address: the one that calls it sees why nobody answers.
+            openExample(a, "registers");
+            for (ckt::Part& p : l.sheet_.parts)
+                if (p.name == "PICO1") p.text = "from machine import Pin, I2CTarget\nimport machine, time\nport = I2CTarget(0, 0x41, mem=bytearray(8), scl=Pin(5), sda=Pin(4))\ntime.sleep_ms(300)\nmachine.lightsleep(60000)\n";
+            l.changed(), l.runProgram(part(a, "PICO1")->id), run(0.9);
+            l.picked_ = {part(a, "ESP1")->id}, l.boardTab_ = 3, l.saidFor_ = 0, frame(a);
+            lacks("beside a Pico that sleeps", wordsOn(a.overlayLayer_, l.side_), {"0x41|", "PICO1  Raspberry Pi Pico|", "sleeps|", "nobody answers|"});
+            l.boardTab_ = 0;
+            check(bad.empty(), "two computers on one bus: each lists the other one, what came and what went, and that one of them sleeps", bad.c_str());
+        }
+        // Time that a frame could not compute is made up for, and never more than that: the circuit's clock does not run ahead of the window's.
+        {
+            std::string bad;
+            openExample(a, "asks"), frame(a);
+            const double from = l.live_.time(), before = l.owed_;
+            double       most = 0.0;
+            for (int i = 0; i < 90; ++i) frame(a, 1.0 / 60.0), most = std::max(most, l.owed_);
+            const double went = l.live_.time() - from;
+            if (went > 1.5 + before + 1e-9 || went <= 0.0) bad += fmt(" in 1.5 s of the window the circuit went on by %.4f s;", went);
+            if (most > 0.05 * l.speed_ + 1e-12 || l.owed_ < 0.0) bad += fmt(" it owes %.4f s, and owed up to %.4f s;", l.owed_, most);
+            if (!(l.pace_ > 0.0 && l.pace_ <= 1.0)) bad += fmt(" a pace of %.3f;", l.pace_);
+            // A debt that nothing could pay is cut down to that twentieth, and counts as time that is lost; it is forgotten when time stands still.
+            l.owed_ = 30.0, l.pace_ = 1.0, frame(a, 1.0 / 60.0);
+            if (l.owed_ > 0.05 * l.speed_ + 1e-12 || l.pace_ >= 1.0) bad += fmt(" of a debt of 30 s it keeps %.4f s, and calls its pace %.3f;", l.owed_, l.pace_);
+            l.owed_ = 0.03, l.pause(true), frame(a, 1.0 / 60.0);
+            if (l.owed_ != 0.0) bad += fmt(" it owes %.4f s while time stands still;", l.owed_);
+            l.pause(false), l.setSpeed(l.speed_);
+            check(bad.empty(), "what a frame cannot compute of its time the next ones make up for: a twentieth of a second at most, and never ahead of the clock", bad.c_str());
         }
     }
 

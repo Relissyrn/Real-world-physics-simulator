@@ -107,8 +107,9 @@ Did told(Call& c, const Talk& t, const Value& fine) {
     const Manners of = manners(c);
     if (of == OfSketch) return c.give(Value::of(t.end == Talk::Nobody ? 2 : t.end == Talk::Refused ? 3 : t.end == Talk::Lost ? 4 : 5));
     if (of == OfSoft && t.end == Talk::Refused) return c.give(Value::of(t.taken));
-    if (t.end == Talk::Lost) return osError(c, of == OfPico ? 5 : 116);
-    return osError(c, t.end == Talk::Stuck ? (of == OfPi ? 110 : 116) : of == OfPi ? 121 : of == OfPico ? 5 : 19);
+    const int late = errorNumber(c.m, "ETIMEDOUT");  // (110; an ESP32 counts its errors differently, there it is 116)
+    if (t.end == Talk::Lost) return osError(c, of == OfPico ? 5 : late);
+    return osError(c, t.end == Talk::Stuck ? late : of == OfPi ? 121 : of == OfPico ? 5 : 19);
 }
 bool addressIn(Call& c, const Value* v, int& a) {
     if (!v || !v->whole()) return needs(c, "an address is a whole number, such as 0x3C"), false;
@@ -420,11 +421,11 @@ Did wPanel(Call& c) {  // ((RS, RW, E, the four or eight data lines)): a program
 }
 Did wExtra(Call& c) { return c.give(Value::of(static_cast<long long>(c.m.pace.extra))); }  // bytes of the memory that an ESP32-CAM has besides its own
 
-const std::vector<Entry> kWires = {{"i2c", wI2c, 0, 0}, {"uart", wUart, 0, 0}, {"spi", wSpi, 0, 0}, {"lights", wLights, 0, 0}, {"dips", wDips, 0, 0}, {"reset", wReset, 0, 0}, {"tell", wTell, 0, 0}, {"hear", wHear, 0, 0}, {"drain", wDrain, 0, 0}, {"error", wError, 0, 0},
+const std::vector<Entry> kWires = {{"i2c", wI2c, 0, 0}, {"target", wTarget, 0, 0}, {"uart", wUart, 0, 0}, {"spi", wSpi, 0, 0}, {"lights", wLights, 0, 0}, {"dips", wDips, 0, 0}, {"reset", wReset, 0, 0}, {"tell", wTell, 0, 0}, {"hear", wHear, 0, 0}, {"drain", wDrain, 0, 0}, {"error", wError, 0, 0},
                                     {"output", wOutput, 0, 0}, {"input", wInput, 0, 0}, {"level", wLevel, 0, 0}, {"nobody", wNobody, 0, 0}, {"pwm", wPwm, 0, 0}, {"board", wBoard, 0, 0}, {"text", wText, 0, 0}, {"store", wStore, 0, 0},
                                    {"core", wCore, 0, 0}, {"ends", wEnds, 0, 0}, {"anew", wAnew, 0, 0}, {"extra", wExtra, 0, 0}, {"number", wNumber, 0, 0}, {"panel", wPanel, 0, 0},
                                    {"PI", nullptr, OfPi, 'i'}, {"PICO", nullptr, OfPico, 'i'}, {"ESP", nullptr, OfEsp, 'i'}, {"SOFT", nullptr, OfSoft, 'i'}, {"SKETCH", nullptr, OfSketch, 'i'}};
-const std::vector<Entry> kMachinePorts = {{"I2C", mI2c<false>, 0, 0}, {"SoftI2C", mI2c<true>, 0, 0}, {"UART", mUart, 0, 0}, {"SPI", mSpi, 0, 0}, {"SoftSPI", mSoftSpi, 0, 0}, {"bitstream", mBitstream, 0, 0}};
+const std::vector<Entry> kMachinePorts = {{"I2C", mI2c<false>, 0, 0}, {"SoftI2C", mI2c<true>, 0, 0}, {"I2CTarget", mTarget, 0, 0}, {"UART", mUart, 0, 0}, {"SPI", mSpi, 0, 0}, {"SoftSPI", mSoftSpi, 0, 0}, {"bitstream", mBitstream, 0, 0}};
 
 const struct {
     Thing       thing;
@@ -444,6 +445,7 @@ bool pinAt(Call& c, int& gpio) {
     gpio = v && v->is(Sort::Gadget) && static_cast<Gadget*>(v->o)->thing == Thing::Pin ? static_cast<Gadget*>(v->o)->pins[0] : v && v->whole() ? static_cast<int>(v->i) : -1;
     return c.m.pins.exists(gpio) ? true : (c.raise("ValueError", v && v->whole() ? "there is no pin " + std::to_string(v->i) : "a pin is needed"), false);
 }
+bool pinNamed(Call& c, const Value* v, int& gpio, const char* wrong) { return pinOf(c, v, gpio, wrong); }
 const std::vector<Entry>& wiresEntries() { return kWires; }
 const std::vector<Entry>& machinePorts() { return kMachinePorts; }
 NativeFn                  portMethod(const Gadget& g, const std::string& name) {
@@ -457,6 +459,7 @@ std::string portText(const Machine& m, const Gadget& g) {
     auto n = [&g](int k) { return std::to_string(static_cast<long long>(g.num[k])); };
     if (g.thing == Thing::Uart && m.language == Language::MicroPython) return uartText(m, g);
     if (g.thing == Thing::Spi && m.language == Language::MicroPython) return spiText(m, g);
+    if (g.thing == Thing::Target) return targetText(g);
     if (g.thing != Thing::I2c || m.language != Language::MicroPython) return "";
     const std::string scl = "scl=" + std::to_string(g.pins[1]) + ", sda=" + std::to_string(g.pins[0]), freq = "freq=" + n(0), wait = "timeout=" + std::to_string(static_cast<long long>(g.num[1] * 1e6 + 0.5));
     if (g.num[3] == OfSoft) return "SoftI2C(" + scl + ", " + freq + ")";

@@ -77,6 +77,7 @@ struct Spoken {  // a conversation over a bus, for whoever wants to see them lis
     std::string bytes;           // the first ones
     size_t      size = 0;        // how many there were
     const Listener* who = nullptr;  // whom it was with, if that is known: only to be compared, it may be gone
+    bool        called = false;  // it was this computer that another one called: 'read' then says that it was read from
 };
 
 struct CardUse {  // what a library says about a memory card: over which pins it talks to it, and what has come of it
@@ -185,6 +186,40 @@ public:
     virtual void   slumbers(double at, const Slumber& s) { (void)s, reboot(at); }
     virtual void   freeze(int gpio, bool on, double at) { (void)gpio, (void)on, (void)at; }
     virtual void   needs(double share, double at) { (void)share, (void)at; }  // of its usual current: a slower processor, a light sleep (0)
+    // ---- Being called over I²C. The computer has hardware of its own for that, as the chip of an Uno has (its TWI): told which address
+    // is its own, it watches the two wires by itself. It acknowledges its address and the bytes that come, and puts out what is
+    // read from it. After each of these steps it says what has happened, and holds SCL down until the program has told it how to go
+    // on: so nothing is lost, however slow the program is. There are two of them, 0 and 1.
+    struct Called {
+        double at     = 0.0;  // s
+        // As the status register of the chip has it. It was called to be written to: 0x60 (0x70: with address 0, as everybody); a byte has
+        // come and was acknowledged: 0x80 (0x90), or was not: 0x88 (0x98); that is over: 0xA0, with a STOP (byte 1) or a new START (0). It was called
+        // to be read from: 0xA8; a byte has gone out and was acknowledged: 0xB8, or was not: 0xC0; the one that it had called its last
+        // has gone out, and more are wanted: 0xC8.
+        int    status = 0;
+        int    byte   = 0;    // the one that has come
+        int    number = 0;    // each has another one
+    };
+    // From now on, at these two pins. mask: the bits of the address that do not count; general: address 0 is meant for it, too.
+    // An address below 0: no longer.
+    virtual bool attends(int port, int sda, int scl, int address, int mask, bool general, Pull pull, double at) {
+        return (void)port, (void)sda, (void)scl, (void)address, (void)mask, (void)general, (void)pull, (void)at, false;
+    }
+    virtual const Called* called(int port) const { return (void)port, nullptr; }  // what waits for the program; null: nothing does
+    // The program's answer: it may go on. acks: it is to acknowledge the next byte, or its address when it is called again; byte: the
+    // next one that goes out, if it is being read from. A byte below 0: only what it acknowledges changes; what waits goes on waiting.
+    virtual bool answers(int port, bool acks, int byte, double at) { return (void)port, (void)acks, (void)byte, (void)at, false; }
+    // Could anybody call it now: does it attend, and is another computer on both of its wires? (Its program must not get ahead then.)
+    virtual bool callable() const { return false; }
+    // What a library has noticed about the program that answers, for whoever looks for mistakes.
+    enum Remark {
+        Unread    = 1,   // a message was thrown away, because the one before it had not been read to its end
+        Untimely  = 2,   // an answer was written when nobody had asked: it went nowhere
+        Unready   = 4,   // somebody read, and nothing lay ready
+        Unasked   = 8,   // somebody read, and the program has no function for that
+        Unheard   = 16   // a message came, and the program has no function for that
+    };
+    virtual void remarks(int port, int what) { (void)port, (void)what; }
     // ---- For a chip that carries out machine code (avr.cpp)
     // Pulses: one of them rises at a certain moment.
     virtual bool   pulses(int gpio, double hertz, double duty, double rises, double at) { return (void)rises, pwm(gpio, hertz, duty, at); }

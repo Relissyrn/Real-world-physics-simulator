@@ -133,6 +133,12 @@ public:
         static const std::vector<int> none;
         return part >= 0 && part < static_cast<int>(partners_.size()) ? partners_[static_cast<size_t>(part)] : none;
     }
+    // The other computers that answer to an address over I²C, on wires that pins of this one lead to: their parts, and which of the
+    // two ports of each it is (Computer::attending).
+    struct Neighbour {
+        int part, port;
+    };
+    std::vector<Neighbour> callees(int part) const;
     // Bytes have just gone by on this net without their edges, though a scope looks at it.
     Unseen         hidden(int net) const;
     // The scope has begun to look for the edges, but a message is still on its way without them: for how long (s). 0: no.
@@ -278,6 +284,7 @@ private:
     std::vector<int>            device_;       // by part
     std::vector<std::vector<int>> partners_;   // by part: see partners()
     std::vector<char>           carries_;      // by part: it belongs to the wires between a computer and a chip
+    std::vector<std::vector<int>> reach_;      // by part: the nets that pins of a computer lead to, in rising order
     struct Glimpse {
         int net, part, pin;
     };

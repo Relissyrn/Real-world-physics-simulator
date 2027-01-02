@@ -148,10 +148,13 @@ public:
 import _wires
 from _sketch import Stream, BOARD, UNO
 ROOM = 32 if UNO else 128 if BOARD == "ESP32" else 256
+ESP = BOARD == "ESP32"
 PINS = ((21, 22), (-1, -1)) if BOARD == "ESP32" else ((4, 5), (26, 27)) if BOARD == "PICO" else ((18, 19), (18, 19))
 class TwoWire(Stream):
     def __init__(self, bus=0):
         self.raw = None
+        self.port = None      # where others call this board, if they do (targets.cpp)
+        self.bus = bus & 1
         self.sda, self.scl = PINS[bus & 1]
         self.hz = 100000
         self.wait = 0 if UNO else 0.05
@@ -160,23 +163,78 @@ class TwoWire(Stream):
         self.got = b""
         self.at = 0
         self.late = False
-    def begin(self, sda=-1, scl=-1, hz=0):
-        if sda >= 0 and scl < 0:
-            raise RuntimeError("a computer that others call over I2C (Wire.begin(address)) is not simulated")
-        if sda >= 0:
-            self.sda, self.scl = sda, scl
-        if hz > 0:
-            self.setClock(hz)
+        self.sending = False  # between beginTransmission() and endTransmission()
+        self.taken = self.asked = None
+    def begin(self, a=-1, b=-1, c=0, d=None):
+        me = -1
+        if d is not None:       # an ESP32's begin(address, SDA, SCL, hertz)
+            me, a, b, c = a & 127, b, c, d
+        elif a >= 0 and b < 0:  # begin(address)
+            me, a = a & 127, -1
+        if a >= 0 and b >= 0:
+            self.sda, self.scl = a, b
+        if c > 0:
+            self.setClock(c)
+        if self.sda < 0:
+            raise RuntimeError("Wire1 has no pins of its own here: Wire1.begin(SDA, SCL)")
+        if not UNO and (me >= 0 or self.port is not None):
+            # Here a board either calls others or is called: whatever it has begun as, it stays.
+            if me >= 0 and self.raw is None and self.port is None:
+                self.port = _wires.target(self.bus, self.sda, self.scl, me, ROOM, self._came, self._wanted if ESP else self.asked)
+            return me >= 0 and self.port is not None
+        if me >= 0:
+            self.port = _wires.target(self.bus, self.sda, self.scl, me, ROOM, self._came, self.asked)
         if self.raw is None:
-            if self.sda < 0:
-                raise RuntimeError("Wire1 has no pins of its own here: Wire1.begin(SDA, SCL)")
             self.raw = _wires.i2c(_wires.SKETCH, self.sda, self.scl, self.speed(), self.wait, True)
         return True
     def end(self):
-        if self.raw:
+        if self.port is not None:
+            self.port._close()
+        if self.raw or self.port is not None:
             _wires.input(self.sda, 0)
             _wires.input(self.scl, 0)
-        self.raw = None
+        self.raw = self.port = None
+    def onReceive(self, fn):
+        self.taken = fn
+    def onRequest(self, fn):
+        self.asked = fn
+        if self.port is not None and not ESP:
+            self.port._asks(fn)  # (whoever reads makes it run, with nothing in between)
+    def slaveWrite(self, x, n=-1):  # an ESP32: this lies ready for whoever reads next
+        if self.port is None:
+            return 0
+        if isinstance(x, str):
+            x = x.encode()
+        if n >= 0:
+            x = x[:n]
+        try:
+            return self.port._load(bytes(x))
+        except ValueError:
+            return self.port._load(bytes([v & 255 for v in x]))
+    def _came(self, data):  # a message for this board is complete
+        if self.taken is None:
+            if data:
+                self.port._note(16)
+            return
+        if UNO and self.at < len(self.got):
+            self.port._note(1)
+            return  # (an Uno: what has not been read to its end stands in the way of the next)
+        self.got, self.at = data, 0
+        self.taken(len(data))
+        if BOARD == "PICO":
+            self.got = b""  # (what the function has not read is gone)
+    def _wanted(self):  # an ESP32: somebody has just read from this board, and what is written now lies ready for the next time
+        if self.asked is None:
+            return
+        self.out = bytearray()
+        self.asked()
+        if self.out:
+            self.port._load(bytes(self.out))
+            self.out = bytearray()
+    def write(self, x, n=-1):
+        if self.port is None or self.sending or ESP:
+            return Stream.write(self, x, n)
+        return self.port._send(x, n, self.wait)  # an answer for whoever reads from this board
     def setPins(self, sda, scl):
         self.sda, self.scl = sda, scl
         return True
@@ -213,17 +271,25 @@ class TwoWire(Stream):
     def beginTransmission(self, address):
         self.to = address & 127
         self.out = bytearray()
+        self.sending = True
     def send(self, b):
+        if self.port is not None and not self.sending and not ESP:
+            return self.port._send(b, -1, self.wait)
         n = min(len(b), ROOM - len(self.out))
         self.out += b[:n]
         return n
     def endTransmission(self, stop=True):
+        self.sending = False
+        if self.raw is None and self.port is not None:
+            return 4  # (it is there to be called, and calls nobody)
         r = self.wires()._put(self.to, bytes(self.out), stop)
         self.out = bytearray()
         if r == 5:
             self.late = True
         return r
     def requestFrom(self, address, n, stop=True):
+        if self.raw is None and self.port is not None:
+            return 0
         self.got = self.wires()._get(address & 127, min(n, ROOM), stop)
         self.at = 0
         return len(self.got)
@@ -252,6 +318,12 @@ public:
   bool begin(int address);
   void end();
   void setClock(uint32_t hertz);
+  void onReceive(void (*fn)(int));
+  void onRequest(void (*fn)());
+#if defined(ESP32)
+  bool begin(uint8_t address, int sda, int scl, uint32_t hertz);
+  size_t slaveWrite(const uint8_t* data, size_t n);
+#endif
 #if defined(__AVR__)
   void setWireTimeout(uint32_t us = 25000, bool reset = false);
   bool getWireTimeoutFlag();

@@ -191,6 +191,7 @@ double Avr::run(double until) {
         if (ram_[0xc1] & 0x10) hearsNext(now_);
     }
     if (seen_ > known_) known_ = seen_, look();
+    if (twiAs_ >= 0) twiListens();
     const Cycle end = after(until);
     while (!over_) {
         wait_           = false;

@@ -973,6 +973,7 @@ void Live::lookAround() {
         else c.faces(nullptr, 1.0, 1.0, 1.0, 1.0);
     }
     partners_.assign(sheet_.parts.size(), {});
+    reach_.assign(sheet_.parts.size(), {});
     carries_.assign(sheet_.parts.size(), 0);
     glimpses_.clear();
     for (size_t i = 0; i < sheet_.parts.size(); ++i) {
@@ -1018,10 +1019,13 @@ void Live::lookAround() {
                     if (!firm[static_cast<size_t>(to)] && std::find(ways.begin(), ways.end(), to) == ways.end()) ways.push_back(to);
                 }
             }
+            reach_[i].insert(reach_[i].end(), ways.begin(), ways.end());
             if (there[k].empty() && from[k].empty()) continue;
             for (int n : ways)
                 for (const auto& q : on[static_cast<size_t>(n)]) carries_[static_cast<size_t>(q.first)] = 1;
         }
+        std::sort(reach_[i].begin(), reach_[i].end());
+        reach_[i].erase(std::unique(reach_[i].begin(), reach_[i].end()), reach_[i].end());
         if (c->watched(looks, lonely, leads, there, from)) engine_->jump();
         std::vector<Camera*> cameras;
         for (size_t k = 0; k < looks.size(); ++k) {
@@ -1031,6 +1035,22 @@ void Live::lookAround() {
         }
         if (c->sees(cameras)) mistakes_.erase(sheet_.parts[i].id), engine_->jump();
     }
+}
+
+std::vector<Live::Neighbour> Live::callees(int part) const {
+    std::vector<Neighbour> all;
+    if (part < 0 || part >= static_cast<int>(reach_.size()) || nets_.pins.size() != sheet_.parts.size()) return all;
+    const std::vector<int>& mine = reach_[static_cast<size_t>(part)];
+    const auto reached = [&](size_t other, int pin) {
+        const std::vector<int>& pins = nets_.pins[other];
+        return pin >= 0 && pin < static_cast<int>(pins.size()) && !nets_.loose[other][static_cast<size_t>(pin)] && std::binary_search(mine.begin(), mine.end(), pins[static_cast<size_t>(pin)]);
+    };
+    for (size_t k = 0; k < sheet_.parts.size(); ++k) {
+        const Computer* const c = static_cast<int>(k) == part ? nullptr : computer(static_cast<int>(k));
+        for (int port = 0; c && port < 2; ++port)
+            if (const Computer::Attending a = c->attending(port); a.address >= 0 && reached(k, a.sda) && reached(k, a.scl)) all.push_back({static_cast<int>(k), port});
+    }
+    return all;
 }
 
 Unseen Live::hidden(int net) const {

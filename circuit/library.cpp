@@ -1899,7 +1899,9 @@ bool constantOf(const char* type, const std::string& name, int& number) {
         int         number;
     } kAll[] = {{"Pin", "IN", 0}, {"Pin", "OUT", 1}, {"Pin", "OPEN_DRAIN", 2}, {"Pin", "PULL_UP", 1}, {"Pin", "PULL_DOWN", 2}, {"Pin", "IRQ_FALLING", 4}, {"Pin", "IRQ_RISING", 8},
                 {"Timer", "ONE_SHOT", 0}, {"Timer", "PERIODIC", 1}, {"ADC", "ATTN_0DB", 0}, {"ADC", "ATTN_2_5DB", 1}, {"ADC", "ATTN_6DB", 2}, {"ADC", "ATTN_11DB", 3}, {"ADC", "WIDTH_9BIT", 9},
-                {"ADC", "WIDTH_10BIT", 10}, {"ADC", "WIDTH_11BIT", 11}, {"ADC", "WIDTH_12BIT", 12}, {"SPI", "MSB", 0}, {"SPI", "LSB", 1}, {"SoftSPI", "MSB", 0}, {"SoftSPI", "LSB", 1}};
+                {"ADC", "WIDTH_10BIT", 10}, {"ADC", "WIDTH_11BIT", 11}, {"ADC", "WIDTH_12BIT", 12}, {"SPI", "MSB", 0}, {"SPI", "LSB", 1}, {"SoftSPI", "MSB", 0}, {"SoftSPI", "LSB", 1},
+                {"I2CTarget", "IRQ_ADDR_MATCH_READ", 1}, {"I2CTarget", "IRQ_ADDR_MATCH_WRITE", 2}, {"I2CTarget", "IRQ_READ_REQ", 4}, {"I2CTarget", "IRQ_WRITE_REQ", 8},
+                {"I2CTarget", "IRQ_END_READ", 16}, {"I2CTarget", "IRQ_END_WRITE", 32}};
     for (const auto& k : kAll)
         if (std::strcmp(type, k.of) == 0 && name == k.name) return number = k.number, true;
     return false;

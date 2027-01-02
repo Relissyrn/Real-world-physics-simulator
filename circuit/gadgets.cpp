@@ -1762,6 +1762,7 @@ NativeFn gadgetMethod(const Gadget& g, const std::string& name) {
     if (g.thing == Thing::Network || g.thing == Thing::Tensor) return networkMethod(g, name);
     if (g.thing == Thing::Film) return cameraMethod(name);
     if (g.thing == Thing::Hearing) return infraredMethod(name);
+    if (g.thing == Thing::Target) return targetMethod(g, name);
     if (g.thing >= Thing::Card) return cardMethod(g, name);
     return g.thing == Thing::Canvas ? canvasMethod(name) : g.thing == Thing::File ? fileMethod(name) : portMethod(g, name);
 }
@@ -1775,6 +1776,7 @@ Did      gadgetAttribute(Machine& m, Fiber& f, Gadget& g, const std::string& nam
     auto oops = [&m](const char* cls, const std::string& s) { return m.thrown_ = m.exception(cls, s), Did::Raise; };
     if (is({"pin"}) && g.thing <= Thing::Servo) return give(m.str(pinName(m, g.pins[0])));
     if (g.thing == Thing::File && fileAttribute(m, g, name, out)) return Did::Done;
+    if (g.thing == Thing::Target && targetAttribute(m, g, name, out)) return Did::Done;
     if (is({"closed"})) return give(Value::of(g.pins[0] < 0));
     if (is({"values"}) && g.thing <= Thing::Distance) {  // one after the other, without end (books_zero.cpp)
         const Value all = m.globals[static_cast<size_t>(m.name("_zero:_values"))];

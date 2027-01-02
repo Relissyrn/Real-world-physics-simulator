@@ -5,9 +5,10 @@
 //  timers, SPI, the serial port, I²C, the comparator and the converter; and the
 //  EEPROM. The names are those that the data sheet and avr-libc give the registers.
 //
-//  Not there: the chip as a slave of I²C or SPI, the serial port as an SPI, timer 2
-//  with a clock crystal of its own, writing to the program memory, and an interrupt
-//  of the comparator.
+//  Not there: the chip as a slave of SPI, the serial port as an SPI, timer 2 with a
+//  clock crystal of its own, writing to the program memory, and an interrupt of the
+//  comparator. Of I²C: two that call at the same moment (lost arbitration), and the
+//  state of a bus error.
 // =============================================================================
 #include "avr.hpp"
 
@@ -25,7 +26,7 @@ enum Register : int {
     SPCR = 0x4c, SPSR, SPDR, ACSR = 0x50, SMCR = 0x53, MCUSR, MCUCR,
     WDTCSR = 0x60, CLKPR, PRR = 0x64, OSCCAL = 0x66, PCICR = 0x68, EICRA, PCMSK0 = 0x6b, PCMSK1, PCMSK2, TIMSK0, TIMSK1, TIMSK2,
     ADCL = 0x78, ADCH, ADCSRA, ADCSRB, ADMUX, TCCR1A = 0x80, TCCR1B, TCCR1C, TCNT1L = 0x84, TCNT1H, ICR1L, ICR1H, OCR1AL, OCR1AH, OCR1BL, OCR1BH,
-    TCCR2A = 0xb0, TCCR2B, TCNT2, OCR2A, OCR2B, TWBR = 0xb8, TWSR, TWAR, TWDR, TWCR,
+    TCCR2A = 0xb0, TCCR2B, TCNT2, OCR2A, OCR2B, TWBR = 0xb8, TWSR, TWAR, TWDR, TWCR, TWAMR,
     UCSR0A = 0xc0, UCSR0B, UCSR0C, UBRR0L = 0xc4, UBRR0H, UDR0
 };
 constexpr double kHertz = 16e6;     // the crystal
@@ -49,6 +50,7 @@ void Avr::start(double t) {
     due_.fill(kIdle);
     for (size_t k = 0; k < 3; ++k) timers_[k] = Timer(), timers_[k].number = static_cast<int>(k), timers_[k].most = k == 1 ? 0xffff : 0xff, modes(timers_[k]);
     typedNext_ = 0, known_ = t, begun_ = true;
+    twiAs_ = -1, twiCalls_ = 0, twiCalled_ = twiEars_ = false, twiAcks_ = true, twiSince_ = -1e300;
 }
 
 Avr::Cycle Avr::next() const {
@@ -90,6 +92,7 @@ bool Avr::happens() {
             return true;
         }
         case dDog: return dogBites(at), true;
+        case dCall: return twiCame(at);
         default: return turned(at);
     }
 }
@@ -427,6 +430,8 @@ void Avr::out(int a, int v) {
         case ADCSRA: case ADCSRB: case ADMUX: return adcOut(a, v);
         case ADCL: case ADCH: return;
         case TWBR: r = byteOf(v); return;
+        case TWAR: r = byteOf(v); return twiAttend(when(end));
+        case TWAMR: r = byteOf(v & 0xfe); return twiAttend(when(end));
         case TWSR: r = byteOf((r & 0xf8) | (v & 3)); return;
         case TWDR:
             if (ram_[TWCR] & 0x80) r = byteOf(v), ram_[TWCR] &= 0xf7;
@@ -1126,10 +1131,63 @@ void Avr::twiOut(int v) {
     if (!(v & 4)) {  // switched off: it lets go of everything
         if (!(was & 4)) return;
         sda_ = scl_ = true, twiHeld_ = twiHidden_ = twiOwes_ = false, twi_ = Phase::Rest, twiJob_ = Job::None, due_[dTwi] = kIdle, twiBlock_.reset();
+        twiAttend(t);
         return foot(18, end), foot(19, end);
     }
     if (!(was & 4)) foot(18, end), foot(19, end);
+    twiAttend(t);
+    twiAnswer(v, t);
     if (twi_ == Phase::Rest && ((v & 0x80) || !(was & 0x80))) twiJob(t);
+}
+// ---- ... as one that others call
+// Whom the board's hardware listens for: TWAR, TWAMR, and whether it is switched on at all.
+void Avr::twiAttend(double t) {
+    const int as = ram_[TWCR] & 4 ? ram_[TWAR] >> 1 | (ram_[TWAMR] >> 1) << 8 | (ram_[TWAR] & 1) << 16 : -1;
+    if (as == twiAs_) return;
+    twiAs_ = as, twiCalls_ = 0, twiCalled_ = false, twiAcks_ = true, twiSince_ = t;
+    const PinHost::Pull up = ram_[MCUCR] & 0x10 ? PinHost::None : PinHost::Up;
+    if (pins.attends(0, 18, 19, as < 0 ? -1 : as & 0x7f, as < 0 ? 0 : as >> 8 & 0x7f, as >= 0 && (as >> 16) != 0, up, t)) acted(t);
+    twiListens();
+}
+// The program has written TWCR. With TWINT it lets a report go that stood there: the hardware goes on, by TWEA and with the byte in
+// TWDR. TWSTO at that moment does not send a STOP: the chip forgets that it was called. Without a report only TWEA counts.
+void Avr::twiAnswer(int v, double t) {
+    if (twiAs_ < 0) return;
+    const bool acks = (v & 0x40) != 0;
+    if (twiCalled_ && (v & 0x80)) {
+        if (v & 0x10) twiAs_ = -1, twiAttend(t);
+        twiCalled_ = false;
+        if (acks != twiAcks_ || !(v & 0x10)) {
+            if (pins.answers(0, acks, v & 0x10 ? -1 : ram_[TWDR], t)) acted(t);
+        }
+        twiAcks_ = acks;
+        twiListens();
+    } else if (acks != twiAcks_) {
+        twiAcks_ = acks;
+        if (pins.answers(0, acks, -1, t)) acted(t);
+    }
+}
+// Is there anything to wait for? While somebody could call, the chip goes no further than it has seen the circuit. (Whether anybody
+// could is known once the circuit has been seen beyond the moment at which the hardware began to listen.)
+void Avr::twiListens() {
+    twiEars_ = twiAs_ >= 0 && !twiCalled_ && (seen_ <= twiSince_ || pins.callable());
+    if (!twiEars_) {
+        due_[dCall] = kIdle;
+        return;
+    }
+    const PinHost::Called* const e = pins.called(0);
+    due_[dCall] = e && e->number != twiCalls_ ? std::max(now_, after(e->at) + kSync) : std::max(now_, after(seen_) + kSync);
+}
+// What the hardware reports gets into the registers, and stays there until the program has cleared TWINT: so long SCL is held down.
+bool Avr::twiCame(Cycle) {
+    const PinHost::Called* const e = pins.called(0);
+    if (!e || e->number == twiCalls_) return waits();  // (nothing so far: it has to see more of the circuit first)
+    twiCalls_ = e->number, twiCalled_ = true, twiEars_ = false, due_[dCall] = kIdle;
+    ram_[TWSR] = byteOf((ram_[TWSR] & 3) | e->status);
+    if ((e->status & 0xe0) == 0x80) ram_[TWDR] = byteOf(e->byte);  // (0x80, 0x88, 0x90, 0x98: a byte has come)
+    ram_[TWCR] |= 0x80;
+    kick();
+    return true;
 }
 // What is it to do next?
 void Avr::twiJob(double t) {

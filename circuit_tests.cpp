@@ -3154,6 +3154,7 @@ struct Mistakes {
 #include "circuit_tests_letters.hpp"
 #include "circuit_tests_cards.hpp"
 #include "circuit_tests_infrared.hpp"
+#include "circuit_tests_called.hpp"
 #include "circuit_tests_changes.hpp"
 namespace {
 
@@ -3405,6 +3406,8 @@ int main(int argc, char** argv) {
                            {"cards", [] { testCardPulled(0); }}, {"cards", [] { testCardPulled(1); }}, {"cards", [] { testCardPulled(2); }}, {"cards", testCardMistakes},
                            {"cards", [] { testCardLab(false); }}, {"cards", [] { testCardLab(true); }}, {"cards", testCardExamples}, {"cards", testCardPictures},
                            {"infrared", testRayLanguages}, {"infrared", testRayReceiver}, {"infrared", testRayLamp}, {"infrared", testRayArduino}, {"infrared", testRayLibraries}, {"infrared", testRayTimers}, {"infrared", testRayHints}, {"infrared", testRaySwitching}, {"infrared", testRayExamples}, {"infrared", testRayChip}, {"infrared", testRayMeanwhile},
+                           {"called", testCalledArduinos}, {"called", testCalledOthers}, {"called", testCalledMicroPython}, {"called", testCalledChip}, {"called", testCalledHints}, {"called", testCalledLife},
+                           {"called", testCalledCircuits},
                            {"changes", [] { testChangedMeanwhile(0, 4); }}, {"changes", [] { testChangedMeanwhile(4, 7); }}, {"changes", [] { testChangedMeanwhile(7, 10); }}});
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took

@@ -245,7 +245,7 @@ void Lab::step() {
 void Lab::setSpeed(double v) {
     speed_ = std::clamp(v, 1e-10, 100.0);
     if (std::fabs(speed_ - 1.0) < 0.02) speed_ = 1.0;
-    pace_ = 1.0;
+    pace_ = 1.0, owed_ = 0.0;
     sheet_.setOption("speed", speed_);
 }
 
@@ -301,9 +301,18 @@ void Lab::frame(double dt) {
     const bool runs = !paused_ && !gallery_ && live_.error().empty();  // (behind the gallery nobody sees it)
     live_.gate(0.5 * speed_), live_.persistence(0.03 * speed_);  // (meters settle within half a second of yours; so long an eye sees what has gone)
     if (runs) {
-        const double want = std::min(dt, 0.1) * speed_;
-        if (!live_.engine() || live_.engine()->count() == 0) pace_ = 1.0;  // (nothing to calculate, nothing to be late with)
-        else if (want > 0.0) pace_ += (goOn(want, kBudget) / want - pace_) * std::min(1.0, dt / 0.4);
+        // What a frame could not compute of its time the next ones may make up for, a twentieth of a second at most. So a burst of
+        // work costs no time: a message between two computers is one, every bit of it with its edges.
+        const double due = std::min(dt, 0.1) * speed_, want = due + owed_, most = 0.05 * speed_;
+        if (!live_.engine() || live_.engine()->count() == 0) {
+            pace_ = 1.0, owed_ = 0.0;  // (nothing to calculate, nothing to be late with)
+        } else if (due > 0.0) {
+            const double missing = std::max(0.0, want - goOn(want, kBudget)), lost = std::max(0.0, missing - most);
+            owed_ = std::min(missing, most);
+            pace_ += (std::max(0.0, due - lost) / due - pace_) * std::min(1.0, dt / 0.4);
+        }
+    } else {
+        owed_ = 0.0;
     }
     if (!runs && tick_ && browser_.on() && browser_.asked()) a_.showNotice(L"A browser asks for a page of the lab. It comes as soon as time goes on: Space");
     for (const ckt::Event& e : live_.events()) event(e);
