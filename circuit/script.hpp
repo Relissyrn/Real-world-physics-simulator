@@ -125,6 +125,10 @@ public:
     virtual bool   release(int gpio, double at) = 0;          // back to an input without a pull
     virtual double seen() const = 0;                          // up to which time the circuit can be looked at now
     virtual bool   level(int gpio, double at) = 0;
+    // What a pin is set to, for a tool that shows it: 0 as the computer started it, 1 an input, 2 an output, 3 pulses, 4 a voltage,
+    // 5 it pulls down or lets go, 6 a signal of its own; its pull, and what it drives. False: the board cannot tell.
+    virtual bool   setAs(int gpio, int& mode, Pull& pull, bool& high) const { return (void)gpio, (void)mode, (void)pull, (void)high, false; }
+    virtual bool   pulsed(int gpio, double& duty) const { return (void)gpio, (void)duty, false; }  // it puts out pulses: the share of the time that it is high
     virtual double share(int gpio, double at) = 0;            // of the converter's range, 0 to 1
     virtual double volts(int gpio, double at) { return 5.0 * share(gpio, at); }  // to its ground
     virtual double edge(int gpio, bool rising, double from, double to) = 0;  // when it next changes that way, or kNever
@@ -166,6 +170,7 @@ public:
     struct Origin {
         int                                cause = 1;    // 1: it has just got electricity, 3: it has started itself anew (0: only its program), 6: its watchdog, 8: a deep sleep is over,
                                                          // 9: its supply was too weak for a moment  (as esp_reset_reason() has it)
+        double                             when  = 0.0;  // s of the circuit's time at which a computer with a system went down to start anew (cause 3)
         int                                woke  = 0;    // what has ended that: 2 one pin, 3 one of several pins, 4 the time  (as esp_sleep_get_wakeup_cause() has it)
         std::uint64_t                      pins  = 0;    // which of these
         std::map<std::string, std::string> kept;         // what RTC_DATA_ATTR stands before, and the like
@@ -261,6 +266,9 @@ struct Pace {
     double heap        = 0.0;     // bytes that the objects of a MicroPython program can have; 0: as many as they like
     double figure      = 1e-9;    // s: a sum or a product of two numbers with a point, one of many in a row (numpy, ulab)
     double extra       = 0.0;     // bytes of a second memory, a chip of its own: an ESP32-CAM's PSRAM
+    bool   prompt      = false;   // a Raspberry Pi does not start its program by itself: it waits at the prompt of its terminal
+    int    screenWide  = 80;      // the columns and lines that a Raspberry Pi's terminal shows, until whoever draws it says otherwise
+    int    screenHigh  = 24;
 };
 
 class Runner;  // runner.hpp
@@ -288,6 +296,9 @@ public:
     void   stir(double at);     // something has come that it may wait for
     void   interrupt();         // Ctrl+C
     void   type(const std::string& line);  // a line typed into its console
+    void   end();               // Ctrl+D there: whoever reads is told that this was all (a Raspberry Pi)
+    void   suspend();           // Ctrl+Z there: the program at the keys is stopped, and the shell is back (a Raspberry Pi)
+    void   window(int charsAcross, int linesDown);  // how much its terminal shows: ls, top and the like lay out what they say for it (a Raspberry Pi)
     bool   over() const;        // it has ended, by itself or by a mistake
     const ScriptError& mistake() const;    // what ended it, if something did
     int    line() const;        // which line it is at

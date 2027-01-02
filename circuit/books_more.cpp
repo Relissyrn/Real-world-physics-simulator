@@ -17,26 +17,49 @@ import _core
 class _In:
     def readline(self, n=-1):
         return _core.typed()
-    def read(self, n=1):
-        return _core.typed(n)
-    def readlines(self):
-        return [_core.typed()]
+    def read(self, n=None):
+        if n is None:
+            n = -1 if _core.big() else 1
+        if n >= 0:
+            return _core.typed(n)
+        all = []  # all of it: until whoever writes it has done (at a terminal: Ctrl+D)
+        while True:
+            s = _core.typed()
+            if s == "":
+                return "".join(all)
+            all.append(s)
+    def readlines(self, hint=-1):
+        if not _core.big():
+            return [_core.typed()]
+        return list(self)
     def __iter__(self):
         while True:
-            yield _core.typed()
+            s = _core.typed()
+            if s == "":
+                return
+            yield s
     def _waits(self):
         return _core.waiting() > 0
     def fileno(self):
         return 0
     def isatty(self):
+        if _core.big():
+            import _linux
+            return _linux.me()[4][0] == 0
         return True
+    def close(self):
+        pass
 stdin = _In()
-argv, path, modules, byteorder, maxunicode = ["main.py"], ["/home/pi"], {}, "little", 1114111
+argv, path, modules, byteorder, maxunicode = _core.argv(), ["/home/pi"], {}, "little", 1114111
 if _core.big():
     from collections import namedtuple
     version_info = namedtuple("version_info", "major minor micro releaselevel serial")(3, 13, 5, "final", 0)
     version, hexversion, executable = "3.13.5 (main, Jun 25 2025, 18:55:22) [GCC 14.2.0]", 51184112, "/usr/bin/python3"
     implementation = namedtuple("simple", "name version")("cpython", version_info)
+    _at = _core.listed()
+    if _at:  # started by the lab's Linux: as Python has it, with the program's own folder first
+        path = [(_at[:_at.rfind("/")] or "/") if _at.startswith("/") else "", "/usr/lib/python313.zip", "/usr/lib/python3.13", "/usr/lib/python3.13/lib-dynload",
+                "/usr/local/lib/python3.13/dist-packages", "/usr/lib/python3/dist-packages"]
     def getsizeof(x, default=0):
         return 56 + 8 * len(x) if isinstance(x, (list, tuple, dict, set)) else 49 + len(x) if isinstance(x, (str, bytes, bytearray)) else 28
     def getrecursionlimit():
@@ -132,38 +155,63 @@ if _core.big():
     from collections import namedtuple
     name, linesep, curdir, pardir, extsep, pathsep, devnull = "posix", "\n", ".", "..", ".", ":", "/dev/null"
     F_OK, R_OK, W_OK, X_OK = 0, 4, 2, 1
+    environ = dict([e.split("=", 1) for e in _core.environ()])
+    def getenv(key, default=None):
+        return environ.get(key, default)
+    def putenv(key, value):
+        environ[key] = value
+    def unsetenv(key):
+        environ.pop(key, None)
+    stat_result = namedtuple("stat_result", "st_mode st_ino st_dev st_nlink st_uid st_gid st_size st_atime st_mtime st_ctime")
+    def _stat(t):
+        return stat_result(*t)
+    def chown(path, uid, gid):
+        import os
+        os.stat(path)
+        if not _core.root():
+            raise PermissionError(1, "Operation not permitted: %r" % path)
     def getpid():
-        return 1289
+        return _core.pid()
     def getppid():
-        return 1140
+        import _linux
+        return _linux.me()[1]
     def getuid():
-        return 1000
+        return 0 if _core.root() else 1000
     geteuid = getgid = getegid = getuid
     def getlogin():
         return "pi"
+    def umask(mask):
+        return 0o022
     def cpu_count():
         return 4
     def isatty(fd):
         return True
-    def access(path, mode):
-        import os
-        return os.path.exists(path)
     def kill(pid, sig):
         import _signal
         _signal.raise_signal(sig)
     def fspath(p):
         return p if isinstance(p, (str, bytes)) else p.__fspath__()
     def uname():
-        return namedtuple("uname_result", "sysname nodename release version machine")("Linux", "raspberrypi", "6.12.25+rpt-rpi", "#1 SMP PREEMPT Debian", "aarch64")
+        try:
+            with open("/proc/sys/kernel/osrelease") as f: release = f.read().strip()
+            with open("/etc/hostname") as f: node = f.read().strip()
+        except OSError: release, node = "6.12.47+rpt-rpi-v8", "raspberrypi"
+        return namedtuple("uname_result", "sysname nodename release version machine")("Linux", node, release, "#1 SMP PREEMPT Debian 1:6.12.47-1+rpt1 (2025-09-16)", "aarch64")
     def getloadavg():
-        return 0.12, 0.08, 0.05
-    def putenv(k, v):
-        pass
-    def get_terminal_size(fd=0):
+        try:
+            with open("/proc/loadavg") as f: p = f.read().split()
+            return float(p[0]), float(p[1]), float(p[2])
+        except (OSError, ValueError, IndexError): return 0.12, 0.08, 0.05
+    def get_terminal_size(fd=1):
+        if _core.big():
+            import _linux
+            if fd not in (0, 1, 2) or _linux.me()[4][fd] != 0:  # (it goes to a file or into a pipe: that has no size)
+                raise OSError(25, "Inappropriate ioctl for device")
+            return namedtuple("terminal_size", "columns lines")(*_linux.window())
         return namedtuple("terminal_size", "columns lines")(80, 24)
     def popen(cmd, mode="r", buffering=-1):
-        import _shell, io
-        return io.StringIO(_shell.run(cmd, True)[0])
+        import _shell
+        return _shell.popen(cmd, mode)
     def walk(top, topdown=True, onerror=None, followlinks=False):
         import os
         inside = [(n, os.path.isdir(os.path.join(top, n))) for n in os.listdir(top)]
@@ -230,9 +278,8 @@ def lexists(p):
     import os
     return os.path.exists(p)
 def getmtime(p):
-    import os, time
-    os.stat(p)
-    return time.time()
+    import os
+    return os.stat(p).st_mtime
 getatime = getctime = getmtime
 def samefile(a, b):
     return realpath(a) == realpath(b)
@@ -279,8 +326,8 @@ def asctime(t=None):
     t = t or localtime()
     return strftime("%a %b ", t) + "%2d " % t[2] + strftime("%H:%M:%S %Y", t)
 def process_time():
-    from time import monotonic
-    return monotonic()
+    import _linux
+    return _linux.spent()[0]
 thread_time = process_time
 def process_time_ns():
     return int(process_time() * 1e9)
@@ -1646,10 +1693,14 @@ def disk_usage(path):
 def which(name, **more):
     return "/usr/bin/" + name if name in ("vcgencmd", "hostname", "python3", "python", "echo", "uname", "ping", "ip", "ifconfig", "iwconfig", "iwgetid") else None
 def get_terminal_size(fallback=(80, 24)):
-    return namedtuple("terminal_size", "columns lines")(*fallback)
+    import os
+    try:
+        return namedtuple("terminal_size", "columns lines")(*os.get_terminal_size())
+    except (AttributeError, OSError):
+        return namedtuple("terminal_size", "columns lines")(*fallback)
 )py", nullptr},
     // ---- What its Linux has beside files that somebody has put there
-    {"_shell", kPi, R"py(
+    {"_shell0", kPi, R"py(
 import os, time, _core
 # say() gives what a command writes; None: the simulated Raspberry Pi does not know it.
 _MB = {"PI5": 4041, "PIZERO": 416}
@@ -1843,7 +1894,7 @@ def say(cmd):
         s = ("               total        used        free      shared  buff/cache   available\nMem:     %11d %11d %11d          12 %11d %11d\nSwap:             99           0          99\n" % (total, used, total - 2 * used, used, total - used)
              if name == "free" else "Filesystem      Size  Used Avail Use% Mounted on\n/dev/mmcblk0p2   29G  5.5G   23G  20% /\n")
     elif name == "uname":
-        s = "Linux raspberrypi 6.12.25+rpt-rpi-v8 #1 SMP PREEMPT Debian aarch64 GNU/Linux\n" if "-a" in rest else "6.12.25+rpt-rpi-v8\n" if "-r" in rest else "aarch64\n" if "-m" in rest else "Linux\n"
+        s = "Linux raspberrypi 6.12.47+rpt-rpi-v8 #1 SMP PREEMPT Debian 1:6.12.47-1+rpt1 (2025-09-16) aarch64 GNU/Linux\n" if "-a" in rest else "6.12.47+rpt-rpi-v8\n" if "-r" in rest else "aarch64\n" if "-m" in rest else "Linux\n"
     elif name == "echo":
         s = " ".join(rest).strip("'\"") + "\n"
     elif name == "cat":
@@ -1870,7 +1921,7 @@ def say(cmd):
     elif name in ("true", "sync", "modprobe", "dtoverlay"):
         s = ""
     else:
-        known = {"whoami": "pi", "pwd": "/home/pi", "nproc": "4", "date": time.strftime("%a %d %b %H:%M:%S UTC %Y"), "python3": "Python 3.11.2", "python": "Python 3.11.2"}
+        known = {"whoami": "pi", "pwd": "/home/pi", "nproc": "4", "date": time.strftime("%a %d %b %H:%M:%S UTC %Y"), "python3": "Python 3.13.5", "python": "Python 3.13.5"}
         if name not in known or (name[:6] == "python" and "V" not in "".join(rest).upper()):
             return None
         s = known[name] + "\n"
@@ -2199,7 +2250,18 @@ def timeit(stmt="pass", setup="pass", timer=default_timer, number=1000000, globa
 def repeat(stmt="pass", setup="pass", timer=default_timer, repeat=5, number=1000000, globals=None):
     return [timeit(stmt, setup, timer, number) for _ in range(repeat)]
 )py", nullptr},
-    {"getpass", kPi, "def getuser():\n    return \"pi\"\ndef getpass(prompt=\"Password: \", stream=None):\n    return input(prompt)\n", nullptr},
+    {"getpass", kPi, R"py(
+import sys, _core
+def getuser():
+    return "pi"
+def getpass(prompt="Password: ", stream=None):  # what is typed is not shown
+    (stream or sys.stdout).write(prompt)
+    line = _core.typed(-1, True, False)
+    (stream or sys.stdout).write("\n")
+    if line == "":
+        raise EOFError()
+    return line.rstrip("\n")
+)py", nullptr},
     {"uuid", kPi, R"py(
 import os, hashlib
 class UUID:

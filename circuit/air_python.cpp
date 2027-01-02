@@ -61,6 +61,12 @@ Did at(Call& c, Fn fn) {
     });
 }
 
+// A program knows the ends that it has made: one of several programs of a computer ends, and they are closed (linux.cpp), while those of the others stay.
+int joined(Machine& m, int k) {
+    if (k >= 0) m.sockets.push_back(k);
+    return k;
+}
+void parted(Machine& m, int k) { m.sockets.erase(std::remove(m.sockets.begin(), m.sockets.end(), k), m.sockets.end()); }
 // Who holds an end holds one of these. When the last one lets go of it the end is closed: a WiFiClient of a sketch hangs up when nobody knows it any more.
 struct Line : Gadget {
     int k;
@@ -68,6 +74,7 @@ struct Line : Gadget {
     ~Line() override {
         Air* const air = home && !home->ending ? home->pins.air() : nullptr;
         if (air) air->close(k, home->present());
+        if (home && !home->ending) parted(*home, k);
     }
 };
 Did nHolds(Call& c) { return c.give(Value::of(static_cast<Object*>(c.m.make<Line>(whole(c, 0))))); }
@@ -81,7 +88,9 @@ Did nRadio(Call& c) {  // on or off, or nothing: is it?
         const bool on = c.m.truth(c.pos[0]);
         if (s.tunes && !on) air.leave(me, c.f.clock), air.opens(me, "", "", s.base, c.f.clock), air.hearkens(me, false);
         if (!s.tunes && on) c.f.clock += c.m.language == Language::Python ? 0.0 : 0.08;  // (it has to be set up first)
-        return s.tunes = on, c.nothing();
+        s.tunes = on;
+        if (on) s.apart = false, air.check(c.f.clock);  // (a computer that knows its network joins it again by itself)
+        return c.nothing();
     });
 }
 Did nDozes(Call& c) {  // whether it saves power; nothing: does it?
@@ -229,7 +238,7 @@ Did nPing(Call& c) {  // address, seconds: s there and back, or None
 
 // ---- Conversations -------------------------------------------------------------------------------------------------------------------------------
 Did nOpen(Call& c) {  // a stream? Its number, or -1: there are too many
-    return at(c, [&](Air& air, int me) { return c.give(Value::of(air.open(me, c.yes(0, nullptr, true)))); });
+    return at(c, [&](Air& air, int me) { return c.give(Value::of(joined(c.m, air.open(me, c.yes(0, nullptr, true))))); });
 }
 Did nBind(Call& c) {  // end, address, port; false: somebody has it already
     return at(c, [&](Air& air, int) { return c.give(Value::of(air.bind(whole(c, 0), {addressAt(c, 1), whole(c, 2)}))); });
@@ -255,7 +264,7 @@ Did nWay(Call& c) {  // end, seconds: 0 it still waits, 1 it is on, 2 refused, 3
 }
 Did nAccept(Call& c) {  // end, seconds: the end of the next one that has called, or None
     return until(c, patience(c, 1), [&](Air& air, int) {
-        const int k = air.accept(whole(c, 0));
+        const int k = joined(c.m, air.accept(whole(c, 0)));
         return k >= 0 && (c.out = Value::of(k), true);
     });
 }
@@ -324,7 +333,7 @@ Did nShut(Call& c) {
     return at(c, [&](Air& air, int) { return air.shut(whole(c, 0), c.f.clock), c.nothing(); });
 }
 Did nClose(Call& c) {
-    return at(c, [&](Air& air, int) { return air.close(whole(c, 0), c.f.clock), c.nothing(); });
+    return at(c, [&](Air& air, int) { return air.close(whole(c, 0), c.f.clock), parted(c.m, whole(c, 0)), c.nothing(); });
 }
 Did nSend(Call& c) {  // end, bytes, address, port: a datagram; -1: it is in no network
     std::string s;

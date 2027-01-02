@@ -124,6 +124,10 @@ Did driven(Call& c, Body body) {
     }
 }
 
+// One of the program's threads is in the middle of a conversation over a bus.
+bool onBus(const Machine& m);
+// The program has ended: if that was in the middle of a conversation, the wires are let go (at this time, s).
+void offBus(Machine& m, double at);
 // Waits until a pin has a level: 1 it has it (at f.clock), 0 not yet: once more, -1 it has not got it by 'end'.
 int comes(Machine& m, Fiber& f, int gpio, bool high, double end);
 // The pin that a function is given first, as a number or as an object

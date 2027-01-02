@@ -44,6 +44,8 @@ struct Disk {
     std::set<std::string> folders;  // that programs have made
     size_t                room    = 1400000;  // bytes for all of it
     unsigned              changes = 0;
+    std::map<std::string, int>    modes;  // the rights of those that were given some (chmod), as Linux counts them: 0644
+    std::map<std::string, double> times;  // when each was last written: s of the circuit's time
     size_t bytes() const {
         size_t n = 0;
         for (const auto& f : written) n += f.first.size() + f.second->size();

@@ -124,6 +124,7 @@ public:
         bool          router = false, broker = false, on = false;
         bool          homely = false;                // it joins the router by itself: a Raspberry Pi, whose system knows the password
         bool          tunes = false, talks = false;  // its radio is switched on; its program has used the network
+        bool          apart = false;                 // it was told to leave its network: it joins none by itself until it is told to join, or its radio is switched on anew
         std::function<double()>             clock;   // sooner its program does nothing. None: it only answers
         std::function<void(double)>         wakes;   // something has come for it
         std::function<void(double, double)> sends;   // from, until: its radio does

@@ -6,9 +6,12 @@
 //  there when the program is started again, until the circuit begins anew.
 // =============================================================================
 #include "air.hpp"
+#include "linux.hpp"
 #include "machine.hpp"
+#include "modules.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -37,66 +40,294 @@ Did asks(Call& c, const std::string& module, const char* function, std::vector<V
 }
 
 // ---- What lies on the computer ----------------------------------------------------------------------------------------------
-// "./log.txt", "/home/pi/log.txt" and, on a small board, "/log.txt" are all the same. So are a Raspberry Pi's config.txt and the one of its system.
+// On a small board "./log.txt" and "/log.txt" are the same. A Raspberry Pi has a whole tree, and its programs are at home in
+// /home/pi: what lies there keeps the name that it has there ("log.txt", "data/a.csv"), everything else its whole path
+// ("/tmp/a.txt"). So a program that knows nothing of the tree finds what was put beside it, as it always has.
+const std::pair<const char*, const char*> kSame[] = {{"/bin", "/usr/bin"}, {"/sbin", "/usr/sbin"}, {"/lib", "/usr/lib"}, {"/var/run", "/run"},
+                                                     {"/proc/device-tree", "/sys/firmware/devicetree/base"}};  // one folder under two names
+bool within(const std::string& name, const char* folder) {
+    const size_t n = std::strlen(folder);
+    return name.compare(0, n, folder) == 0 && (name.size() == n || name[n] == '/');
+}
 std::string plainName(const Machine& m, std::string s) {
-    const bool inside = s.empty() || s[0] != '/';
-    for (const char* const front : {"./", "/home/pi/", "/flash/"})
-        if (s.compare(0, std::strlen(front), front) == 0) s.erase(0, std::strlen(front));
-    if (inside && !m.where.empty()) s = s.empty() || s == "." ? m.where : m.where + "/" + s;  // (os.chdir)
-    if (m.language != Language::Python && s.size() > 1 && s[0] == '/') s.erase(0, 1);
-    if (m.language == Language::Python && (s == "/boot/firmware/config.txt" || s == "/boot/config.txt") && m.disk && m.files.find("config.txt")) return "config.txt";
-    while (s.size() > 1 && s.back() == '/') s.pop_back();
-    if (const size_t up = s.find(".."); up == std::string::npos || (up > 0 && s[up - 1] != '/')) return s;
+    if (m.language != Language::Python) {
+        const bool inside = s.empty() || s[0] != '/';
+        for (const char* const front : {"./", "/home/pi/", "/flash/"})
+            if (s.compare(0, std::strlen(front), front) == 0) s.erase(0, std::strlen(front));
+        if (inside && !m.where.empty()) s = s.empty() || s == "." ? m.where : m.where + "/" + s;  // (os.chdir)
+        if (s.size() > 1 && s[0] == '/') s.erase(0, 1);
+        while (s.size() > 1 && s.back() == '/') s.pop_back();
+        if (const size_t up = s.find(".."); up == std::string::npos || (up > 0 && s[up - 1] != '/')) return s;
+        std::vector<std::string> parts;
+        for (size_t at = 0; at <= s.size();) {
+            const size_t      end = std::min(s.find('/', at), s.size());
+            const std::string one = s.substr(at, end - at);
+            if (one == ".." && !parts.empty()) parts.pop_back();
+            else if (one != ".." && one != "." && !one.empty()) parts.push_back(one);
+            at = end + 1;
+        }
+        std::string all = s[0] == '/' ? "/" : "";
+        for (size_t k = 0; k < parts.size(); ++k) all += (k > 0 ? "/" : "") + parts[k];
+        return all;
+    }
+    // (Nearly always it is the plain name of something at home already.)
+    if (m.where.empty() && !s.empty() && s[0] != '/' && s[0] != '.' && s.back() != '/' && s.find("/.") == std::string::npos && s.find("//") == std::string::npos) return s;
+    const std::string from = !s.empty() && s[0] == '/' ? std::string() : m.where.empty() ? std::string("/home/pi") : m.where[0] == '/' ? m.where : "/home/pi/" + m.where;
+    const std::string path = from + "/" + s;
     std::vector<std::string> parts;
-    for (size_t at = 0; at <= s.size();) {
-        const size_t      end = std::min(s.find('/', at), s.size());
-        const std::string one = s.substr(at, end - at);
-        if (one == ".." && !parts.empty()) parts.pop_back();
-        else if (one != ".." && one != "." && !one.empty()) parts.push_back(one);
+    for (size_t at = 0; at <= path.size();) {
+        const size_t      end = std::min(path.find('/', at), path.size());
+        const std::string one = path.substr(at, end - at);
+        if (one == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else if (one != "." && !one.empty()) parts.push_back(one);
         at = end + 1;
     }
-    std::string all = s[0] == '/' ? "/" : "";
-    for (size_t k = 0; k < parts.size(); ++k) all += (k > 0 ? "/" : "") + parts[k];
-    return all;
+    std::string all;
+    for (const std::string& p : parts) all += "/" + p;
+    if (all.empty()) return "/";
+    for (const auto& same : kSame)
+        if (within(all, same.first)) all.replace(0, std::strlen(same.first), same.second);
+    if (within(all, "/proc/self")) all.replace(6, 4, std::to_string(m.pid ? m.pid : 1289));
+    if ((all == "/boot/firmware/config.txt" || all == "/boot/config.txt") && m.disk && m.files.find("config.txt")) return "config.txt";
+    if (all == "/boot/config.txt" || all == "/boot/cmdline.txt") all.insert(5, "/firmware");
+    if (all == "/home/pi") return "";
+    return all.compare(0, 9, "/home/pi/") == 0 ? all.substr(9) : all;
 }
+std::string pathOf(const std::string& name) { return name.empty() ? "/home/pi" : name[0] == '/' ? name : "/home/pi/" + name; }  // the whole path of a plain name on a Raspberry Pi
 // A folder that is another card, or something in it: _cards knows what is there.
 bool mounted(const Machine& m, const std::string& name) {
     return std::any_of(m.mounts.begin(), m.mounts.end(), [&](const std::string& at) { return name.compare(0, at.size(), at) == 0 && (name.size() == at.size() || name[at.size()] == '/'); });
 }
+// ---- A Raspberry Pi's tree ---------------------------------------------------------------------------------------------------
+// The folders that its system has whatever is in them, the devices that are files only by name, and what Linux tells in files
+// that are none.
+const char* const kFolders[] = {"/boot", "/boot/firmware", "/dev", "/dev/shm", "/etc", "/etc/systemd", "/etc/systemd/system", "/home", "/home/pi", "/media", "/media/pi", "/mnt", "/opt", "/proc",
+                                "/root", "/run", "/run/user", "/run/user/1000", "/srv", "/sys", "/sys/bus", "/sys/bus/w1", "/sys/bus/w1/devices", "/sys/class", "/sys/class/net",
+                                "/sys/class/net/eth0", "/sys/class/net/lo", "/sys/class/net/wlan0", "/sys/class/thermal", "/sys/class/thermal/thermal_zone0", "/sys/devices",
+                                "/sys/devices/system", "/sys/devices/system/cpu", "/sys/devices/system/cpu/cpu0", "/sys/devices/system/cpu/cpu0/cpufreq", "/sys/firmware",
+                                "/sys/firmware/devicetree", "/sys/firmware/devicetree/base", "/tmp", "/usr", "/usr/bin", "/usr/lib", "/usr/lib/systemd", "/usr/lib/systemd/system",
+                                "/usr/local", "/usr/local/bin", "/usr/sbin", "/usr/share", "/var", "/var/lib", "/var/log", "/var/spool", "/var/spool/cron", "/var/spool/cron/crontabs", "/var/tmp"};
+const char* const kNodes[]   = {"/dev/console", "/dev/full", "/dev/gpiochip0", "/dev/gpiomem", "/dev/i2c-1", "/dev/mmcblk0", "/dev/mmcblk0p1", "/dev/mmcblk0p2", "/dev/null", "/dev/ptmx",
+                                "/dev/random", "/dev/serial0", "/dev/spidev0.0", "/dev/spidev0.1", "/dev/stderr", "/dev/stdin", "/dev/stdout", "/dev/tty", "/dev/tty1", "/dev/ttyAMA0", "/dev/ttyS0",
+                                "/dev/urandom", "/dev/zero"};
+enum class Tells { Temp, Zone, Model, Serial, Kind, Cpu, Host, Load, Up, Mem, Release, Version, Cmdline, Mounts, Debian, Issue, Motd, Hosts, Users, Groups, Clock, Tab, Image, Shells, Config, Boot,
+                   EthAddress, EthState, WlanAddress, WlanState, LoAddress, LoState, Freq, Fastest, Slowest, Governor, Cores, Names, Kernel, Sort, Shadow, Sudoers, Swaps, Stat };
+const struct {
+    const char* path;
+    Tells       what;
+} kTells[] = {{"/sys/class/thermal/thermal_zone0/temp", Tells::Temp}, {"/sys/class/thermal/thermal_zone0/type", Tells::Zone}, {"/sys/firmware/devicetree/base/model", Tells::Model},
+              {"/sys/firmware/devicetree/base/serial-number", Tells::Serial}, {"/sys/firmware/devicetree/base/compatible", Tells::Kind}, {"/proc/cpuinfo", Tells::Cpu}, {"/etc/hostname", Tells::Host},
+              {"/proc/loadavg", Tells::Load}, {"/proc/uptime", Tells::Up}, {"/proc/meminfo", Tells::Mem}, {"/etc/os-release", Tells::Release}, {"/usr/lib/os-release", Tells::Release},
+              {"/proc/version", Tells::Version}, {"/proc/cmdline", Tells::Cmdline}, {"/proc/mounts", Tells::Mounts}, {"/etc/debian_version", Tells::Debian}, {"/etc/issue", Tells::Issue},
+              {"/etc/motd", Tells::Motd}, {"/etc/hosts", Tells::Hosts}, {"/etc/passwd", Tells::Users}, {"/etc/group", Tells::Groups}, {"/etc/timezone", Tells::Clock}, {"/etc/fstab", Tells::Tab},
+              {"/etc/resolv.conf", Tells::Names}, {"/proc/sys/kernel/osrelease", Tells::Kernel}, {"/proc/sys/kernel/hostname", Tells::Host}, {"/proc/sys/kernel/ostype", Tells::Sort},
+              {"/etc/rpi-issue", Tells::Image}, {"/etc/shells", Tells::Shells}, {"/etc/shadow", Tells::Shadow}, {"/etc/sudoers", Tells::Sudoers}, {"/proc/swaps", Tells::Swaps}, {"/proc/stat", Tells::Stat}, {"/boot/firmware/config.txt", Tells::Config}, {"/boot/firmware/cmdline.txt", Tells::Boot},
+              {"/sys/class/net/eth0/address", Tells::EthAddress}, {"/sys/class/net/eth0/operstate", Tells::EthState}, {"/sys/class/net/wlan0/address", Tells::WlanAddress},
+              {"/sys/class/net/wlan0/operstate", Tells::WlanState}, {"/sys/class/net/lo/address", Tells::LoAddress}, {"/sys/class/net/lo/operstate", Tells::LoState},
+              {"/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", Tells::Freq}, {"/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", Tells::Fastest},
+              {"/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq", Tells::Slowest}, {"/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", Tells::Governor},
+              {"/sys/devices/system/cpu/online", Tells::Cores}, {"/sys/devices/system/cpu/present", Tells::Cores}};
+std::string tells(const Machine& m, Tells what) {
+    const std::string board = m.pace.board;
+    const bool        five = board == "PI5", zero = board == "PIZERO";
+    const double      t    = m.fibers.empty() ? 0.0 : m.fibers.front()->clock;
+    const std::string model = five ? "Raspberry Pi 5 Model B Rev 1.0" : zero ? "Raspberry Pi Zero 2 W Rev 1.0" : "Raspberry Pi 4 Model B Rev 1.4";
+    const char* const kernel = five ? "6.12.47+rpt-rpi-2712" : "6.12.47+rpt-rpi-v8";
+    Air* const        air    = m.pins.air();
+    switch (what) {
+        case Tells::Temp: return std::to_string(static_cast<int>(48200.0 + 1500.0 * std::sin(0.21 * t) + 400.0 * std::sin(1.7 * t))) + "\n";
+        case Tells::Zone: return "cpu-thermal\n";
+        case Tells::Model: return model + '\0';
+        case Tells::Serial: return std::string("10000000c1c0a5ed") + '\0';
+        case Tells::Kind: return std::string(five ? "raspberrypi,5-model-b" : zero ? "raspberrypi,model-zero-2-w" : "raspberrypi,4-model-b") + '\0' + (five ? "brcm,bcm2712" : zero ? "brcm,bcm2837" : "brcm,bcm2711") + '\0';
+        case Tells::Cpu: {
+            std::string all;
+            const char* const features = five ? "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp" : "fp asimd evtstrm crc32 cpuid";
+            for (int k = 0; k < 4; ++k)
+                all += "processor\t: " + std::to_string(k) + "\nBogoMIPS\t: " + (zero ? "38.40" : "108.00") + "\nFeatures\t: " + features + "\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: " +
+                       (five ? "0x4" : "0x0") + "\nCPU part\t: " + (five ? "0xd0b" : zero ? "0xd03" : "0xd08") + "\nCPU revision\t: " + (five ? "1" : zero ? "4" : "3") + "\n\n";
+            return all + "Revision\t: " + (five ? "c04170" : zero ? "902120" : "c03114") + "\nSerial\t\t: 10000000c1c0a5ed\nModel\t\t: " + model + "\n";
+        }
+        case Tells::Host: return "raspberrypi\n";
+        case Tells::Load: {
+            int runs = 0, all = 0, last = 1289;
+            if (m.system)
+                for (const System::Seen& p : m.system->seen()) ++all, runs += p.busy, last = std::max(last, p.pid);
+            char b[64] = "0.12 0.08 0.05";
+            if (m.system) std::snprintf(b, sizeof b, "%.2f %.2f %.2f", m.system->load(0), m.system->load(1), m.system->load(2));
+            return std::string(b) + " " + std::to_string(std::max(1, runs)) + "/" + std::to_string(m.system ? 206 + all : 214) + " " + std::to_string(last) + "\n";
+        }
+        case Tells::Up: {
+            const long long k   = std::llround(100.0 * (m.system ? m.system->up(t) : 61.0 + t));  // (it had been on for a minute)
+            const auto      two = [](long long n) { return std::to_string(n / 100) + (n % 100 < 10 ? ".0" : ".") + std::to_string(n % 100); };
+            return two(k) + " " + two(4 * k - k / 3) + "\n";
+        }
+        case Tells::Mem: {
+            const long long all = five ? 4137984 : zero ? 425984 : 3885056;
+            return "MemTotal:       " + std::to_string(all) + " kB\nMemFree:        " + std::to_string(all / 9 * 7) + " kB\nMemAvailable:   " + std::to_string(all / 9 * 8) + " kB\nBuffers:          " +
+                   std::to_string(all / 90) + " kB\nCached:          " + std::to_string(all / 10) + " kB\nSwapTotal:        524284 kB\nSwapFree:         524284 kB\n";
+        }
+        case Tells::Release:
+            return "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nDEBIAN_VERSION_FULL=13.1\nID=debian\n"
+                   "HOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n";
+        case Tells::Version: return std::string("Linux version ") + kernel + " (aarch64-linux-gnu-gcc-14 (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #1 SMP PREEMPT Debian 1:6.12.47-1+rpt1 (2025-09-16)\n";
+        case Tells::Cmdline: case Tells::Boot: return "console=serial0,115200 console=tty1 root=PARTUUID=c1c0a5ed-02 rootfstype=ext4 fsck.repair=yes rootwait quiet\n";
+        case Tells::Mounts:
+            return "/dev/mmcblk0p2 / ext4 rw,noatime 0 0\ndevtmpfs /dev devtmpfs rw,relatime 0 0\nproc /proc proc rw,relatime 0 0\nsysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n"
+                   "tmpfs /run tmpfs rw,nosuid,nodev,mode=755 0 0\ntmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n/dev/mmcblk0p1 /boot/firmware vfat rw,relatime 0 0\n";
+        case Tells::Debian: return "13.1\n";
+        case Tells::Issue: return "Debian GNU/Linux 13 \\n \\l\n\n";
+        case Tells::Motd:
+            return "\nThe programs included with the Debian GNU/Linux system are free software;\nthe exact distribution terms for each program are described in the\nindividual files in /usr/share/doc/*/copyright.\n\n"
+                   "Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent\npermitted by applicable law.\n";
+        case Tells::Hosts: return "127.0.0.1\tlocalhost\n::1\t\tlocalhost ip6-localhost ip6-loopback\nff02::1\t\tip6-allnodes\nff02::2\t\tip6-allrouters\n\n127.0.1.1\traspberrypi\n";
+        case Tells::Users:
+            return "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\n"
+                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nmessagebus:x:100:107::/nonexistent:/usr/sbin/nologin\npi:x:1000:1000:,,,:/home/pi:/bin/bash\n";
+        case Tells::Groups:
+            return "root:x:0:\ndaemon:x:1:\nbin:x:2:\nsys:x:3:\nadm:x:4:pi\ntty:x:5:\ndisk:x:6:\ndialout:x:20:pi\ncdrom:x:24:pi\nsudo:x:27:pi\naudio:x:29:pi\nshadow:x:42:\nvideo:x:44:pi\n"
+                   "plugdev:x:46:pi\nstaff:x:50:\ngames:x:60:pi\nusers:x:100:pi\nnogroup:x:65534:\ninput:x:102:pi\nrender:x:105:pi\nnetdev:x:106:pi\nmessagebus:x:107:\n"
+                   "spi:x:995:pi\ni2c:x:994:pi\ngpio:x:993:pi\npi:x:1000:\n";
+        case Tells::Stat: {  // hundredths of a second that its four cores have spent: a little for the system itself, and what its programs have computed
+            const double    up = m.system ? m.system->up(t) : 61.0 + t;
+            const long long k  = std::llround(100.0 * up), did = m.system ? std::llround(100.0 * m.system->allWork()) : 0;
+            std::string     out;
+            const auto      row = [&out](const std::string& name, long long of, long long more) {
+                const long long idle = std::max(0LL, of - of / 50 - of / 100 - of / 200 - of / 400 - more);
+                out += name + " " + std::to_string(of / 50 + more) + " 0 " + std::to_string(of / 100) + " " + std::to_string(idle) + " " + std::to_string(of / 200) + " 0 " + std::to_string(of / 400) +
+                       " 0 0 0\n";
+            };
+            row("cpu ", 4 * k, did);
+            for (int core = 0; core < 4; ++core) row("cpu" + std::to_string(core), k, did / 4);
+            int last = 1289;
+            if (m.system)
+                for (const System::Seen& p : m.system->seen()) last = std::max(last, p.pid);
+            return out + "intr " + std::to_string(211 * k) + "\nctxt " + std::to_string(388 * k) + "\nbtime " + std::to_string(kNoon + std::llround(t - up)) + "\nprocesses " +
+                   std::to_string(last) + "\nprocs_running 1\nprocs_blocked 0\nsoftirq " + std::to_string(97 * k) + "\n";
+        }
+        case Tells::Swaps: return "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/var/swap                               file\t\t524284\t\t0\t\t-2\n";
+        case Tells::Shadow:  // (nobody has a password here: the lab asks for none)
+            return "root:*:20362:0:99999:7:::\ndaemon:*:20362:0:99999:7:::\nbin:*:20362:0:99999:7:::\nsys:*:20362:0:99999:7:::\nnobody:*:20362:0:99999:7:::\nmessagebus:!:20362::::::\n"
+                   "pi:!:20454:0:99999:7:::\n";
+        case Tells::Sudoers:
+            return "#\n# This file MUST be edited with the 'visudo' command as root.\n#\nDefaults\tenv_reset\nDefaults\tmail_badpass\n"
+                   "Defaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\n# User privilege specification\nroot\tALL=(ALL:ALL) ALL\n\n"
+                   "# Allow members of group sudo to execute any command\n%sudo\tALL=(ALL:ALL) ALL\n\n@includedir /etc/sudoers.d\n";
+        case Tells::Clock: return "Etc/UTC\n";
+        case Tells::Tab: return "proc            /proc           proc    defaults          0       0\nPARTUUID=c1c0a5ed-01  /boot/firmware  vfat    defaults          0       2\nPARTUUID=c1c0a5ed-02  /               ext4    defaults,noatime  0       1\n";
+        case Tells::Image: return "Raspberry Pi reference 2025-10-01\n";
+        case Tells::Shells: return "# /etc/shells: valid login shells\n/bin/sh\n/usr/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/rbash\n/usr/bin/rbash\n/usr/bin/dash\n";
+        case Tells::Config:
+            return "# For more options and information see\n# http://rptl.io/configtxt\n# Some settings may impact device functionality. See link above for details\n\n"
+                   "# Uncomment some or all of these to enable the optional hardware interfaces\ndtparam=i2c_arm=on\n#dtparam=i2s=on\ndtparam=spi=on\n\n# Enable audio (loads snd_bcm2835)\ndtparam=audio=on\n\n"
+                   "# Automatically load overlays for detected cameras\ncamera_auto_detect=1\n\n# Automatically load overlays for detected DSI displays\ndisplay_auto_detect=1\n\n"
+                   "# Enable DRM VC4 V3D driver\ndtoverlay=vc4-kms-v3d\nmax_framebuffers=2\n\n# Run in 64-bit mode\narm_64bit=1\n\n[all]\nenable_uart=1\n";
+        case Tells::EthAddress: return "d8:3a:dd:c1:c0:a5\n";
+        case Tells::EthState: return "down\n";
+        case Tells::WlanAddress: return (air ? macText(air->macOf(m.pins.station())) : "d8:3a:dd:c1:c0:a6") + "\n";
+        case Tells::WlanState: return air && air->station(m.pins.station()).is.link == Air::Link::On ? "up\n" : "down\n";
+        case Tells::LoAddress: return "00:00:00:00:00:00\n";
+        case Tells::LoState: return "unknown\n";
+        case Tells::Freq: case Tells::Fastest: return five ? "2400000\n" : zero ? "1000000\n" : "1800000\n";
+        case Tells::Slowest: return five ? "1500000\n" : "600000\n";
+        case Tells::Governor: return "ondemand\n";
+        case Tells::Cores: return "0-3\n";
+        case Tells::Kernel: return std::string(kernel) + "\n";
+        case Tells::Sort: return "Linux\n";
+        case Tells::Names: {  // whom it asks for the address behind a name: the router of its network, as long as it is in one
+            const Air::Station* const net = air && air->station(m.pins.station()).is.link == Air::Link::On ? air->find(air->station(m.pins.station()).is.cell) : nullptr;
+            return std::string("# Generated by NetworkManager\n") + (net ? "nameserver " + addressText(net->base + static_cast<Address>(net->mine)) + "\n" : "");
+        }
+    }
+    return "";
+}
+// A Raspberry Pi Zero 2 W has no socket for a network cable, so the system tells nothing of one.
+bool onBoard(const Machine& m, const char* path) { return std::strncmp(path, "/sys/class/net/eth0", 19) != 0 || std::strcmp(m.pace.board, "PIZERO") != 0; }
+bool isNode(const std::string& path) {
+    return path.compare(0, 5, "/dev/") == 0 && std::any_of(std::begin(kNodes), std::end(kNodes), [&](const char* p) { return path == p; });
+}
 // What Linux tells of a Raspberry Pi in files that are none.
 bool special(const Machine& m, const std::string& path, std::string& text) {
-    if (m.language != Language::Python) return false;
-    const std::string board = m.pace.board;
-    if (path == "/sys/class/thermal/thermal_zone0/temp") {
-        const double t = m.fibers.empty() ? 0.0 : m.fibers.front()->clock;
-        return text = std::to_string(static_cast<int>(48200.0 + 1500.0 * std::sin(0.21 * t) + 400.0 * std::sin(1.7 * t))) + "\n", true;
+    if (m.language != Language::Python || path.size() < 5 || path[0] != '/') return false;
+    for (const auto& k : kTells)
+        if (path == k.path && onBoard(m, k.path)) return text = tells(m, k.what), true;
+    for (const size_t n : {size_t{9}, size_t{10}})  // /usr/bin/ls, /usr/sbin/ifconfig: each command lies where Raspberry Pi OS keeps it
+        if (path.compare(0, n, n == 9 ? "/usr/bin/" : "/usr/sbin/") == 0 && linuxCommand(path.substr(n)) && linuxSbin(path.substr(n)) == (n == 10))
+            return text = "#!/bin/lab\n# " + path.substr(n) + ": one of the commands of the lab's own Linux. It is no program that another computer could run.\n", true;
+    if (path.compare(0, 6, "/proc/") != 0 || !m.system || !std::isdigit(static_cast<unsigned char>(path[6]))) return false;
+    const size_t slash = path.find('/', 6);
+    if (slash == std::string::npos) return false;
+    const int         pid  = std::atoi(path.c_str() + 6);
+    const std::string what = path.substr(slash + 1);
+    for (const System::Seen& p : m.system->seen()) {  // one of those that run
+        if (p.pid != pid) continue;
+        std::string name = p.argv.empty() ? "" : p.argv[0].substr(p.argv[0].rfind('/') + 1);
+        if (!name.empty() && name[0] == '-') name.erase(0, 1);
+        if (!name.empty() && name[0] == '[') name = name.substr(1, name.size() - 2);
+        name = name.substr(0, 15);
+        const std::string n = std::to_string(pid), user = p.root ? "0" : "1000";
+        if (what == "comm") return text = name + "\n", true;
+        if (what == "cmdline") {
+            for (const std::string& a : p.argv) text += a + '\0';
+            return true;
+        }
+        if (what == "status")
+            return text = "Name:\t" + name + "\nUmask:\t0022\nState:\t" + (p.stopped ? "T (stopped)" : p.busy ? "R (running)" : "S (sleeping)") + "\nTgid:\t" + n + "\nPid:\t" + n + "\nPPid:\t" + std::to_string(p.parent) + "\nUid:\t" +
+                          user + "\t" + user + "\t" + user + "\t" + user + "\nGid:\t" + user + "\t" + user + "\t" + user + "\t" + user + "\nThreads:\t" + std::to_string(p.threads) + "\n", true;
+        return false;
     }
-    const std::string model = board == "PI5" ? "Raspberry Pi 5 Model B Rev 1.0" : board == "PIZERO" ? "Raspberry Pi Zero 2 W Rev 1.0" : "Raspberry Pi 4 Model B Rev 1.4";
-    if (path == "/proc/device-tree/model" || path == "/sys/firmware/devicetree/base/model") return text = model + '\0', true;
-    if (path == "/proc/cpuinfo") {
-        for (int k = 0; k < 4; ++k) text += "processor\t: " + std::to_string(k) + "\nBogoMIPS\t: 108.00\nCPU architecture: 8\n\n";
-        return text += "Serial\t\t: 10000000c1c0a5ed\nModel\t\t: " + model + "\n", true;
-    }
-    if (path == "/etc/hostname") return text = "raspberrypi\n", true;
-    if (path == "/proc/loadavg") return text = "0.12 0.08 0.05 1/214 1289\n", true;
-    if (path == "/proc/uptime") {
-        const long long t = 6100 + std::llround(100.0 * (m.fibers.empty() ? 0.0 : m.fibers.front()->clock));  // (it had been on for a minute)
-        const auto two = [](long long k) { return std::to_string(k / 100) + (k % 100 < 10 ? ".0" : ".") + std::to_string(k % 100); };
-        return text = two(t) + " " + two(4 * t - t / 3) + "\n", true;
-    }
-    if (path == "/proc/meminfo") {
-        const long long all = board == "PI5" ? 4137984 : board == "PIZERO" ? 425984 : 3885056;
-        return text = "MemTotal:       " + std::to_string(all) + " kB\nMemFree:        " + std::to_string(all / 9 * 7) + " kB\nMemAvailable:   " + std::to_string(all / 9 * 8) + " kB\n", true;
-    }
-    if (path == "/etc/os-release") return text = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nID=debian\n", true;
-    if (path == "/sys/class/net/eth0/address") return text = "d8:3a:dd:c1:c0:a5\n", true;
-    Air* const air = m.pins.air();
-    if (path == "/sys/class/net/wlan0/address") return text = (air ? macText(air->macOf(m.pins.station())) : "d8:3a:dd:c1:c0:a6") + "\n", true;
-    if (path == "/sys/class/net/wlan0/operstate") return text = air && air->station(m.pins.station()).is.link == Air::Link::On ? "up\n" : "down\n", true;
     return false;
 }
-const char* const kPlaces[] = {"/sys/class/thermal/thermal_zone0/", "/sys/firmware/devicetree/base/", "/proc/device-tree/", "/etc/", "/sys/class/net/eth0/", "/sys/class/net/wlan0/", "/sys/bus/w1/devices/"};
-const char* const kWire     = "/sys/bus/w1/devices";
+bool isTask(const Machine& m, const std::string& path) {  // "/proc/1289": a folder while that program runs
+    if (path.compare(0, 6, "/proc/") != 0 || !m.system || path.size() < 7 || path.find_first_not_of("0123456789", 6) != std::string::npos) return false;
+    const int  pid = std::atoi(path.c_str() + 6);
+    const auto all = m.system->seen();
+    return std::any_of(all.begin(), all.end(), [&](const System::Seen& p) { return p.pid == pid; });
+}
+// May this program change what lies there? On a Raspberry Pi everything but a few places belongs to root, and /proc and /sys to nobody.
+bool mine(const std::string& name) {
+    if (name.empty() || name[0] != '/') return true;
+    for (const char* const p : {"/tmp", "/var/tmp", "/dev/shm", "/run/user/1000", "/media/pi"})
+        if (within(name, p)) return true;
+    return false;
+}
+bool owns(const Machine& m, const std::string& name) {
+    if (m.language != Language::Python || name.empty() || name[0] != '/') return true;
+    if (within(name, "/proc") || within(name, "/sys")) return false;
+    return m.asRoot || mine(name);
+}
+// The rights of what lies under a plain name, as Linux counts them: those that chmod has given it, or the usual ones.
+int rightsOf(const Machine& m, const std::string& name, bool folder) {
+    if (const auto k = m.disk->modes.find(name); k != m.disk->modes.end()) return k->second;
+    if (m.language == Language::Python && name.empty()) return 0700;  // (/home/pi, as adduser has made it since Debian 12)
+    if (m.language != Language::Python || name.empty() || name[0] != '/') return folder ? 0755 : 0644;
+    if (name == "/tmp" || name == "/var/tmp" || name == "/dev/shm") return 01777;
+    if (name == "/root" || name == "/run/user/1000") return 0700;
+    if (name == "/var/spool/cron/crontabs") return 01730;  // (the tables are for the crontab command alone)
+    if (name == "/etc/shadow" || name == "/etc/sudoers") return name[5] == 'h' ? 0640 : 0440;  // (only root reads these)
+    if (within(name, "/proc") || within(name, "/sys")) return folder ? 0555 : 0444;
+    if (folder) return 0755;
+    if (within(name, "/usr/bin") || within(name, "/usr/sbin") || within(name, "/usr/local/bin")) return 0755;
+    if (within(name, "/dev")) return name == "/dev/null" || name == "/dev/zero" || name == "/dev/full" || name == "/dev/random" || name == "/dev/urandom" || name == "/dev/tty" || name == "/dev/ptmx" ? 0666 : 0660;
+    return 0644;
+}
+bool mayRead(const Machine& m, const std::string& name, bool folder) {
+    if (m.language != Language::Python || m.asRoot) return true;
+    if (within(name, "/root") || within(name, "/var/spool/cron/crontabs")) return false;
+    return (rightsOf(m, name, folder) & (mine(name) ? 0400 : 0004)) != 0;  // (so /etc/shadow is not for pi)
+}
+bool mayWrite(const Machine& m, const std::string& name) {
+    if (!owns(m, name)) return false;
+    return m.language != Language::Python || m.asRoot || (rightsOf(m, name, false) & 0200) != 0;
+}
+// When it was last written, in seconds of the circuit's time: what the system came with is older than that.
+double timeOf(const Machine& m, const std::string& name) {
+    if (const auto k = m.disk->times.find(name); k != m.disk->times.end()) return k->second;
+    if (name.empty() || name[0] != '/') return -3600.0;
+    return within(name, "/proc") || within(name, "/sys") || within(name, "/dev") || within(name, "/run") || within(name, "/tmp") ? -61.0 : -7992000.0;  // (since it started; 1 October 2025)
+}
+const char* const kWire = "/sys/bus/w1/devices";
 bool onWire(const Machine& m, const std::string& path) { return m.language == Language::Python && path.compare(0, std::strlen(kWire), kWire) == 0; }  // (that needs a talk with who hangs there)
 const std::string* lies(const Machine& m, const std::string& name) {
     if (const auto k = m.disk->written.find(name); k != m.disk->written.end()) return k->second.get();
@@ -119,6 +350,7 @@ Did fails(Call& c, const char* cls, int number, const std::string& text) {
 }
 Did missing(Call& c, const std::string& name) { return fails(c, "FileNotFoundError", 2, "No such file or directory: " + c.m.repr(c.m.str(name))); }
 Did full(Call& c) { return fails(c, "OSError", 28, "No space left on device"); }
+Did denied(Call& c, const std::string& name) { return fails(c, "PermissionError", 13, "Permission denied: " + c.m.repr(c.m.str(name))); }
 
 // What it costs: a card in a Raspberry Pi; flash memory that is written block by block.
 struct Speed {
@@ -204,6 +436,12 @@ Did put(Call& c, OpenFile& f, const Value& v) {
     if (f.binary ? !v.is(Sort::Bytes) : !v.is(Sort::Str))
         return needs(c, f.binary ? std::string("a bytes-like object is required, not '") + c.m.typeName(v) + "'" : std::string("write() argument must be str, not ") + c.m.typeName(v));
     const std::string s = f.binary ? static_cast<Bytes*>(v.o)->text() : static_cast<Str*>(v.o)->s;
+    if (!f.named && !f.plain.empty()) {  // a device: what is written there is gone ("/dev/null")
+        if (f.plain == "/dev/full") return full(c);
+        long long gone = static_cast<long long>(s.size());
+        if (!f.binary) c.m.length(v, gone);
+        return c.give(Value::of(gone));
+    }
     std::string&      t = *f.own;
     if (f.adds) f.at = t.size();
     const size_t end = f.at + s.size(), more = end > t.size() ? end - t.size() : 0;
@@ -212,7 +450,7 @@ Did put(Call& c, OpenFile& f, const Value& v) {
     if (f.at > t.size()) t.resize(f.at, '\0');
     t.replace(f.at, std::min(s.size(), t.size() - f.at), s);
     f.at = end;
-    if (f.named) c.f.clock += speedOf(c.m).write * static_cast<double>(s.size()), ++c.m.disk->changes;
+    if (f.named) c.f.clock += speedOf(c.m).write * static_cast<double>(s.size()), ++c.m.disk->changes, c.m.disk->times[f.plain] = c.f.clock;
     long long n = static_cast<long long>(s.size());
     if (!f.binary) c.m.length(v, n);
     return c.give(Value::of(n));
@@ -290,79 +528,248 @@ bool nameIn(Call& c, int k, std::string& name) {
 }
 bool isFolder(const Machine& m, const std::string& name) {
     if (name.empty() || name == "." || name == "/" || name == "/home/pi" || m.disk->folders.count(name)) return true;
-    if (name[0] == '/' && m.language == Language::Python)
-        for (const char* const p : kPlaces)
-            if (std::strncmp(p, name.c_str(), name.size()) == 0 && p[name.size()] == '/') return true;
+    if (name[0] == '/' && m.language == Language::Python && (std::any_of(std::begin(kFolders), std::end(kFolders), [&](const char* p) { return name == p && onBoard(m, p); }) || isTask(m, name))) return true;
     for (const std::string& n : names(m))
         if (n.size() > name.size() && n[name.size()] == '/' && n.compare(0, name.size(), name) == 0) return true;
     return false;
+}
+bool isFixed(const Machine& m, const std::string& name) {  // a folder that the system has, whatever a program does
+    return name.empty() || name == "/" || std::any_of(std::begin(kFolders), std::end(kFolders), [&](const char* p) { return name == p && onBoard(m, p); }) || isTask(m, name);
+}
+// What is there under a plain name: 0 nothing, 1 a file, 2 a folder, 3 a device, 4 something that Linux tells
+int kindOf(const Machine& m, const std::string& name) {
+    if (lies(m, name)) return 1;
+    if (isFolder(m, name)) return 2;
+    std::string told;
+    return m.language != Language::Python ? 0 : isNode(name) ? 3 : special(m, name, told) ? 4 : 0;
+}
+// What a folder of a Raspberry Pi has in it.
+std::set<std::string> insideOf(const Machine& m, const std::string& of) {
+    std::set<std::string> found;
+    const std::string     front = of == "/" ? "/" : pathOf(of) + "/";
+    const auto            one   = [&](const std::string& path) {  // something that lies in it, or deeper
+        if (path.size() > front.size() && path.compare(0, front.size(), front) == 0) found.insert(path.substr(front.size(), path.find('/', front.size()) - front.size()));
+    };
+    for (const std::string& n : names(m)) one(pathOf(n));
+    for (const std::string& n : m.disk->folders) one(pathOf(n));
+    for (const std::string& n : m.mounts) one(pathOf(n));
+    if (within(front, "/home/pi")) return found;  // (nothing of the system is in there)
+    for (const char* const p : kFolders)
+        if (onBoard(m, p)) one(p);
+    for (const char* const p : kNodes) one(p);
+    for (const auto& k : kTells)
+        if (onBoard(m, k.path)) one(k.path);
+    for (const auto& same : kSame) one(same.first);
+    if (front == "/usr/bin/" || front == "/usr/sbin/")
+        for (const std::string& n : linuxCommands())
+            if (linuxSbin(n) == (front.size() == 10)) found.insert(n);
+    if (front == "/proc/" && m.system) {
+        found.insert("self");
+        for (const System::Seen& p : m.system->seen()) found.insert(std::to_string(p.pid));
+    }
+    if (isTask(m, of)) found = {"cmdline", "comm", "status"};
+    return found;
 }
 Did oList(Call& c) {
     std::string of = c.m.where;
     if (c.n > 0 && !nameIn(c, 0, of)) return Did::Raise;
     if (mounted(c.m, of)) return asks(c, "_cards", "listdir", {c.m.str(of)});
     if (onWire(c.m, of)) return asks(c, "_sysfs", "listed", {c.m.str(of)});
-    if (!isFolder(c.m, of)) return missing(c, of);
+    const bool pi = c.m.language == Language::Python;
+    if (!isFolder(c.m, of)) return pi && kindOf(c.m, of) ? fails(c, "NotADirectoryError", 20, "Not a directory: " + c.m.repr(c.m.str(of))) : missing(c, of);
+    if (pi && !mayRead(c.m, of, true)) return denied(c, of);
     std::set<std::string> found;
-    const std::string     front = of.empty() || of == "." || of == "/" || of == "/home/pi" ? "" : of + "/";
-    for (const std::string& n : names(c.m))
-        if (n.compare(0, front.size(), front) == 0 && n[0] != '/') found.insert(n.substr(front.size(), n.find('/', front.size()) - front.size()));
-    for (const std::string& n : c.m.disk->folders)
-        if (n.compare(0, front.size(), front) == 0 && n.find('/', front.size()) == std::string::npos) found.insert(n.substr(front.size()));
-    if (front.empty())
-        for (const std::string& n : c.m.mounts) found.insert(n.substr(0, n.find('/')));
+    if (pi) found = insideOf(c.m, of);
+    else {
+        const std::string front = of.empty() || of == "." || of == "/" || of == "/home/pi" ? "" : of + "/";
+        for (const std::string& n : names(c.m))
+            if (n.compare(0, front.size(), front) == 0 && n[0] != '/') found.insert(n.substr(front.size(), n.find('/', front.size()) - front.size()));
+        for (const std::string& n : c.m.disk->folders)
+            if (n.compare(0, front.size(), front) == 0 && n.find('/', front.size()) == std::string::npos) found.insert(n.substr(front.size()));
+        if (front.empty())
+            for (const std::string& n : c.m.mounts) found.insert(n.substr(0, n.find('/')));
+    }
     std::vector<Value> v;
     for (const std::string& n : found) v.push_back(c.m.str(n));
     return c.give(c.m.list(std::move(v)));
+}
+// A folder's own time is that of the last coming or going in it.
+void stirs(Machine& m, const std::string& name, double at) {
+    if (m.language != Language::Python) return;
+    const size_t cut = name.rfind('/');
+    m.disk->times[cut == std::string::npos ? std::string() : cut == 0 ? std::string("/") : name.substr(0, cut)] = at;
+}
+// What chmod and the clock know of a name goes with it to another one.
+void moveFacts(Disk& d, const std::string& from, const std::string& to) {
+    if (const auto k = d.modes.find(from); k != d.modes.end()) d.modes[to] = k->second, d.modes.erase(from);
+    else d.modes.erase(to);
+    if (const auto k = d.times.find(from); k != d.times.end()) d.times[to] = k->second, d.times.erase(from);
+    else d.times.erase(to);
 }
 Did oRemove(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
     if (mounted(c.m, name)) return asks(c, "_cards", "remove", {c.m.str(name)});
-    if (!lies(c.m, name)) return missing(c, name);
-    c.m.disk->written.erase(name), ++c.m.disk->changes;
+    if (!lies(c.m, name)) {
+        const int kind = c.m.language == Language::Python ? kindOf(c.m, name) : 0;
+        if (kind == 2) return fails(c, "IsADirectoryError", 21, "Is a directory: " + c.m.repr(c.m.str(name)));
+        if (kind > 2) return c.m.asRoot ? fails(c, "PermissionError", 1, "Operation not permitted: " + c.m.repr(c.m.str(name))) : denied(c, name);
+        return missing(c, name);
+    }
+    if (!owns(c.m, name)) return denied(c, name);
+    c.m.disk->written.erase(name), c.m.disk->modes.erase(name), c.m.disk->times.erase(name), ++c.m.disk->changes;
     if (c.m.files.find(name)) c.m.disk->gone.insert(name);
-    return c.nothing();
+    return stirs(c.m, name, c.f.clock), c.nothing();
 }
 Did oRename(Call& c) {
     std::string from, to;
     if (!nameIn(c, 0, from) || !nameIn(c, 1, to)) return Did::Raise;
     if (mounted(c.m, from) || mounted(c.m, to)) return asks(c, "_cards", "rename", {c.m.str(from), c.m.str(to)});
+    Disk&                    d   = *c.m.disk;
+    const bool               pi  = c.m.language == Language::Python;
     const std::string* const was = lies(c.m, from);
-    if (!was) return missing(c, from);
-    auto       copy  = std::make_shared<std::string>(*was);
-    c.m.disk->written.erase(from), ++c.m.disk->changes;
-    if (c.m.files.find(from)) c.m.disk->gone.insert(from);
-    c.m.disk->written[to] = std::move(copy);
-    return c.nothing();
+    if (!was && !(pi && isFolder(c.m, from))) return missing(c, from);
+    if (!owns(c.m, from) || !owns(c.m, to)) return denied(c, owns(c.m, from) ? to : from);
+    if (was) {
+        if (pi && isFolder(c.m, to)) return fails(c, "IsADirectoryError", 21, "Is a directory: " + c.m.repr(c.m.str(from)) + " -> " + c.m.repr(c.m.str(to)));
+        if (from == to) return c.nothing();
+        auto copy = std::make_shared<std::string>(*was);
+        d.written.erase(from), ++d.changes;
+        if (c.m.files.find(from)) d.gone.insert(from);
+        d.written[to] = std::move(copy), d.gone.erase(to);
+        moveFacts(d, from, to), stirs(c.m, from, c.f.clock), stirs(c.m, to, c.f.clock);
+        return c.nothing();
+    }
+    // A folder of a Raspberry Pi: everything in it goes along.
+    if (isFixed(c.m, from)) return c.m.asRoot ? fails(c, "OSError", 16, "Device or resource busy: " + c.m.repr(c.m.str(from))) : denied(c, from);
+    if (lies(c.m, to)) return fails(c, "NotADirectoryError", 20, "Not a directory: " + c.m.repr(c.m.str(from)) + " -> " + c.m.repr(c.m.str(to)));
+    if (within(to, from.c_str())) return from == to ? c.nothing() : fails(c, "OSError", 22, "Invalid argument: " + c.m.repr(c.m.str(from)) + " -> " + c.m.repr(c.m.str(to)));
+    if (isFolder(c.m, to) && (isFixed(c.m, to) || !insideOf(c.m, to).empty())) return fails(c, "OSError", 39, "Directory not empty: " + c.m.repr(c.m.str(from)) + " -> " + c.m.repr(c.m.str(to)));
+    const std::string                                front = from + "/";
+    std::vector<std::pair<std::string, std::string>> moved;
+    for (const std::string& n : names(c.m))
+        if (n.compare(0, front.size(), front) == 0) moved.emplace_back(n, to + n.substr(from.size()));
+    for (const auto& one : moved) {
+        auto copy = std::make_shared<std::string>(*lies(c.m, one.first));
+        d.written.erase(one.first);
+        if (c.m.files.find(one.first)) d.gone.insert(one.first);
+        d.written[one.second] = std::move(copy), d.gone.erase(one.second);
+        moveFacts(d, one.first, one.second);
+    }
+    std::set<std::string> folders;
+    for (const std::string& n : d.folders) folders.insert(n == from ? to : n.compare(0, front.size(), front) == 0 ? to + n.substr(from.size()) : n);
+    folders.insert(to);
+    d.folders = std::move(folders), moveFacts(d, from, to), ++d.changes;
+    return stirs(c.m, from, c.f.clock), stirs(c.m, to, c.f.clock), c.nothing();
 }
 Did oRemoveFolder(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
     if (mounted(c.m, name)) return asks(c, "_cards", "rmdir", {c.m.str(name)});
-    if (!isFolder(c.m, name)) return missing(c, name);
+    const bool pi = c.m.language == Language::Python;
+    if (!isFolder(c.m, name)) return pi && kindOf(c.m, name) ? fails(c, "NotADirectoryError", 20, "Not a directory: " + c.m.repr(c.m.str(name))) : missing(c, name);
+    if (pi && !owns(c.m, name)) return denied(c, name);
+    if (pi && isFixed(c.m, name)) return c.m.asRoot ? fails(c, "OSError", 16, "Device or resource busy: " + c.m.repr(c.m.str(name))) : denied(c, name);
     const auto inside = [&](const std::string& n) { return n.size() > name.size() && n[name.size()] == '/' && n.compare(0, name.size(), name) == 0; };
     const auto all    = names(c.m);
     if (std::any_of(all.begin(), all.end(), inside) || std::any_of(c.m.disk->folders.begin(), c.m.disk->folders.end(), inside)) return fails(c, "OSError", 39, "Directory not empty: " + c.m.repr(c.m.str(name)));
-    return c.m.disk->folders.erase(name), c.nothing();
+    return c.m.disk->folders.erase(name), c.m.disk->modes.erase(name), c.m.disk->times.erase(name), stirs(c.m, name, c.f.clock), c.nothing();
 }
-Did oMake(Call& c) {
+template <bool deep>
+Did oMake(Call& c) {  // os.mkdir(), and os.makedirs(), which makes those around it too
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
     if (mounted(c.m, name)) return asks(c, "_cards", "mkdir", {c.m.str(name)});
-    if (isFolder(c.m, name) && !c.yes(-1, "exist_ok", false)) return fails(c, "FileExistsError", 17, "File exists: " + c.m.repr(c.m.str(name)));
-    for (size_t at = name.find('/', 1); at != std::string::npos; at = name.find('/', at + 1)) c.m.disk->folders.insert(name.substr(0, at));  // (those around it)
-    return c.m.disk->folders.insert(name), c.nothing();
+    const bool pi = c.m.language == Language::Python;
+    if (isFolder(c.m, name) ? !c.yes(-1, "exist_ok", false) : pi && kindOf(c.m, name) != 0) return fails(c, "FileExistsError", 17, "File exists: " + c.m.repr(c.m.str(name)));
+    if (pi && !owns(c.m, name)) return denied(c, name);
+    if (const size_t up = name.rfind('/'); pi && !deep && up != std::string::npos && up > 0 && !isFolder(c.m, name.substr(0, up))) return missing(c, name);
+    const bool masked = pi && c.m.keptBack != 022;  // (umask: new folders with other rights than the usual ones)
+    for (size_t at = name.find('/', 1); at != std::string::npos; at = name.find('/', at + 1))
+        if (!isFolder(c.m, name.substr(0, at))) {  // (those around it)
+            c.m.disk->folders.insert(name.substr(0, at)), c.m.disk->times[name.substr(0, at)] = c.f.clock, stirs(c.m, name.substr(0, at), c.f.clock);
+            if (masked) c.m.disk->modes[name.substr(0, at)] = (0777 & ~c.m.keptBack) | 0300;  // (the one that makes them can always go on into them)
+        }
+    if (!isFolder(c.m, name)) {
+        c.m.disk->folders.insert(name), c.m.disk->times[name] = c.f.clock, stirs(c.m, name, c.f.clock);
+        if (masked) c.m.disk->modes[name] = 0777 & ~c.m.keptBack;
+    }
+    return c.nothing();
+}
+unsigned numberOf(const std::string& name) {  // a number of its own for each (its "inode")
+    unsigned h = 2166136261u;
+    for (const char ch : name) h = (h ^ static_cast<unsigned char>(ch)) * 16777619u;
+    return 1000 + h % 900000;
 }
 Did oStat(Call& c) {
     std::string name;
     if (!nameIn(c, 0, name)) return Did::Raise;
     if (mounted(c.m, name)) return asks(c, "_cards", "stat", {c.m.str(name)});
-    const std::string* const s = lies(c.m, name);
-    if (!s && !isFolder(c.m, name)) return missing(c, name);
+    const bool         pi = c.m.language == Language::Python;
+    std::string        told;
+    const std::string* s  = lies(c.m, name);
+    if (!s && pi && !isFolder(c.m, name) && special(c.m, name, told)) s = &told;
+    const bool node = !s && pi && isNode(name);
+    if (!s && !node && !isFolder(c.m, name)) return missing(c, name);
     std::vector<Value> v(10, Value::of(0));
     v[0] = Value::of(s ? 0x8000 : 0x4000), v[6] = Value::of(s ? static_cast<long long>(s->size()) : 0ll);
-    return c.give(c.m.list(std::move(v), Sort::Tuple));
+    if (!pi) return c.give(c.m.list(std::move(v), Sort::Tuple));
+    // A Raspberry Pi: what Linux knows of it, in the order of os.stat_result.
+    const bool   folder = !s && !node;
+    const double when   = c.m.epoch + timeOf(c.m, name);
+    v[0] = Value::of((s ? 0100000 : !node ? 0040000 : name.compare(0, 11, "/dev/mmcblk") == 0 ? 0060000 : 0020000) | rightsOf(c.m, name, folder));
+    v[1] = Value::of(static_cast<long long>(numberOf(name))), v[2] = Value::of(45826), v[3] = Value::of(1);
+    if (folder) {  // (as many names as it has: its own, "." in itself, and ".." in each folder that lies in it)
+        int               held = 2;
+        const std::string front = name.empty() ? std::string() : name == "/" ? name : name + "/";
+        for (const std::string& n : insideOf(c.m, name)) held += isFolder(c.m, front + n) ? 1 : 0;
+        v[3] = Value::of(held);
+    }
+    v[4] = v[5] = Value::of(mine(name) && name != "/tmp" && name != "/var/tmp" && name != "/dev/shm" && name != "/media/pi" ? 1000 : 0);  // (open to all, and root's)
+    if (folder) v[6] = Value::of(4096);
+    v[7] = v[8] = v[9] = Value::of(when);
+    return asks(c, "_os", "_stat", {c.m.list(std::move(v), Sort::Tuple)});
+}
+Did oUmask(Call& c) {  // umask(rights): what this program makes from now on is not given these; gives what it was before
+    const int was = c.m.keptBack;
+    c.m.keptBack  = static_cast<int>(c.whole(0, "mask", 022) & 0777);
+    return c.give(Value::of(was));
+}
+Did oChmod(Call& c) {
+    std::string name;
+    if (!nameIn(c, 0, name)) return Did::Raise;
+    const int kind = kindOf(c.m, name);
+    if (kind == 0) return missing(c, name);
+    if (kind > 2 || !owns(c.m, name)) return fails(c, "PermissionError", 1, "Operation not permitted: " + c.m.repr(c.m.str(name)));
+    c.m.disk->modes[name] = static_cast<int>(c.whole(1, "mode", 0644) & 07777), ++c.m.disk->changes;
+    return c.nothing();
+}
+Did oUtime(Call& c) {  // os.utime(path, (atime, mtime)): when it was last written; without times: now
+    std::string name;
+    if (!nameIn(c, 0, name)) return Did::Raise;
+    const int kind = kindOf(c.m, name);
+    if (kind == 0) return missing(c, name);
+    if (kind > 2 || !owns(c.m, name)) return denied(c, name);
+    double at = c.f.clock;
+    if (const Value* const v = c.get(1, "times"); v && (v->is(Sort::Tuple) || v->is(Sort::List)) && static_cast<List*>(v->o)->v.size() == 2) {
+        const Value& w = static_cast<List*>(v->o)->v[1];
+        if (w.t == Value::tFloat || w.t == Value::tInt) at = (w.t == Value::tFloat ? w.f : static_cast<double>(w.i)) - c.m.epoch;
+    }
+    c.m.disk->times[name] = at, ++c.m.disk->changes;
+    return c.nothing();
+}
+Did oAccess(Call& c) {  // os.access(path, mode): 0 is it there, 4 may it be read, 2 written, 1 run
+    std::string name;
+    if (!nameIn(c, 0, name)) return Did::Raise;
+    const int       kind = kindOf(c.m, name);
+    const long long how  = c.whole(1, "mode", 0);
+    if (kind == 0) return c.give(Value::of(false));
+    const int rights = rightsOf(c.m, name, kind == 2);
+    bool      can    = true;
+    if (how & 4) can = can && mayRead(c.m, name, kind == 2);
+    if (how & 2) can = can && (kind == 3 ? c.m.asRoot || (rights & 0002) != 0 : kind == 2 ? owns(c.m, name) : mayWrite(c.m, name));
+    if (how & 1) can = can && (kind == 2 || (rights & (c.m.asRoot ? 0111 : mine(name) ? 0100 : 0001)) != 0);
+    return c.give(Value::of(can));
 }
 Did oWhere(Call& c) {
     const std::string& s = c.m.where;
@@ -377,15 +784,13 @@ Did oChange(Call& c) {  // os.chdir()
     const bool home = name.empty() || name == "." || name == "/home/pi" || (name == "/" && c.m.language == Language::MicroPython);
     return c.m.where = home ? "" : name, c.nothing();
 }
-Did oGetEnv(Call& c) {
-    const std::string name = c.n > 0 && c.pos[0].is(Sort::Str) ? static_cast<Str*>(c.pos[0].o)->s : "";
-    return name == "HOME" ? c.give(c.m.str("/home/pi")) : name == "USER" ? c.give(c.m.str("pi")) : c.n > 1 ? c.give(c.pos[1]) : c.nothing();
-}
 Did oSystem(Call& c) { return c.n < 1 ? needs(c, "system() needs a command") : asks(c, "_shell", "system", {c.pos[0]}); }
 Did pSize(Call& c) {
-    std::string name;
+    std::string name, told;
     if (!nameIn(c, 0, name)) return Did::Raise;
-    const std::string* const s = lies(c.m, name);
+    const std::string* s = lies(c.m, name);
+    if (!s && c.m.language == Language::Python && isFolder(c.m, name)) return c.give(Value::of(4096));
+    if (!s && special(c.m, name, told)) s = &told;
     return s ? c.give(Value::of(static_cast<long long>(s->size()))) : missing(c, name);
 }
 template <int what>
@@ -393,7 +798,8 @@ Did pIs(Call& c) {  // 0: anything, 1: a file, 2: a folder
     std::string name, text;
     if (!nameIn(c, 0, name)) return Did::Raise;
     if (onWire(c.m, name)) return asks(c, "_sysfs", "there", {c.m.str(name), Value::of(what)});
-    return c.give(Value::of((what != 2 && (lies(c.m, name) || special(c.m, name, text))) || (what != 1 && isFolder(c.m, name))));
+    const bool folder = isFolder(c.m, name);
+    return c.give(Value::of((what != 2 && !folder && (lies(c.m, name) || special(c.m, name, text))) || (what != 1 && folder) || (what == 0 && c.m.language == Language::Python && isNode(name))));
 }
 Did pJoin(Call& c) {
     std::string all;
@@ -678,9 +1084,10 @@ Did jDump(Call& c) {
     return c.nothing();
 }
 
-const std::vector<Entry> kOs     = {{"listdir", oList, 0, 0}, {"remove", oRemove, 0, 0}, {"unlink", oRemove, 0, 0}, {"rename", oRename, 0, 0}, {"replace", oRename, 0, 0}, {"mkdir", oMake, 0, 0}, {"makedirs", oMake, 0, 0},
+const std::vector<Entry> kOs     = {{"listdir", oList, 0, 0}, {"remove", oRemove, 0, 0}, {"unlink", oRemove, 0, 0}, {"rename", oRename, 0, 0}, {"replace", oRename, 0, 0}, {"mkdir", oMake<false>, 0, 0}, {"makedirs", oMake<true>, 0, 0},
                                     {"rmdir", oRemoveFolder, 0, 0},
-                                    {"stat", oStat, 0, 0}, {"getcwd", oWhere, 0, 0}, {"chdir", oChange, 0, 0}, {"getenv", oGetEnv, 0, 0}, {"system", oSystem, 0, 0}};
+                                    {"stat", oStat, 0, 0}, {"lstat", oStat, 0, 0}, {"chmod", oChmod, 0, 0}, {"umask", oUmask, 0, 0}, {"utime", oUtime, 0, 0}, {"access", oAccess, 0, 0}, {"getcwd", oWhere, 0, 0}, {"chdir", oChange, 0, 0},
+                                    {"system", oSystem, 0, 0}};
 const std::vector<Entry> kOsPath = {{"exists", pIs<0>, 0, 0}, {"isfile", pIs<1>, 0, 0}, {"isdir", pIs<2>, 0, 0}, {"getsize", pSize, 0, 0}, {"join", pJoin, 0, 0}, {"basename", pPart<0>, 0, 0}, {"dirname", pPart<1>, 0, 0},
                                     {"splitext", pPart<2>, 0, 0}, {"abspath", pPart<3>, 0, 0}};
 const std::vector<Entry> kIo     = {{"open", fileOpen, 0, 0}, {"StringIO", inMemory<false>, 0, 0}, {"BytesIO", inMemory<true>, 0, 0}};
@@ -746,9 +1153,21 @@ Did fileOpen(Call& c) {
     if (way == 0 || way == '?') return c.raise("ValueError", "invalid mode: '" + f.mode + "'");
     if (mounted(c.m, name)) return asks(c, "_cards", "open_", {c.m.str(name), c.m.str(f.mode)});
     (way == 'r' ? f.reads : f.writes) = true;
-    f.adds = way == 'a';
+    f.adds = way == 'a', f.plain = name;
     c.f.clock += speedOf(c.m).open;
     if (way == 'r' && onWire(c.m, name)) return asks(c, "_sysfs", "opened", {c.m.str(name), c.m.str(f.mode)});
+    const bool pi = c.m.language == Language::Python;
+    if (pi && isNode(name)) {  // a device: a few of them are something to a program that opens them
+        const bool zero = name == "/dev/zero", chance = name == "/dev/urandom" || name == "/dev/random";
+        if (!zero && !chance && name != "/dev/null" && name != "/dev/full")
+            return fails(c, "OSError", 5, "Input/output error: " + c.m.repr(*given) + " (in the lab a program reaches a device like this through its library)");
+        f.named = false, f.own = std::make_shared<std::string>(zero || chance ? 65536 : 0, '\0');
+        if (chance)
+            for (char& b : *f.own) b = static_cast<char>(static_cast<int>(c.m.random() * 256.0) & 255);
+        c.m.hold(f.own->size());
+        if (f.binary) f.name = "_io.BufferedReader";
+        return c.give(held);
+    }
     if (isFolder(c.m, name)) return fails(c, "IsADirectoryError", 21, "Is a directory: " + c.m.repr(*given));
     std::string told;
     const std::string* there = lies(c.m, name);
@@ -756,11 +1175,15 @@ Did fileOpen(Call& c) {
     if (way == 'r' && !there) return missing(c, f.path);
     if (way == 'x' && there) return fails(c, "FileExistsError", 17, "File exists: " + c.m.repr(*given));
     if (const size_t up = name.rfind('/'); f.writes && !there && up != std::string::npos && up > 0 && !isFolder(c.m, name.substr(0, up))) return missing(c, f.path);
+    if (pi && ((f.writes && !mayWrite(c.m, name)) || (there && f.reads && !mayRead(c.m, name, false)))) return denied(c, f.path);
     if (f.writes) {
         std::shared_ptr<std::string>& own = c.m.disk->written[name];
         if (!own) own = std::make_shared<std::string>(way == 'r' || way == 'a' ? (there ? *there : std::string()) : std::string());
         else if (way == 'w') own->clear();
         c.m.disk->gone.erase(name), ++c.m.disk->changes;
+        if (way == 'w' || way == 'x' || !there) c.m.disk->times[name] = c.f.clock;  // made, or made empty
+        if (!there) stirs(c.m, name, c.f.clock);
+        if (!there && pi && c.m.keptBack != 022) c.m.disk->modes[name] = 0666 & ~c.m.keptBack;  // (umask: a new file with fewer rights, or more)
         f.own = own;
         if (f.adds) f.at = own->size();
     } else if (const auto k = c.m.disk->written.find(name); k != c.m.disk->written.end()) f.own = k->second;

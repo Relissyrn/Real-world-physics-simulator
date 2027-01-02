@@ -409,6 +409,64 @@ while True:
     return d.done();
 }
 
+// A Raspberry Pi as a real one comes up: with Linux, a service of its own, a table for cron and a prompt.
+Sheet piLinux() {
+    Draft d("Raspberry Pi: Linux at the prompt", "This Raspberry Pi comes up as a real one does: with Linux and its prompt. A service of its own lets the first LED beat, cron writes a line every minute, "
+                                                    "and the console waits for what you type.\n"
+                                                    "Try: click into the console and type  systemctl status heartbeat  or  pinctrl set 27 op dh  or  bash watch.sh  and hold the button (Ctrl+C ends it). "
+                                                    "python3 main.py  starts the program; sudo systemctl stop heartbeat, ls -l, cat minutes.log, top, sudo reboot: it answers as Raspberry Pi OS does.");
+    Part& p = d.put(Is::Pi4, "PI1", 24, 12, 0, {{"prompt", 1.0}});
+    p.text  = R"PY(# This Raspberry Pi starts with its prompt. Type: python3 main.py
+from gpiozero import LED, Button
+from signal import pause
+
+led = LED(27)
+button = Button(22)    # to ground; the pull-up is inside
+
+button.when_pressed = led.on
+button.when_released = led.off
+print("Hold the button: the second LED lights. Ctrl+C ends this.")
+pause()
+)PY";
+    p.files.put("heartbeat.py", R"PY(# systemd starts this when the Raspberry Pi has come up: see /etc/systemd/system/heartbeat.service
+from gpiozero import LED
+from time import sleep
+
+led = LED(17)
+beats = 0
+while True:
+    for pause in (0.1, 0.1, 0.1, 0.7):    # two short flashes, then a rest
+        led.toggle()
+        sleep(pause)
+    beats += 1
+    if beats % 10 == 0:
+        print(beats, "beats", flush=True)  # what a service prints goes into the journal: journalctl -u heartbeat
+)PY");
+    p.files.put("watch.sh", R"SH(#!/bin/bash
+# Says every second how the Raspberry Pi is. Start it with: bash watch.sh (Ctrl+C ends it)
+trap 'echo; echo "watched for $SECONDS s"; exit' INT
+pinctrl set 22 ip pu    # the button goes to ground: the pin is pulled up inside
+while true; do
+    temp=$(vcgencmd measure_temp | cut -d= -f2)
+    if pinctrl get 22 | grep -q ' lo '; then button=down; else button=up; fi
+    echo "$(date +%T)  $temp  load $(cut -d' ' -f1 /proc/loadavg)  button $button"
+    sleep 1
+done
+)SH");
+    p.files.put("/etc/systemd/system/heartbeat.service", "[Unit]\nDescription=A heartbeat on GPIO17\n\n[Service]\nExecStart=/usr/bin/python3 /home/pi/heartbeat.py\nRestart=on-failure\nUser=pi\n\n"
+                                                         "[Install]\nWantedBy=multi-user.target\n");
+    p.files.put("/etc/systemd/system/multi-user.target.wants/heartbeat.service", "/etc/systemd/system/heartbeat.service\n");  // (sudo systemctl enable heartbeat)
+    p.files.put("/var/spool/cron/crontabs/pi", "# m h  dom mon dow   command\n* * * * * date >> /home/pi/minutes.log\n");    // (crontab -e)
+    d.put(Is::Resistor, "R1", 10, 7, 0, {{"ohms", 330}}), d.put(Is::Led, "D1", 6, 11, 1).trace = kTraceAmps;
+    d.put(Is::Resistor, "R2", 11, 10, 0, {{"ohms", 330}}), d.put(Is::Led, "D2", 9, 14, 1, {{"colour", 1}});
+    d.put(Is::Button, "S1", 13, 15, 1);
+    d.wire("PI1.GPIO17 R1.2"), d.wire("R1.1 6,7 D1.A"), d.wire("PI1.GPIO27 14,8 14,10 R2.2"), d.wire("R2.1 D2.A"), d.wire("PI1.GPIO22 15,9 15,13 S1.1"), d.wire("32,4 34,4");
+    d.ground(6, 13), d.ground(9, 16), d.ground(13, 17), d.ground(34, 4);
+    d.probe("beat", 15, 7);
+    d.set("window", 4.0), d.set("speed", 1.0);
+    return d.done();
+}
+
 Sheet piThermometer() {
     Draft d("Raspberry Pi: a thermometer", "A Raspberry Pi has no analogue inputs. The MCP3008 measures for it and sends ten bits over four wires (SPI). The thermistor and R1 divide 3.3 V according to the temperature.\n"
                                            "Try: warm the thermistor above 30 \xC2\xB0""C. Let the scope show 100 \xC2\xB5s, slow the time down to 100 \xC2\xB5s a second and start again: the clock and the ten bits of the answer pass by.");
@@ -1196,6 +1254,7 @@ const std::vector<Example>& examples() {
         {"chua", "Oscillators", "Chaos: Chua's circuit", "The double scroll of a chaotic circuit", chua},
         {"pi", "Computers", "Raspberry Pi: an LED, a button", "The first program with gpiozero", piBlink},
         {"thermometer", "Computers", "Raspberry Pi: a thermometer", "An A/D converter over SPI, and a thermistor", piThermometer},
+        {"linux", "Computers", "Raspberry Pi: Linux at the prompt", "A service, cron, a shell script: the commands of Raspberry Pi OS", piLinux},
         {"nightlight", "Computers", "Arduino: a night light", "Measures light, dims an LED with pulses", nightLight},
         {"motor", "Computers", "Arduino: the speed of a motor", "A MOSFET, a flyback diode, a knob", motorSpeed},
         {"bridge", "Computers", "Arduino: forwards and back", "A motor driver with four transistors", motorBridge},

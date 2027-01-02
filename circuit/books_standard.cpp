@@ -2020,7 +2020,10 @@ class ArgumentParser:
     def parse_known_args(self, args=None, namespace=None):
         return self.parse_args(), []
 )py", nullptr},
-    {"platform", kPi, "def system():\n    return 'Linux'\ndef machine():\n    return 'aarch64'\ndef node():\n    return 'raspberrypi'\ndef release():\n    return '6.12.25+rpt-rpi'\ndef python_version():\n    return '3.13.5'\ndef platform():\n    return 'Linux-6.12.25+rpt-rpi-aarch64-with-glibc2.41'\n", nullptr},
+    {"platform", kPi, "import os\ndef system():\n    return 'Linux'\ndef machine():\n    return 'aarch64'\ndef node():\n    return os.uname().nodename\ndef release():\n    return os.uname().release\n"
+                       "def version():\n    return os.uname().version\ndef uname():\n    return os.uname()\ndef processor():\n    return ''\ndef architecture():\n    return ('64bit', 'ELF')\n"
+                       "def python_version():\n    return '3.13.5'\ndef python_version_tuple():\n    return ('3', '13', '5')\ndef python_implementation():\n    return 'CPython'\n"
+                       "def platform(aliased=False, terse=False):\n    return 'Linux-%s-aarch64-with-glibc2.41' % os.uname().release\n", nullptr},
     {"traceback", kPi, R"py(
 import sys, _core
 def format_exc(limit=None):
@@ -2108,14 +2111,21 @@ class Path:
 PurePath = PosixPath = Path
 )py", nullptr},
     {"subprocess", kPi, R"py(
-import _shell, io, sys
+import io, sys, time, _shell
+# Other programs, started from this one. On a Raspberry Pi with the lab's Linux each of them runs beside it, as a program of its own.
 PIPE, STDOUT, DEVNULL = -1, -2, -3
 class SubprocessError(Exception): pass
-class TimeoutExpired(SubprocessError): pass
+class TimeoutExpired(SubprocessError):
+    def __init__(self, cmd, timeout, output=None, stderr=None):
+        self.cmd, self.timeout, self.output, self.stdout, self.stderr = cmd, timeout, output, output, stderr
+    def __str__(self):
+        return "Command '%s' timed out after %s seconds" % (self.cmd, self.timeout)
 class CalledProcessError(SubprocessError):
     def __init__(self, returncode, cmd, output=None, stderr=None):
         self.returncode, self.cmd, self.output, self.stdout, self.stderr = returncode, cmd, output, output, stderr
     def __str__(self):
+        if self.returncode < 0:
+            return "Command '%s' died with signal %d." % (self.cmd, -self.returncode)
         return "Command '%s' returned non-zero exit status %d." % (self.cmd, self.returncode)
 class CompletedProcess:
     def __init__(self, args, returncode, stdout=None, stderr=None):
@@ -2125,52 +2135,133 @@ class CompletedProcess:
             raise CalledProcessError(self.returncode, self.args, self.stdout, self.stderr)
     def __repr__(self):
         return "CompletedProcess(args=%r, returncode=%d%s%s)" % (self.args, self.returncode, "" if self.stdout is None else ", stdout=%r" % self.stdout, "" if self.stderr is None else ", stderr=%r" % self.stderr)
-class Popen:
-    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None, close_fds=True, shell=False, cwd=None, env=None, universal_newlines=None, text=None, encoding=None, errors=None, **more):
-        self.args, self.pid, self.stdin = args, 1302, None
-        out, wrong, self.returncode = _shell.run(args, shell)
+class _Old:  # on a computer without the lab's Linux a command has answered at once
+    def __init__(self, p, args, shell, stdout, stderr, text):
+        out, wrong, p.returncode = _shell.run(args, shell)
         if stderr == STDOUT:
             out, wrong = out + wrong, ""
-        plain = text or universal_newlines or encoding or errors
-        self.stdout, self.stderr = self._pipe(out, stdout, plain), self._pipe(wrong, stderr, plain)
-    def _pipe(self, text, to, plain):
+        p.pid, p.stdin, p.stdout, p.stderr = 1302, None, self.pipe(out, stdout, text), self.pipe(wrong, stderr, text)
+    def pipe(self, text, to, plain):
         if to is None:
             print(text, end="")
         elif to == PIPE:
             return io.StringIO(text) if plain else io.BytesIO(text.encode())
         elif hasattr(to, "write"):
             to.write(text)
-    def communicate(self, input=None, timeout=None):
-        return self.stdout.read() if self.stdout else None, self.stderr.read() if self.stderr else None
-    def wait(self, timeout=None):
-        return self.returncode
+class Popen:
+    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None, close_fds=True, shell=False, cwd=None, env=None, universal_newlines=None, text=None,
+                 encoding=None, errors=None, **more):
+        self.args, self.returncode, self._sent = args, None, 0
+        plain = bool(text or universal_newlines or encoding or errors)
+        if _shell.linux() is None:
+            _Old(self, args, shell, stdout, stderr, plain)
+            return
+        sys.stdout.flush()
+        self.pid, i, o, e = _shell.begin(args, shell, stdin, stdout, stderr, cwd, env)
+        self.stdin = _shell.Writes(i, plain) if i is not None else None
+        self.stdout = _shell.Reads(o, plain) if o is not None else None
+        self.stderr = _shell.Reads(e, plain) if e is not None else None
+    def _ended(self, status):
+        self.returncode = -self._sent if self._sent and status == 128 + self._sent else status
     def poll(self):
+        if self.returncode is None:
+            import _linux
+            status = _linux.wait(self.pid, False)
+            if status is not None:
+                self._ended(status)
         return self.returncode
-    def send_signal(self, sig): pass
-    def terminate(self): pass
-    def kill(self): pass
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            import _linux
+            if timeout is None:
+                self._ended(_linux.wait(self.pid))
+            else:
+                end = time.monotonic() + timeout
+                while self.poll() is None:
+                    if time.monotonic() >= end:
+                        raise TimeoutExpired(self.args, timeout)
+                    time.sleep(min(0.01, max(0.0005, end - time.monotonic())))
+        return self.returncode
+    def communicate(self, input=None, timeout=None):
+        if self.returncode is not None and self.stdin is None:  # (the old way: all is there already)
+            return self.stdout.read() if self.stdout else None, self.stderr.read() if self.stderr else None
+        if self.stdin is not None:
+            if input:
+                try:
+                    self.stdin.write(input)
+                except BrokenPipeError:
+                    pass
+            self.stdin.close()
+        if timeout is not None:
+            end = time.monotonic() + timeout
+            while self.poll() is None:
+                for s in (self.stdout, self.stderr):
+                    if s is not None:
+                        s.more(False)
+                if time.monotonic() >= end:
+                    raise TimeoutExpired(self.args, timeout)
+                time.sleep(min(0.01, max(0.0005, end - time.monotonic())))
+        out = self.stdout.read() if self.stdout else None
+        wrong = self.stderr.read() if self.stderr else None
+        self.wait()
+        return out, wrong
+    def send_signal(self, sig):
+        if self.returncode is None and _shell.linux() is not None:
+            import _linux
+            self._sent = int(sig)
+            _linux.kill(self.pid, int(sig))
+    def terminate(self):
+        self.send_signal(15)
+    def kill(self):
+        self.send_signal(9)
     def __enter__(self):
         return self
-    def __exit__(self, *a): pass
+    def __exit__(self, *a):
+        for s in (self.stdin, self.stdout, self.stderr):
+            if s is not None and hasattr(s, "close"):
+                s.close()
+        if self.returncode is None:
+            self.wait()
 def run(cmd, input=None, capture_output=False, timeout=None, check=False, **more):
     if capture_output:
         more["stdout"] = more["stderr"] = PIPE
+    if input is not None:
+        more["stdin"] = PIPE
     p = Popen(cmd, **more)
-    out, wrong = p.communicate()
+    try:
+        out, wrong = p.communicate(input, timeout)
+    except TimeoutExpired as e:
+        p.kill()
+        e.output, e.stderr = p.communicate()
+        e.stdout = e.output
+        raise
     if check and p.returncode:
         raise CalledProcessError(p.returncode, cmd, out, wrong)
     return CompletedProcess(cmd, p.returncode, out, wrong)
 def call(cmd, timeout=None, **more):
-    return Popen(cmd, **more).returncode
+    p = Popen(cmd, **more)
+    try:
+        return p.wait(timeout)
+    except TimeoutExpired:
+        p.kill()
+        p.wait()
+        raise
 def check_call(cmd, **more):
-    return run(cmd, check=True, **more).returncode
+    code = call(cmd, **more)
+    if code:
+        raise CalledProcessError(code, cmd)
+    return 0
 def check_output(cmd, **more):
     return run(cmd, stdout=PIPE, check=True, **more).stdout
 def getstatusoutput(cmd, **more):
-    out, wrong, code = _shell.run(cmd, True)
-    return code, (out + wrong).rstrip("\n")
+    p = Popen(cmd, shell=True, stdout=PIPE, stderr=STDOUT, text=True)
+    out = p.communicate()[0]
+    return p.returncode, out.rstrip("\n")
 def getoutput(cmd, **more):
     return getstatusoutput(cmd)[1]
+def list2cmdline(seq):
+    import shlex
+    return " ".join([shlex.quote(s) for s in seq])
 )py", nullptr}};
 
 }  // namespace

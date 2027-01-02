@@ -115,6 +115,9 @@ public:
     void                       wired(const std::vector<char>& pins) override = 0;
     virtual const Program&     program() const = 0;
     virtual void               type(const std::string& line) = 0;  // into its console
+    virtual void               end() = 0;                          // Ctrl+D there
+    virtual void               suspend() = 0;                      // Ctrl+Z there
+    virtual void               window(int charsAcross, int linesDown) = 0;  // so much its console shows (a Raspberry Pi's programs can ask)
     virtual void               interrupt() = 0;                    // Ctrl+C
     virtual void               begins(double budget) = 0;          // the lab goes on, and may take so many seconds for it
     virtual void               leads(Outdoors* doors) = 0;         // where programs run outside the lab. Before Device::set(); null: they do not

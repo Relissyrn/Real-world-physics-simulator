@@ -1489,7 +1489,10 @@ bool heir(Class& c, const std::vector<Value>& bases) {
 }
 // Goes to the nearest 'except' or 'finally' of this fiber.
 bool Machine::raise(Fiber& f, Value& e) {
-    if (Instance* const x = e.is(Sort::Instance) ? static_cast<Instance*>(e.o) : nullptr; x && x->line == 0 && !f.frames.empty()) x->line = f.line, x->code = f.frames.back().code;
+    if (Instance* const x = e.is(Sort::Instance) ? static_cast<Instance*>(e.o) : nullptr; x && x->line == 0 && !f.frames.empty()) {
+        x->line = f.line, x->code = f.frames.back().code;
+        if (traced) tracks(f, x);
+    }
     for (size_t k = f.frames.size(), to = f.handlers.empty() ? floor_ : std::max(floor_, static_cast<size_t>(f.handlers.back().frame) + 1); k > to; --k) {  // it leaves these
         const int told = f.frames[k - 1].told;
         if (f.frames[k - 1].gen.is(Sort::Gen)) {
@@ -1536,11 +1539,24 @@ void Machine::die(int line, const std::string& text) {
         if (mistake.text == "byte must be in range(0, 256)") mistake.text = "one of these numbers does not fit into a byte (0 to 255)";
     }
     over               = true;
-    print(placeOf(line) + ": " + mistake.text + "\n");
+    status             = text.compare(0, 17, "KeyboardInterrupt") == 0 ? 130 : 1;
+    if (!way_.empty()) warn(way_ + mistake.text + "\n");
+    else warn((title.empty() ? std::string() : title + ", ") + placeOf(line) + ": " + mistake.text + "\n");
     mistake            = told(line, mistake.text);
 }
 const std::string* Machine::ownModule(std::string name, std::string* file) const {
+    if (sealed) return nullptr;
     std::replace(name.begin(), name.end(), '.', '/');
+    if (traced) {  // under the lab's Linux: as the files are now, and where Python looks: beside the program itself, or in the present folder if it has no file
+        const std::string folder = listedAs.size() > 1 && listedAs[0] == '/' ? listedAs.substr(0, std::max<size_t>(1, listedAs.rfind('/')))
+                                   : where.empty() ? std::string("/home/pi") : where[0] == '/' ? where : "/home/pi/" + where;
+        for (const char* end : {"/__init__.py", ".py"})
+            if (const std::string* const text = fileNamed(*this, folder + "/" + name + end)) {
+                if (file) *file = plainPath(*this, folder + "/" + name + end);
+                return text;
+            }
+        return nullptr;
+    }
     for (const char* end : {"/__init__.py", ".py"})
         if (const std::string* const text = files.find(name + end)) {
             if (file) *file = name + end;
@@ -1549,6 +1565,7 @@ const std::string* Machine::ownModule(std::string name, std::string* file) const
     return nullptr;
 }
 bool Machine::ownFolder(std::string name) const {
+    if (sealed) return false;
     std::replace(name.begin(), name.end(), '.', '/');
     name += '/';
     const auto of = [](const std::string& s) { return s.size() > 3 && s.compare(s.size() - 3, 3, ".py") == 0; };
@@ -2725,7 +2742,7 @@ Machine::Went Machine::go(Fiber& f, double until, size_t floor) {
                 for (const auto& [v, at] : fr.notes->iters) static_cast<Iter*>(v.o)->at = at;
                 fr.notes->iters.clear(), fr.notes->next = 0;
             }
-            noted_ = 0;
+            noted_ = 0, idled(f, pace.instruction);
             return takeTime(f, false), Went::Stop;
         } catch (const Trouble& what) {
             t = what;
@@ -2798,6 +2815,7 @@ Machine::Went Machine::steps(Fiber& f, double until, size_t floor) {
         const int    here = fr->pc++;
         if (code->lines[static_cast<size_t>(here)] > 0) f.line = code->lines[static_cast<size_t>(here)];  // (a library's have none: the line that uses it counts)
         if (f.main) lineNow = f.line;
+        f.stepAt = f.clock;  // (should it have to wait, what its clock does from here on is no work: idled())
         f.clock += pace.instruction;
         tall_     = s.size();
         Went went = Went::On;
@@ -3593,6 +3611,7 @@ Machine::Went Machine::steps(Fiber& f, double until, size_t floor) {
         if (went == Went::Lost) return went;
         if (went == Went::Stop) {  // once more, later
             --f.frames.back().pc;
+            idled(f, pace.instruction);
             return went;
         }
         if (act_ < kForever || (joined_ && floor == 0)) return Went::Stop;  // the circuit has to catch up first, or somebody else's turn may come before
@@ -3645,9 +3664,14 @@ Fiber* Machine::urgent(const Value& fn, std::vector<Value> args, double at, cons
 }
 
 void Machine::print(const std::string& s) {
+    if (outlet) return outlet(s, false);
     printed += static_cast<long long>(s.size());
     out += s;
     if (out.size() > 60000) out.erase(0, out.find('\n', 20000) == std::string::npos ? 20000 : out.find('\n', 20000) + 1);
+}
+void Machine::warn(const std::string& s) {
+    if (outlet) return outlet(s, true);
+    print(s);
 }
 
 double Machine::dawn() const { return language == Language::MicroPython && std::strcmp(pace.board, "ESP32") == 0 ? 946684800.0 : 0.0; }
@@ -3658,6 +3682,7 @@ double Machine::present() const {
 }
 void Machine::start(double t) {
     ending = true;
+    way_.clear(), trail.clear(), trailOf = nullptr;
     fibers.clear(), jobs.clear(), watches.clear(), ports.clear(), remains.clear();
     for (Value& v : globals) v = Value();
     tails.clear();
@@ -3665,9 +3690,11 @@ void Machine::start(double t) {
     for (auto& b : books) b.second.begun = false;
     buses.reset();
     claimed.clear(), ins.clear(), outs.clear(), kinds.clear();
-    typed.clear();
+    typed.clear(), typedEnd = false;
     numbering = 0;
     mistake   = {};
+    status    = 0;
+    thought   = 0.0;
     over = stop_ = false;
     act_  = kForever;
     began = scanned_ = sent = t + pace.boot;
@@ -3713,6 +3740,12 @@ void Machine::start(double t) {
     fibers.push_back(std::move(f));
 }
 
+bool Machine::atWork(double before) const {
+    if (over) return false;
+    for (const auto& f : fibers)
+        if (!f->done && !f->idle && !f->stalled && !masked(*f) && f->clock < before) return true;
+    return false;
+}
 double Machine::clock() const {
     if (over) return kForever;
     double t = kForever;
@@ -3754,12 +3787,33 @@ void Machine::finish(Fiber& f) {
         bool heard = false;
         for (const auto& [p, what] : claimed) heard = pins.release(p, f.clock) || heard;
         if (heard) acted(f.clock);
+        if (tacit) return;  // (a shell has started it, and says so itself)
         if (!claimed.empty()) print("(the program has ended: gpiozero lets go of its pins)\n");
         else if (mistake.text.empty()) print("(the program has ended)\n");
     } else if (watches.empty() && jobs.empty() && ports.empty()) {
         over = true;  // MicroPython: the pins stay as they are
         if (mistake.text.empty()) print("(the program has ended)\n");
     }
+}
+
+// Something from outside ends it at once: nothing of it runs any more. Its pins stay as it had set them, for it gets no chance to let go of them, and the
+// system only takes them back: a light that was on stays on, and a motor goes on turning. The pulses that it was making end with it, at the level that
+// they were more often at. (A program that ends by itself is another matter: gpiozero then lets go of its pins.)
+void Machine::ends(double at, int with) {
+    if (over) return;
+    jobs.clear(), watches.clear(), ports.clear(), lastly.clear();
+    bool             heard = false;
+    std::vector<int> mine  = outs;
+    for (const auto& [p, what] : claimed) mine.push_back(p);
+    for (int p : mine) {
+        double duty = 0.0;
+        if (pins.pulsed(p, duty)) heard = pins.output(p, duty >= 0.5, at) || heard;
+    }
+    claimed.clear();
+    for (auto& f : fibers) f->done = true;
+    over = true, status = with, left_ = std::max(left_, at);
+    acted(at);  // (whatever it was doing stops here, also if it has ended itself)
+    (void)heard;
 }
 
 void Machine::leave(double at) {
@@ -3840,7 +3894,8 @@ bool Machine::heard(int signal, double at) {
     if (!f) return false;
     f->signal  = true;
     main.idle  = !main.done;
-    main.clock = std::min(main.clock, at);  // (signal.pause() waits for this; what waits for something else will look again)
+    // signal.pause() waits for this, and what waits for somebody else looks again afterwards. One that sleeps, sleeps on: as Python does since 3.5.
+    if (main.pausing || main.parked >= 0.0) main.pausing = false, main.clock = std::min(main.clock, at);
     return true;
 }
 void Machine::goOn(double until) {
@@ -3853,8 +3908,11 @@ void Machine::goOn(double until) {
         const bool        ends = std::strcmp(typeName(e), "SystemExit") == 0;
         if (f.main) {
             jobs.clear(), watches.clear(), ports.clear();
-            if (ends && !text.empty() && text != "None" && !given(e).nothing() && !static_cast<List*>(given(e).o)->v.empty() && !static_cast<List*>(given(e).o)->v[0].whole()) print(text + "\n");  // sys.exit("words")
+            if (ends && !text.empty() && text != "None" && !given(e).nothing() && !static_cast<List*>(given(e).o)->v.empty() && !static_cast<List*>(given(e).o)->v[0].whole()) warn(text + "\n");  // sys.exit("words")
+            if (!ends && traced) way_ = wayTo(e, line);
             if (!ends) die(line, what);
+            else if (const Value with = given(e); with.nothing() || static_cast<List*>(with.o)->v.empty() || static_cast<List*>(with.o)->v[0].isNone()) status = 0;
+            else status = static_cast<List*>(with.o)->v[0].whole() ? static_cast<int>(static_cast<List*>(with.o)->v[0].i & 255) : 1;  // sys.exit(3)
             finish(f);
             over = f.done;
         } else {
@@ -3878,9 +3936,11 @@ void Machine::goOn(double until) {
                 if (!f->main || f->done) continue;
                 f->stage = 0, f->bits.clear(), f->chat.reset(), f->chore.reset(), f->parked = -1.0;
                 f->clock = std::min(f->clock, std::max(scanned_, until));
+                left_    = f->clock;  // (this is when it happens: what it slept or waited for counts no longer)
                 Value stopped = exception("KeyboardInterrupt", "");
                 if (language != Language::Arduino && raise(*f, stopped)) continue;
-                print(language == Language::Arduino ? "(stopped)\n" : "KeyboardInterrupt\n");
+                warn(language == Language::Arduino ? "(stopped)\n" : (traced ? wayTo(stopped, f->line) : std::string()) + "KeyboardInterrupt\n");
+                status = 130;
                 jobs.clear(), watches.clear(), ports.clear();
                 finish(*f);
                 over = f->done;
@@ -3945,8 +4005,12 @@ void Machine::goOn(double until) {
         if (shared && !f->begun && f->priority >= kUrgent) f->clock += pace.intBits == 16 ? 3e-6 : 2e-6;  // (so long it takes to get into an interrupt's function)
         if (!f->begun && f->priority >= kUrgent) calling[pair ? coreOf(*f) : 0] = f->number;
         f->begun            = true;
+        f->workFrom         = f->clock;  // (what it computes from here on is the processor's work; what it sleeps or waits is not: naps(), idled())
+        f->stalled          = false;
         const Went   w      = go(*f, two ? runsUntil(*f, until) : std::min(other + 2e-6, until));
         left_               = f->clock;
+        thought            += f->worked + std::max(0.0, f->clock - f->workFrom);
+        f->worked = 0.0, f->workFrom = -1.0;
         if (shared) hasRun(*f);
         if (f->outer && (w == Went::Lost || f->frames.empty())) {  // (outside the program goes on from here: when it comes back is not known)
             f->idle = true;
@@ -3958,7 +4022,7 @@ void Machine::goOn(double until) {
             Fiber& main = *fibers.front();
             f->done     = true;
             main.idle   = false;
-            main.clock  = std::max(main.clock, f->clock), main.parked = -1.0;
+            main.clock  = w == Went::Lost ? f->clock : std::max(main.clock, f->clock), main.parked = -1.0;  // (an exception ends what it slept for)
             if (w == Went::Lost) {
                 Value e = std::move(thrown_);
                 main.stage = 0, main.bits.clear(), main.chat.reset(), main.chore.reset();
@@ -4028,47 +4092,24 @@ std::vector<std::shared_ptr<Mind>> Machine::mindsNow() const {
     return all;
 }
 namespace {
-class Script : public Runner {  // a program that this machine runs
-public:
-    Script(PinHost& pins, const Pace& pace, Language language) : m(pins, pace, language) {}
-    Machine m;
-    void   start(double t) override { m.start(t); }
-    double run(double until) override { return m.busy = false, m.run(until); }
-    double clock() const override { return m.clock(); }
-    void   begins(double budget) override { m.patience = kShare * budget; }
-    bool   behind() const override { return m.busy; }
-    bool   halts() const override { return m.busy; }
-    void   stir(double at) override { m.stir(at); }
-    void   interrupt() override { m.interrupt(); }
-    void   type(const std::string& text) override { m.typed += text; }
-    bool   ended() const override { return m.over; }
-    int    at() const override { return m.lineNow < Machine::kFile ? m.lineNow : 0; }
-    const ScriptError& wrong() const override { return m.mistake; }
-    const std::string& said() const override { return m.out; }
-    long long          saidInAll() const override { return m.printed; }
-    Windows*           windows() override { return &m.windows; }
-    std::vector<std::shared_ptr<Mind>> minds() const override { return m.mindsNow(); }
-    std::vector<Unsaved> unsaved() const override { return m.unsaved; }
-    std::vector<RayUse>  rays() const override { return infraredUses(m); }
-    void               goesOn(const std::string& was, long long inAll) override { m.out = was, m.printed = inAll; }
-    void               keeps() override { if (!m.over) keepAll(m); }
-    std::vector<std::pair<std::string, std::string>> knows() const override {
-        std::vector<std::pair<std::string, std::string>> all;
-        for (size_t i = 0; i < m.globals.size(); ++i) {
-            const Value& v = m.globals[i];
-            if (v.nothing() || v.is(Sort::Func) || v.is(Sort::Module) || v.is(Sort::Class) || v.is(Sort::Native) || m.nameOf(static_cast<int>(i)).find_first_of(".:") != std::string::npos) continue;
-            std::string s = v.is(Sort::Str) && textOf(v).size() > 200 ? "'" + textOf(v).substr(0, 200) : m.repr(v, 100);
-            if (s.size() > 60) {
-                size_t n = 57;
-                while (n > 0 && (s[n] & 0xC0) == 0x80) --n;  // (not in the middle of a character)
-                s = s.substr(0, n) + "...";
-            }
-            all.emplace_back(m.nameOf(static_cast<int>(i)), s);
-        }
-        return all;
-    }
-};
 }  // namespace
+
+std::vector<std::pair<std::string, std::string>> Script::knows() const {
+    const Machine& of = shown();
+    std::vector<std::pair<std::string, std::string>> all;
+    for (size_t i = 0; i < of.globals.size(); ++i) {
+        const Value& v = of.globals[i];
+        if (v.nothing() || v.is(Sort::Func) || v.is(Sort::Module) || v.is(Sort::Class) || v.is(Sort::Native) || of.nameOf(static_cast<int>(i)).find_first_of(".:") != std::string::npos) continue;
+        std::string s = v.is(Sort::Str) && textOf(v).size() > 200 ? "'" + textOf(v).substr(0, 200) : of.repr(v, 100);
+        if (s.size() > 60) {
+            size_t n = 57;
+            while (n > 0 && (s[n] & 0xC0) == 0x80) --n;  // (not in the middle of a character)
+            s = s.substr(0, n) + "...";
+        }
+        all.emplace_back(of.nameOf(static_cast<int>(i)), s);
+    }
+    return all;
+}
 
 Program::Program()  = default;
 Program::~Program() = default;
@@ -4082,7 +4123,7 @@ bool Program::load(const std::string& text, Language language, PinHost& pins, co
         return true;
     }
     if (text.size() > kLongestProgram) return error = {1, "this program is too long: more than " + std::to_string(kLongestProgram / 1000) + " thousand characters"}, false;
-    auto made = std::make_unique<Script>(pins, pace, language);
+    std::unique_ptr<Script> made = language == Language::Python ? makePi(pins, pace) : std::make_unique<Script>(pins, pace, language);
     Machine& m = made->m;
     m.files    = files;
     if (language != Language::Arduino && !files.find("main.py")) m.files.put("main.py", text);  // (a program can read itself)
@@ -4109,6 +4150,9 @@ bool   Program::halts() const { return r_ && r_->halts(); }
 void   Program::stir(double at) { if (r_) r_->stir(at); }
 void   Program::interrupt() { if (r_) r_->interrupt(); }
 void   Program::type(const std::string& line) { if (r_) r_->type(line + "\n"); }
+void   Program::end() { if (r_) r_->end(); }
+void   Program::suspend() { if (r_) r_->suspend(); }
+void   Program::window(int charsAcross, int linesDown) { if (r_) r_->window(charsAcross, linesDown); }
 bool   Program::over() const { return !r_ || r_->ended(); }
 int    Program::line() const { return r_ ? r_->at() : 0; }
 const ScriptError& Program::mistake() const {
@@ -4144,7 +4188,11 @@ std::u32string Program::screen() const {
             else if (k == 'B') to(row + n);
             else if (k == 'C') at += n;
             else if (k == 'D') at -= std::min(at, n);
-            else if (k == 'H' && (how.empty() || how == "1;1")) row = at = 0;
+            else if (k == 'H' || k == 'f') {  // Esc [ line ; column H: the cursor goes there (both counted from 1)
+                const size_t semi = how.find(';');
+                to(n - 1);
+                at = semi == std::string::npos ? 0 : static_cast<size_t>(std::clamp(std::atoi(how.c_str() + semi + 1), 1, 1000)) - 1;
+            }
         } else if (b >= 32 || b == '\t') {
             char32_t u = b;
             if (b >= 0xC0) {

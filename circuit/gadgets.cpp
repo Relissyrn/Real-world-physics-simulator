@@ -11,6 +11,7 @@
 //  Fiber::since tell it where it was.
 // =============================================================================
 #include "buses.hpp"
+#include "linux.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -93,9 +94,12 @@ bool pinIn(Call& c, const Value* v, int& gpio) {
     if (gpio >= 0 && c.m.pins.exists(gpio)) return true;
     return c.raise("PinInvalidPin", said + " is not a GPIO pin of this computer"), false;
 }
+// Another program of the same computer has this pin: the system gives it to nobody else. (lgpio, which is below gpiozero and RPi.GPIO, says it so.)
+bool taken(Call& c, int gpio) { return c.m.system && c.m.system->holder(gpio, &c.m) != 0 && (c.raise("lgpio.error", "'GPIO busy'"), true); }
 bool claim(Call& c, int gpio, const char* name, bool shared = false) {
     for (const auto& [p, what] : c.m.claimed)
         if (p == gpio && !(shared && what == name)) return c.raise("GPIOPinInUse", "pin " + pinName(c.m, gpio) + " is already in use by the " + what), false;
+    if (taken(c, gpio)) return false;
     c.m.claimed.emplace_back(gpio, name);
     return true;
 }
@@ -541,6 +545,8 @@ Did gSetup(Call& c) {
     if (how != kOut && how != kInput) return c.raise("ValueError", "An invalid direction was passed to setup(): it is GPIO.IN or GPIO.OUT");
     if (how == kOut && pull != kPudOff) return c.raise("ValueError", "pull_up_down parameter is not valid for outputs");
     if (how == kInput && first) return c.raise("ValueError", "initial parameter is not valid for inputs");
+    for (int p : gpio)
+        if (taken(c, p)) return Did::Raise;
     for (int p : gpio) {
         c.f.clock += c.m.pace.pin;
         drop(c.m.ins, p), drop(c.m.outs, p);
@@ -590,6 +596,21 @@ Did gCleanup(Call& c) {
     }
     if (c.n == 0) c.m.numbering = 0;
     return c.nothing();
+}
+Did gFunction(Call& c) {  // gpio_function(channel): what the pin is for at the moment
+    std::vector<int> gpio;
+    if (!channelsIn(c, c.get(0, "channel"), gpio)) return Did::Raise;
+    if (gpio.size() != 1) return c.raise("ValueError", "gpio_function() takes one channel");
+    const int     p    = gpio[0];
+    int           mode = 0;
+    PinHost::Pull pull = PinHost::None;
+    bool          high = false;
+    c.m.pins.setAs(p, mode, pull, high);
+    if (mode == 2 || mode == 3) return c.give(Value::of(static_cast<int>(kOut)));
+    if (mode != 1 && (p == 2 || p == 3)) return c.give(Value::of(42));    // GPIO.I2C
+    if (mode != 1 && p >= 7 && p <= 11) return c.give(Value::of(41));     // GPIO.SPI
+    if (mode != 1 && (p == 14 || p == 15)) return c.give(Value::of(40));  // GPIO.SERIAL
+    return c.give(Value::of(static_cast<int>(kInput)));
 }
 Did gPwm(Call& c) {
     std::vector<int> gpio;
@@ -703,6 +724,7 @@ Did gWait(Call& c) {
 }
 const std::vector<Entry> kGpio = {
     {"setmode", gSetmode, 0, 0}, {"setup", gSetup, 0, 0}, {"output", gOutput, 0, 0}, {"input", gInput, 0, 0}, {"cleanup", gCleanup, 0, 0}, {"PWM", gPwm, 0, 0},
+    {"gpio_function", gFunction, 0, 0}, {"SERIAL", nullptr, 40, 'i'}, {"SPI", nullptr, 41, 'i'}, {"I2C", nullptr, 42, 'i'}, {"HARD_PWM", nullptr, 43, 'i'}, {"UNKNOWN", nullptr, -1, 'i'},
     {"setwarnings", [](Call& c) { return c.nothing(); }, 0, 0},
     {"getmode", [](Call& c) { return c.give(c.m.numbering == 0 ? Value::none() : Value::of(c.m.numbering == 1 ? kBcm : kBoard)); }, 0, 0},
     {"add_event_detect", gDetect, 0, 0}, {"add_event_callback", gAddCallback, 0, 0}, {"remove_event_detect", gRemove, 0, 0}, {"event_detected", gDetected, 0, 0}, {"wait_for_edge", gWait, 0, 0},

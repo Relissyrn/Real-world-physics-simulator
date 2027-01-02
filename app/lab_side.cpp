@@ -1236,6 +1236,7 @@ void Lab::drawConsole(const Box& r, const ckt::Part& p, int live) {
     edge(r, 5.0f, hex(theme::kLine));
     const float cw = widthOf(L"0000000000", kFontCode) / 10.0f, foot = 27.0f, room = r.bottom - r.top - foot - 8.0f;
     const size_t wide = static_cast<size_t>(std::max(10.0f, (r.right - r.left - 20.0f) / cw));
+    consoleRows_      = std::max(1, static_cast<int>(room / kLine));
     if (c && (consoleFor_ != p.id || consoleSeen_ != c->program().printedInAll() || consoleWide_ != wide)) {
         consoleFor_ = p.id, consoleSeen_ = c->program().printedInAll(), consoleWide_ = wide;
         consoleLines_.assign(1, std::wstring());
@@ -1270,15 +1271,57 @@ void Lab::drawConsole(const Box& r, const ckt::Part& p, int live) {
     const Id  id{wConsole, 0, 0};
     if (edit_ && edit_->id == id) return drawEdit(q, kFontCode);
     Hot& k   = hot(q, id, [this, id] { beginEdit(id, L"", nullptr); });
-    k.cursor = IDC_IBEAM, k.tip = L"A line for the program: input() or Serial.read() gets it.";
-    write(L"> type a line for the program", {q.left + 9.0f, q.top, q.right, q.bottom}, kFontSmall, hex(over(id) ? theme::kMuted : theme::kFaint));
+    const bool terminal = ckt::boardOf(p.is).fixed > 0.0 && !ckt::runsOutside(p);  // a Raspberry Pi in the lab: it has a terminal
+    k.cursor = IDC_IBEAM;
+    k.tip    = !terminal ? L"A line for the program: input() or Serial.read() gets it."
+                         : L"A line for the program: input() gets it. When the program has ended, or you have stopped it, the line is a command for the Raspberry Pi\u2019s Linux: "
+                           L"ls, python3 main.py, pinctrl, help ... Ctrl+C interrupts what runs, Ctrl+Z stops it until fg or bg lets it go on, Ctrl+D ends what it reads, "
+                           L"and the arrows up and down bring back earlier lines.";
+    write(terminal ? L"> type a line for the program, or a command" : L"> type a line for the program", {q.left + 9.0f, q.top, q.right, q.bottom}, kFontSmall,
+          hex(over(id) ? theme::kMuted : theme::kFaint));
 }
 
 void Lab::sendLine() {  // Enter in the console's line: the program gets it, and the next one can be typed
     const ckt::Part* p = onlyPart();
     if (!p || !edit_) return;
-    if (ckt::Computer* c = live_.computer(livePart(p->id))) c->type(toUtf8(edit_->text.text()));
+    const std::wstring line = edit_->text.text();
+    if (ckt::Computer* c = live_.computer(livePart(p->id))) c->type(toUtf8(line));
+    if (!line.empty() && (consoleTyped_.empty() || consoleTyped_.back() != line)) consoleTyped_.push_back(line);
+    if (consoleTyped_.size() > 200) consoleTyped_.erase(consoleTyped_.begin());
+    consoleBack_ = 0;
     edit_->text.set(L"");
+}
+
+// In the console's line some keys are a terminal's: Ctrl+C interrupts what runs (unless something is marked: then it is copied), Ctrl+Z
+// stops it for the time being (in an empty line: otherwise it takes back what was typed), Ctrl+D tells whoever reads that nothing more
+// comes, and the arrows up and down bring back what was typed before.
+bool Lab::consoleKey(WPARAM k, bool ctrl) {
+    const ckt::Part* p = onlyPart();
+    if (!p || !edit_) return false;
+    TextEdit&      t = edit_->text;
+    ckt::Computer* c = live_.computer(livePart(p->id));
+    if (ctrl && k == 'C' && !t.chosen()) {
+        if (c) c->interrupt();
+        t.set(L""), consoleBack_ = 0;
+        return true;
+    }
+    if (ctrl && k == 'D') {
+        if (c && t.text().empty()) c->end();
+        return true;
+    }
+    if (ctrl && k == 'Z' && t.text().empty() && ckt::boardOf(p->is).fixed > 0.0 && !ckt::runsOutside(*p)) {
+        if (c) c->suspend();
+        return true;
+    }
+    if (!ctrl && (k == VK_UP || k == VK_DOWN)) {
+        if (k == VK_UP && consoleBack_ < consoleTyped_.size()) ++consoleBack_;
+        else if (k == VK_DOWN && consoleBack_ > 0) --consoleBack_;
+        else return true;
+        t.set(consoleBack_ ? consoleTyped_[consoleTyped_.size() - consoleBack_] : std::wstring());
+        t.key(VK_END, false, false, 1);
+        return true;
+    }
+    return false;
 }
 
 void Lab::drawPins(const ckt::Part& p, int live, float& y) {

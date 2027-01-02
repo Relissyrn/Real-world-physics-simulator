@@ -4,6 +4,7 @@
 //  The module _core, which the books alone use: looking into classes,
 //  the rows of a CSV file, the text of an exception.
 // =============================================================================
+#include "linux.hpp"
 #include "machine.hpp"
 
 #include <algorithm>
@@ -50,20 +51,55 @@ Did xSeed(Call& c) {  // another state for random; the one that it had
     if (c.n > 0 && c.pos[0].whole()) c.m.seed = static_cast<std::uint64_t>(c.pos[0].i);
     return c.give(Value::of(was));
 }
-Did xTyped(Call& c) {  // (how many letters at most, -1: a line; whether to wait for them): what was typed, or None
-    const long long most = c.whole(0, nullptr, -1);
-    const size_t    end  = most < 0 ? c.m.typed.find('\n') : std::min(static_cast<size_t>(most), c.m.typed.size());
+Did xTyped(Call& c) {  // (how many letters at most, -1: a line; whether to wait for them; whether the terminal shows them): what was typed, or None
+    const long long most     = c.whole(0, nullptr, -1);
+    const bool      terminal = !c.m.system || c.m.system->feed(c.m);  // (what is typed there shows; what comes through a pipe does not)
+    size_t          end      = most < 0 ? c.m.typed.find('\n') : std::min(static_cast<size_t>(most), c.m.typed.size());
     if (end == std::string::npos || (most > 0 && end == 0)) {
+        if (c.m.typedOver || c.m.typedEnd) {  // the rest, and then nothing: it is at its end (after Ctrl+D at a terminal: for this once)
+            c.m.typedEnd = false;
+            const std::string rest = c.m.typed;
+            c.m.typed.clear();
+            return c.give(c.m.str(rest));
+        }
         if (!c.yes(1, nullptr, true)) return c.nothing();
+        if (c.m.system) return c.m.system->park(c.f), Did::Again;  // (whoever gives it a line wakes it)
         return waits(c.m, c.f, kForever), Did::Again;
     }
     const std::string s = c.m.typed.substr(0, most < 0 ? end + 1 : end);
     c.m.typed.erase(0, s.size());
-    c.m.print(s);
+    if (!c.yes(2, nullptr, true)) {  // (a password, or a key for a program that fills the screen)
+    } else if (c.m.system && terminal) c.m.system->echo(s);
+    else if (!c.m.system) c.m.print(s);
     return c.give(c.m.str(s));
 }
-Did xWaiting(Call& c) { return c.give(Value::of(static_cast<long long>(c.m.typed.size()))); }
+Did xWaiting(Call& c) {
+    if (c.m.system) c.m.system->feed(c.m);
+    return c.give(Value::of(static_cast<long long>(c.m.typed.size())));
+}
+Did xArgv(Call& c) {  // what the program was started with
+    std::vector<Value> all;
+    for (const std::string& s : c.m.started) all.push_back(c.m.str(s));
+    if (all.empty()) all.push_back(c.m.str("main.py"));
+    return c.give(c.m.list(std::move(all)));
+}
+Did xPid(Call& c) { return c.give(Value::of(c.m.pid ? c.m.pid : 1289)); }
+Did xEnviron(Call& c) {  // what the program was given by whoever started it: "NAME=value"
+    std::vector<Value>        all;
+    const System::Task* const me = c.m.system ? c.m.system->of(c.m) : nullptr;
+    if (me && !me->env.empty()) {
+        for (const auto& e : me->env) all.push_back(c.m.str(e.first + "=" + e.second));
+    } else {
+        for (const char* const e : {"HOME=/home/pi", "USER=pi", "LOGNAME=pi", "SHELL=/bin/bash", "LANG=en_GB.UTF-8", "PWD=/home/pi", "TERM=linux",
+                                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games"})
+            all.push_back(c.m.str(e));
+    }
+    return c.give(c.m.list(std::move(all)));
+}
+Did xRoot(Call& c) { return c.give(Value::of(c.m.asRoot)); }  // it was started with sudo
+Did xEnded(Call& c) { return c.give(Value::of(c.m.typedOver && c.m.typed.empty())); }  // nothing more comes to read
 Did xBig(Call& c) { return c.give(Value::of(c.m.language == Language::Python)); }
+Did xListed(Call& c) { return c.give(c.m.str(c.m.traced ? c.m.listedAs : std::string())); }  // where the program lies, if the lab's Linux has started it
 Did xTakes(Call& c) { return c.give(Value::of(c.n > 0 && c.m.takes(c.pos[0]) > 0)); }  // a function that must be given something
 Did xLine(Call& c) { return c.give(Value::of(c.f.line % Machine::kFile)); }
 Did xTrace(Call& c) { return c.give(c.m.str(c.m.trace(c.m.lately))); }
@@ -235,7 +271,8 @@ Did xHints(Call& c) {
 const std::vector<Entry> kCore = {{"kind", xKind, 0, 0}, {"hints", xHints, 0, 0}, {"chars", xChars, 0, 0}, {"coroutine", xCoroutine, 0, 0}, {"big", xBig, 0, 0}, {"line", xLine, 0, 0}, {"trace", xTrace, 0, 0}, {"lost", xLost, 0, 0}, {"attrs", xAttrs, 0, 0},
                                   {"bases", xBases, 0, 0}, {"put", xPut, 0, 0}, {"drop", xDrop, 0, 0}, {"bare", xBare, 0, 0}, {"bound", xBound, 0, 0}, {"abstract", xAbstract, 0, 0}, {"type", xType, 0, 0}, {"twin", xTwin, 0, 0}, {"named", xNamed, 0, 0}, {"isfunction", xIsFunction, 0, 0},
                                   {"split", xSplit, 0, 0}, {"join", xJoin, 0, 0}, {"takes", xTakes, 0, 0}, {"nameof", xNameOf, 0, 0}, {"atend", xAtEnd, 0, 0}, {"board", xBoard, 0, 0},
-                                  {"seed", xSeed, 0, 0}, {"module", importNamed, 0, 0}, {"typed", xTyped, 0, 0}, {"waiting", xWaiting, 0, 0}, {"clock", xClock, 0, 0}};
+                                  {"seed", xSeed, 0, 0}, {"module", importNamed, 0, 0}, {"typed", xTyped, 0, 0}, {"waiting", xWaiting, 0, 0}, {"clock", xClock, 0, 0}, {"argv", xArgv, 0, 0}, {"pid", xPid, 0, 0}, {"environ", xEnviron, 0, 0}, {"root", xRoot, 0, 0},
+                                  {"ended", xEnded, 0, 0}, {"listed", xListed, 0, 0}};
 
 }  // namespace
 
@@ -261,6 +298,45 @@ std::string Machine::trace(const Value& e) const {
     }
     const std::string text = show(e);
     return s + typeName(e) + (text.empty() ? "" : ": " + text) + "\n";
+}
+
+// The way to an exception that is raised for the first time: every function that is under way, with the line that it is at.
+// (A library's functions have no lines: the line that uses them stands for them.)
+void Machine::tracks(const Fiber& f, const Object* of) {
+    trailOf = of, trail.clear();
+    for (const Frame& fr : f.frames) {
+        const Code& code = program.code[static_cast<size_t>(fr.code)];
+        if (const int at = fr.pc > 0 && fr.pc <= static_cast<int>(code.lines.size()) ? code.lines[static_cast<size_t>(fr.pc) - 1] : 0; at > 0) trail.emplace_back(fr.code, at);
+    }
+}
+// The same as Python shows it for a program that the exception ends, without the marks under the place in each line:
+// Python leaves them out too when it does not know the columns.
+std::string Machine::wayTo(const Value& e, int line) const {
+    std::vector<std::pair<int, int>> steps;
+    if (e.o && e.o == trailOf) steps = trail;
+    if (steps.empty()) steps.emplace_back(e.is(Sort::Instance) ? static_cast<Instance*>(e.o)->code : -1, line);
+    std::string s = "Traceback (most recent call last):\n";
+    for (const auto& [code, at] : steps) {
+        const int         of   = at / kFile;
+        const std::string file = of > 0 && of <= static_cast<int>(sources.size()) ? sources[static_cast<size_t>(of) - 1] : std::string();
+        std::string       in   = code >= 0 && code < static_cast<int>(program.code.size()) ? program.code[static_cast<size_t>(code)].name : std::string();
+        std::string       stem = file.substr(file.rfind('/') == std::string::npos ? 0 : file.rfind('/') + 1);
+        if (stem.size() > 3 && stem.compare(stem.size() - 3, 3, ".py") == 0) stem.erase(stem.size() - 3);
+        if (in.empty() || in == "the program" || (!file.empty() && in == stem)) in = "<module>";
+        s += "  File \"" + (file.empty() ? listedAs : file[0] == '/' || file[0] == '<' ? file : "/home/pi/" + file) + "\", line " + std::to_string(at % kFile) + ", in " + in.substr(in.rfind('.') + 1) + "\n";
+        const std::string* const text = file.empty() ? &listing : fileNamed(*this, file[0] == '/' ? file : "/home/pi/" + file);  // (wherever the program works now)
+        if (const std::string row = text ? lineOf(*text, at % kFile) : std::string(); !row.empty()) s += "    " + row + "\n";
+    }
+    return s;
+}
+std::string lineOf(const std::string& text, int n) {
+    size_t from = 0;
+    for (int k = 1; k < n && from != std::string::npos; ++k) from = text.find('\n', from) == std::string::npos ? std::string::npos : text.find('\n', from) + 1;
+    if (from == std::string::npos || from >= text.size()) return std::string();
+    std::string row = text.substr(from, text.find('\n', from) == std::string::npos ? std::string::npos : text.find('\n', from) - from);
+    row.erase(0, row.find_first_not_of(" \t") == std::string::npos ? row.size() : row.find_first_not_of(" \t"));
+    while (!row.empty() && (row.back() == ' ' || row.back() == '\t' || row.back() == '\r')) row.pop_back();
+    return row;
 }
 
 }  // namespace ckt

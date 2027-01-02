@@ -300,6 +300,10 @@ void Lab::frame(double dt) {
     if (cardLands_ > 0.0 && (now_ >= cardLands_ || !codeFocus_)) cardLands_ = 0.0, values();
     const bool runs = !paused_ && !gallery_ && live_.error().empty();  // (behind the gallery nobody sees it)
     live_.gate(0.5 * speed_), live_.persistence(0.03 * speed_);  // (meters settle within half a second of yours; so long an eye sees what has gone)
+    // A Raspberry Pi's terminal is as large as the console shows it: ls, ps and top lay out what they say for that.
+    if (consoleRows_ > 0 && consoleWide_ > 0)
+        if (const ckt::Part* const shown = onlyPart())
+            if (ckt::Computer* const pc = live_.computer(livePart(shown->id))) pc->window(static_cast<int>(consoleWide_), consoleRows_);
     if (runs) {
         // What a frame could not compute of its time the next ones may make up for, a twentieth of a second at most. So a burst of
         // work costs no time: a message between two computers is one, every bit of it with its edges.
@@ -796,6 +800,7 @@ bool Lab::key(WPARAM k, LPARAM lp) {
             const Id from = edit_->id;
             if (!endEdit(true)) endEdit(false);
             if (from.what == wValue) nextValue(from, shift);
+        } else if (edit_->id == Id{wConsole, 0, 0} && consoleKey(k, ctrl)) {  // (a terminal's own keys)
         } else if (ctrl && k == 'A') t.all();
         else if (ctrl && k == 'Z') t.undo();
         else if (ctrl && k == 'Y') t.redo();

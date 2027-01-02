@@ -3,6 +3,7 @@
 // =============================================================================
 #pragma once
 
+#include "runner.hpp"
 #include "script.hpp"
 #include "windows.hpp"
 
@@ -40,6 +41,7 @@ enum class Sort : unsigned char { Str, List, Tuple, Dict, Func, Native, Bound, C
 enum class Number : unsigned char { Bool, I8, U8, I16, U16, I32, U32, I64, U64, F16, F32, F64, C64, C128 };
 
 class Machine;
+class System;  // linux.hpp
 
 struct Object {
     Sort     sort;
@@ -324,7 +326,7 @@ struct Gadget : Object {
     void empties() override { for (Value& v : call) v = Value(); }
 };
 struct OpenFile : Gadget {  // filing.cpp
-    std::string                        path, mode;
+    std::string                        path, mode, plain;  // plain: the name that it lies under
     std::shared_ptr<const std::string> put;  // one that was put there: a program only reads it
     std::shared_ptr<std::string>       own;  // or one that it has written, or one in memory
     size_t                             at    = 0;
@@ -508,6 +510,7 @@ struct Fiber {
     std::vector<Handler> handlers;
     bool                 main = false, done = false, daemon = true;
     bool                 signal = false;   // it runs what the program does at a signal; the main one stands still meanwhile
+    bool                 pausing = false;  // it waits in signal.pause(): the next signal ends that
     int                  number = 1;
     double               parked = -1.0;    // since when it waits for something that another one has to do; its clock is the latest that it goes on; -1: it does not
     int                  line  = 0;
@@ -516,6 +519,10 @@ struct Fiber {
     int                  core  = 2, on = 1, priority = 10, own = 10;
     long long            turn  = 0;
     double               napFrom = -1.0, napTo = -1.0;  // s
+    // What the processor does for it is counted while it is its turn (Machine::thought): from this reading of its clock on it still has to be
+    // (below 0: it is not its turn), so much has been, and here its present instruction began. What it sleeps or waits is no work.
+    double               workFrom = -1.0, worked = 0.0, stepAt = 0.0;  // s
+    bool                 stalled = false;    // the instruction at which its last turn ended waits for something, an edge, a byte or an answer: it is not at work
     bool                 begun = false;
     Value                handle;           // its Thread, if it is one
     // A function that takes several goes (it waits for something, or talks to a chip) keeps its place here.
@@ -639,6 +646,7 @@ public:
     void   start(double t);
     double run(double until);
     double clock() const;
+    bool   atWork(double before) const;                                 // is one of its threads computing before this time: not asleep, and not at an instruction that waits?
     void   interrupt() { stop_ = true; }
     bool   heard(int signal, double at);                                // false: the program has nothing of its own for it
     void   acted(double at) { act_ = at < act_ ? at : act_; }
@@ -649,6 +657,7 @@ public:
     Value  toldOf(const Value& cls);  // the __init_subclass__ of what this class is made from, or nothing
     int    takes(const Value& fn) const;                          // how many arguments a function must be given; -1: unknown
     void   print(const std::string& s);
+    void   warn(const std::string& s);                            // the same for what it says of mistakes (stderr)
     bool   raise(Fiber& f, Value& e);                             // false: nobody caught it (and e is what it has become on its way)
     Value  exception(const char* cls, const std::string& text);
     void   die(int line, const std::string& text);
@@ -662,6 +671,14 @@ public:
     static constexpr const char* kTold   = " told";    // and its traceback
     const std::string* outsideWords(const Value& e) const;   // this one; null: it has none
     std::string trace(const Value& e) const;
+    // A program under the lab's Linux shows an exception that nobody has caught as Python does: with the way that led to it.
+    bool                             traced = false;
+    std::string                      listing, listedAs;  // its own text, for the lines that are shown then, and its file as Python names it
+    std::vector<std::pair<int, int>> trail;              // (function, line) from the program down to where the exception was raised that trailOf is
+    const Object*                    trailOf = nullptr;
+    void                             tracks(const Fiber& f, const Object* of);
+    std::string                      wayTo(const Value& e, int line) const;
+    std::string                      way_;               // (what die() is to show instead of its own short line)
     bool   pull(const Value& gen, Value& out);                    // the next value of a generator, at once; false: it was the end
     bool   blame(const char* cls, const std::string& text);       // sets thrown_; returns false
     bool   blame(const char* cls, const Value& what);
@@ -763,6 +780,22 @@ public:
     std::string                         out;
     long long                           printed = 0;
     std::string                         typed;        // what was typed into the console and is not read yet
+    // ---- As one of several programs of a Raspberry Pi (linux.hpp). Without a system around it, it is the only one.
+    System*                             system    = nullptr;
+    int                                 pid       = 0;      // its number there
+    std::function<void(const std::string&, bool)> outlet;   // where what it prints goes instead of its own console (true: what it says of mistakes)
+    bool                                typedOver = false;  // nothing more will come for it to read
+    bool                                typedEnd  = false;  // Ctrl+D at its terminal: what it reads next ends there, and after that it can go on reading
+    bool                                tacit     = false;  // it does not say that it has ended: whoever has started it knows
+    bool                                asRoot    = false;  // it was started with sudo: it may change what belongs to the system
+    int                                 keptBack  = 022;    // the rights that a file or folder which it makes is not given (umask)
+    std::vector<int>                    sockets;            // the ends of conversations over the network that it holds (see Line in air_python.cpp)
+    bool                                sealed    = false;  // a part of the system itself: its libraries are the lab's own, never a file of the board with the same name
+    int                                 status    = 0;      // what it has ended with, as a shell counts: 0 is well
+    std::string                         title;              // the file that it was read from, if that is not the computer's own program
+    std::vector<std::string>            started;            // what it was started with (sys.argv); empty: main.py alone
+    double                              left() const { return left_; }  // s: when it last stopped
+    void                                ends(double at, int with);      // from outside, at once: a signal that it has no answer to
     ScriptError                         mistake;
     bool                                over    = false;
     double                              began   = 0.0;
@@ -770,6 +803,7 @@ public:
     double                              epoch   = 0.0;  // s since 1970 at the lab's time 0, as this computer's clock has it
     double                              dawn() const;   // from when on its language counts seconds: 1970, or 2000 in MicroPython on an ESP32
     double                              limit   = 0.0;  // how far the present run goes at most
+    double                              thought = 0.0;  // s that the processor has been busy with it since it began: what its threads have computed, not what they slept or waited
     bool                                busy    = false;  // another core works something out for it: the simulated time stands still
     double                              patience = 0.0;   // s that may be waited for that at once: kShare of what the lab may take
     bool                                inside() const { return within_ > 0; }  // in a function that a built-in one has called, which cannot wait
@@ -1001,6 +1035,8 @@ const std::vector<Book>& typesBooks();    // books_types.cpp
 const std::vector<Book>& wifiBooks();     // books_wifi.cpp
 const std::vector<Book>& pageBooks();     // books_wifi_web.cpp
 const std::vector<Book>& dataBooks();     // books_wifi_data.cpp
+const std::vector<Book>& linuxBooks();    // books_linux.cpp
+const std::vector<Book>& toolBooks();     // books_tools.cpp
 const std::vector<const Book*>& sketchBooks();  // all that have a header
 const Book* bookNamed(const std::string& name, Language l);
 bool        packageNamed(const std::string& name, Language l);  // it only holds others: "luma" of luma.core.render
@@ -1054,6 +1090,7 @@ Did                       importNamed(Call& c);                              // 
 Did         fileOpen(Call& c);
 const std::string* fileNamed(const Machine& m, const std::string& path);     // what is in this file; null: there is none
 std::string plainPath(const Machine& m, const std::string& path);            // the same name for the same file, without a / before it
+std::string lineOf(const std::string& text, int n);                          // line n of a text (the first is 1), without the blanks round it
 NativeFn    fileMethod(const std::string& name);
 bool        fileAttribute(Machine& m, const Gadget& g, const std::string& name, Value& out);
 bool        fileLine(Machine& m, Gadget& g, Value& out);               // the next one; false: there is none
@@ -1144,6 +1181,7 @@ bool        waits(Machine& m, Fiber& f, double until);
 // And one that waits for what another thread does: it is called again when there is news. True: so many seconds are over.
 bool        parks(Fiber& f, double most);
 void        naps(Fiber& f, double until);                           // it does nothing until then, and an ESP32's core is free for others
+void        idled(Fiber& f, double step);                           // its present instruction, which takes so long, has to wait: what its clock did within it was no work
 double      tickAfter(const Machine& m, double t, double ticks);  // FreeRTOS: so many ticks later
 constexpr int kUrgent = 100;                                          // the priority of an interrupt: more than any task's
 
@@ -1176,5 +1214,35 @@ struct Slot {
 };
 bool  formatC(Machine& m, const std::string& how, const std::vector<Value>& values, std::string& out);  // sprintf(); false: an exception
 std::string inBase(long long v, long long base, int bits, bool capitals);
+
+// ---- The runner of a program that this machine carries out. A Raspberry Pi has more than one around it (linux.cpp).
+class Script : public Runner {
+public:
+    Script(PinHost& pins, const Pace& pace, Language language) : m(pins, pace, language) {}
+    Machine m;
+    virtual const Machine& shown() const { return m; }  // the one whose lines and variables are looked at
+    void   start(double t) override { m.start(t); }
+    double run(double until) override { return m.busy = false, m.run(until); }
+    double clock() const override { return m.clock(); }
+    void   begins(double budget) override { m.patience = kShare * budget; }
+    bool   behind() const override { return m.busy; }
+    bool   halts() const override { return m.busy; }
+    void   stir(double at) override { m.stir(at); }
+    void   interrupt() override { m.interrupt(); }
+    void   type(const std::string& text) override { m.typed += text; }
+    bool   ended() const override { return m.over; }
+    int    at() const override { return shown().lineNow < Machine::kFile ? shown().lineNow : 0; }
+    const ScriptError& wrong() const override { return shown().mistake; }
+    const std::string& said() const override { return m.out; }
+    long long          saidInAll() const override { return m.printed; }
+    Windows*           windows() override { return &const_cast<Machine&>(shown()).windows; }
+    std::vector<std::shared_ptr<Mind>> minds() const override { return shown().mindsNow(); }
+    std::vector<Unsaved> unsaved() const override { return shown().unsaved; }
+    std::vector<RayUse>  rays() const override { return infraredUses(shown()); }
+    void               goesOn(const std::string& was, long long inAll) override { m.out = was, m.printed = inAll; }
+    void               keeps() override { if (!m.over) keepAll(m); }
+    std::vector<std::pair<std::string, std::string>> knows() const override;
+};
+std::unique_ptr<Script> makePi(PinHost& pins, const Pace& pace);  // linux.cpp
 
 }  // namespace ckt
