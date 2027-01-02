@@ -386,15 +386,15 @@ it was left, and `E` or `Esc` goes back to it.
 
 ![The circuit lab: a Raspberry Pi 4 asks an A/D converter how warm a thermistor is. The scope shows the clock of its bus and the ten bits of the answer, 1001000110 = 582: 582/1023 of 3.3 V are the 1.88 V at the sensor](screenshot_lab.png)
 
-`G` shows 72 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
+`G` shows 73 ready circuits: first steps (an LED and its resistor, a voltage divider, a relay), power supplies,
 amplifiers, oscillators, Chua's chaotic circuit, resonance, power through the air, echoes in a cable, three knobs that mix
-any colour, and 52 with mini-computers: a weather station, a clock, a spirit level, a ring of lights, a rainbow from one
+any colour, and 53 with mini-computers: a weather station, a clock, a spirit level, a ring of lights, a rainbow from one
 LED, a running text, a game on two lines of letters, a dial on a colour display, a GPS receiver, two computers that talk to
 each other, an Arduino that measures for a Raspberry Pi, a lock with a code, a joystick that turns a head, a machine's
-axis, a logbook on a memory card, a lamp with a remote control, a sine out of machine code, a spectrum by NumPy, a camera
-and a network that read the digits you draw, a network that balances a double pendulum, a lamp that a web page switches, a
-thermostat of three boards that know nothing of each other. Each says what there is to see in it and what to try. The
-shelf has 108 kinds of parts, and 145 real components to choose for them:
+axis, a logbook on a memory card, a lamp with a remote control, a sine out of machine code, a Raspberry Pi at its Linux
+prompt, a spectrum by NumPy, a camera and a network that read the digits you draw, a network that balances a double
+pendulum, a lamp that a web page switches, a thermostat of three boards that know nothing of each other. Each says what
+there is to see in it and what to try. The shelf has 108 kinds of parts, and 145 real components to choose for them:
 
 | Shelf | Parts |
 |---|---|
@@ -498,9 +498,44 @@ thing run instead:
 
 A program can have several files, also in the lab's own Python and C++. They have tabs above it: modules and folders of
 modules, headers and further `.ino` files, data. *+ File* adds one, and a whole folder can be dropped on the window. What a
-program writes appears there as well, to be kept or saved. A Raspberry Pi also has the files and commands of Linux that such programs ask for (`/proc/cpuinfo`,
-`/sys/bus/w1/devices`, `vcgencmd`, `subprocess.run(["hostname", "-I"])` …). They are the lab's own, and nothing of them
-reaches your computer.
+program writes appears there as well, to be kept or saved.
+
+**Linux.** A Raspberry Pi runs Linux, and in the lab it has one: a small Raspberry Pi OS of the lab's own, with the prompt
+`pi@raspberrypi:~ $` in the console. Type there as at a real one: `ls -l`, `cat /proc/cpuinfo`, `pinctrl get 17`,
+`i2cdetect -y 1`, `python3 main.py &`, `top`, `sudo reboot`. The shell reads what bash reads: pipes and redirection,
+variables and arrays, `if`, `for`, `while`, `case` and functions, scripts, whose mistakes it tells with their line, jobs
+with `&`, `fg`, Ctrl+C and Ctrl+Z, `trap`, aliases, and the arrow keys for the lines typed before. Besides the shell's own
+words 189 commands are there, each where Raspberry Pi OS keeps it (`/usr/bin/ls`, `/usr/sbin/ifconfig`), and `help` lists
+them: for files and text (`grep`, `sed`, `awk`, `find`, `sort` …), about the system (`ps`, `top`, `free`, `df`, `vcgencmd`,
+`raspi-config nonint` …), for pins and buses (`pinctrl`, `gpioset`, `gpiomon`, `i2cget`, `i2cdump` …) and for the network
+(`ip`, `ping`, `curl`, `wget`, `nc`, `nmcli` …). Several programs run at the same time. They share the computer's pins,
+buses, files and network, and a pin belongs to one of them at a time. Services start with the computer: write a unit file
+and enable it with `sudo systemctl enable`, add a line to `/etc/rc.local`, or hand a table to `crontab`; `journalctl`
+shows what they have printed. `python3` alone gives Python's own prompt, and `pip list` names the libraries that are
+there.
+
+Usually the lab starts your program at once, as if you had typed `python3 main.py`. The shell comes when you type a line
+that no program is waiting for, whether the program still runs or has ended. With *It starts with: The prompt* the
+computer comes up as a real one does, and waits for you; the ready circuit *Raspberry Pi: Linux at the prompt* does so,
+with a service, a line for cron and a shell script to try. It is not a real kernel, and it runs no program from elsewhere:
+every command is the lab's own, written after the manual of the real one, and what the shell answers has been compared
+with a real bash. A command that a real Raspberry Pi has and the lab's has not says so, in brackets; so does one that
+needs what the lab cannot give: an editor for the whole screen, packages to install, another computer to log in to.
+Nothing of all this reaches your computer or the real internet.
+
+The system keeps count as a real one does. The processor's time is what a program has computed: `top` and `ps` show
+100 % for a loop that never rests, and next to nothing for a program that sleeps or waits for an edge at a pin, a byte or
+a connection. `time` and `time.process_time()` tell what a command has taken, and the load average rises and falls by the
+kernel's own arithmetic, a look every five seconds that fades over one, five and fifteen minutes. All of that time counts
+as the program's own (`user`); what a kernel would do for it is not told apart. Services are kept as systemd keeps them.
+A program that fails is started again if its unit asks for it, and given up after five starts within ten seconds;
+`systemctl --failed` lists what has failed, `systemctl status` says what a service ended with and how much of the
+processor it has had, and `journalctl -p err` picks the lines that are errors, also a program's own that begin with `<3>`.
+A circuit begins with its computers already on for a minute. `sudo reboot` starts one anew: its programs are ended, its
+pins are let go, and it is back after its *Time to start*, with its files (but for those in `/tmp`), with its services
+and the `@reboot` lines of cron, and with an uptime that counts from there.
+
+![A Raspberry Pi 4 with Linux at its prompt. A service that systemd has started lets the first LED beat, which the scope shows. At the right the console: pinctrl switches the second LED on and reads three pins, and a shell script says every second how warm the processor is and whether the button is held](screenshot_linux.png)
 
 **Memory cards.** A microSD card on its small board hangs on the SPI bus, and a program keeps its files there, with `SD.h`,
 `sdcard` or `machine.SDCard`. Pick it, and the panel lists what is on it, folder by folder, while the program writes. Texts
@@ -1099,6 +1134,21 @@ The [circuit lab](#circuit-lab) runs on `circuit/`:
   other on what it has measured. So what a real sketch loses is lost here as well: a message that comes before the last
   one was fetched, and all of them once `tone()` has taken that timer. A Raspberry Pi's system gives a program each key as
   Linux does: when the next message begins or 125 ms of darkness have passed, and as held down from half a second on.
+* **Linux.** Every program of a Raspberry Pi is a machine of its own, with its own clock, and whichever is furthest behind
+  goes on first, 20 µs at a time: so what several of them do to the pins happens in the right order. Around them a small
+  system keeps what a kernel keeps: the processes with their numbers, parents and groups, the pipes and files between them,
+  who may read from the terminal, signals, and a journal. The shell and its commands are programs too, written in the
+  lab's Python; `systemd` is one of them, which reads the unit files, starts the services, and starts one again that has
+  failed if its unit says so. All of them see one tree of files, and those under `/proc`, `/sys` and `/dev` say
+  what the circuit is doing at that moment: how warm the processor is, what each pin does and who has taken it, which
+  chips answer on a bus, the addresses in the network. A pin that one program has taken is busy for the others, as with
+  the kernel's driver. On a bus one conversation ends before another program's begins, and a signal that would cut one in
+  two waits until it is over. A program that is stopped with Ctrl+Z stands still with its pins as they are. The computer's
+  clock begins on 1 January 2026 at noon and goes with the circuit's time. The processor's time of a program is what its
+  threads' clocks go on while they carry out instructions; what they sleep does not count, nor an instruction that has
+  to wait and is tried again, for an edge, a byte or an answer. `ps`, `top`, `time` and a service's `CPU:` line read that
+  count, and the load is taken from it every five seconds with the kernel's own three factors (1884, 2014 and 2037 of
+  2048). A computer that restarts itself keeps the moment at which it went down, and its uptime counts from there.
 * **Computers that are called.** A board with an address has a piece of hardware for I²C that works byte by byte, as the
   one in an ATmega328P does: it acknowledges its address, tells the program of every byte, and holds the clock line down
   until the program has dealt with it. Whoever calls works the two wires edge by edge then, and reads them. So a clock
@@ -1162,7 +1212,7 @@ These are the latest results:
 |---|---|---|
 | Ohm, Kirchhoff | a cube and an endless ladder of resistors | 833.3333 Ω (5/6 of 1 kΩ) and 1.6180350 Ω (the golden ratio, 1.6180340) |
 | Kirchhoff | 165 circuits put together at random: 75 of common parts, 60 of every kind of part, 30 with computers whose programs switch and read random pins | none got stuck; the currents at every net add up to zero within 3 µA, and what all parts take within 0.6 µW, for each ampere and watt where there are more |
-| Conservation of energy | the 333 parts of the 72 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.5 %; the whole circuit within 0.02 % |
+| Conservation of energy | the 338 parts of the 73 ready circuits that take or store energy | what each takes is its heat and work or is in its field, within 0.5 %; the whole circuit within 0.02 % |
 | Q = CU, U = L dI/dt | a capacitor charges; a coil, a capacitor and a resistor ring down | within 0.0003 V of 5 V; 25.01 µJ given = 12.52 µJ of heat + 12.51 µJ in the fields |
 | Faraday's induction | a transformer 10 : 1; a coil with 49 mJ in its field is cut off | 10.0000 : 1, and 8 Ω behind it look like 799.9 Ω; the coil makes a spark at 8 kV, or 11.9 V with a diode |
 | Biot and Savart | the field in the middle of a square of wire, 10 cm wide, at 1 A | 11.3137 µT (exact: 11.3137) |
@@ -1183,7 +1233,7 @@ These are the latest results:
 | Programs | Python, MicroPython, Arduino's C++ | 78 programs, five of them of several files, print 3466 lines as the real thing does: CPython 3.11 with its libraries, g++, and for an Uno and MicroPython the rules of the C++ standard and of the makers' sources; of 17 programs with a mistake, each is told with its line, also after `with` and `finally` |
 | Machine code | every instruction of the ATmega328P that calculates, with every operand; the others with their cycles; timers, converter, ports, interrupts, EEPROM, watchdog and sleep in a circuit | 5,177,344 results and their flags as the instruction set's manual says; 52 pieces of code to the cycle; 23 things as in the data sheet; of 3,000 damaged files of a compiler none does harm |
 | Programs outside the lab | the talk between the lab and a program that runs by itself | computing, sleeping and waiting take the time they should, with two threads too; of 240 damaged messages none does harm |
-| Linux | what a Raspberry Pi's programs ask of it | a DS18B20 under `/sys/bus/w1/devices`, `vcgencmd`, `hostname`, `top`, `shutdown` … |
+| Linux | what a Raspberry Pi's programs ask of it; 28 sessions at the prompt of a Raspberry Pi 4, a 5 and a Zero 2 W, typed as a user types them, with pauses, Ctrl+C, Ctrl+Z and Ctrl+D: the shell's language, the commands, jobs and signals, services that run, fail and are given up, cron and `reboot`, the processor's time and the load with programs that compute, sleep and wait, pins and buses with real chips on them, the network with a server, the ready circuit; the terminal's screen; seven of the sessions in a real bash as well | a DS18B20 under `/sys/bus/w1/devices`, `vcgencmd`, `hostname`, `top`, `shutdown` …; 552 command lines answer with the 3,687 lines that are recorded for them, to the letter, but for 105 lines that say where a number may differ (a temperature, a process's number, a share of the processor); of 254 command lines that a real bash 5.3 was given too, 203 answer alike to the letter, 33 differ by the computer (Windows under it, another date, a newer bash, commands that it lacks), 8 by what the lab leaves out, and 10 need a terminal; each of 99 faults planted in the shell and the system is noticed, among them the one that made the lab crash after a `reboot` |
 | Buses | I²C, SPI, serial ports, light strips, 1-Wire and a DHT22's wire, read back from the voltages on the wires alone | every byte, mark, parity bit and check sum is right, and the times keep to the makers' data sheets; an edge on an I²C line rises as its R and C say, within 1.1 % |
 | Modules and displays | 23 of them, each at a Raspberry Pi, at a Pico and at an Uno, with programs like those that people write | what they measure and show is what the program reads and says, and every dot of every display is right; what the data sheets say in passing holds too, such as commands that are lost, or that a servo's pulse is never cut short |
 | Memory cards | the controller of three generations of cards; 40 cards on which 10,000 things are done at random, read by a second program that knows nothing of the first; 300 cards that come out while they are written; 11 programs with five libraries on three boards, and machine code; cards that are pulled out, lose their supply, or are changed in the lab while a program writes | every block and every file is right, and whoever closes his files loses none of them; on the short way over the bus and edge by edge the same is read, wired rightly or in 45 wrong ways; 26 kinds of mistakes are found, and 10 of them mended by a click |
@@ -1247,6 +1297,14 @@ typical one. No circuit has been compared with a real one on a table, though, an
   have no inertia of their own, and no data sheet of the AS5048A could be read: it does what the libraries for it expect.
 * Of the ATmega328P, what hardly any sketch uses: being asked over SPI by another chip, a crystal of its own for timer 2,
   and a program that writes to the program memory. The boards with other processors run no machine code.
+* Of Linux, the kernel itself, and what a learner's Raspberry Pi seldom needs. There is one terminal, and it shows lines, not
+  a whole screen: no editors; `less` and `more` print and do not page; `top` and `watch` end with `q` and Enter. Nothing
+  can be installed: 51 commands such as `apt`, `nano`, `git` and `ssh` only say why they cannot run here, and 169 more of a
+  real system (`tar`, `gcc`, `perl` …) say that the lab has not got them. Of bash, arrays with names for their places
+  (`declare -A`) and patterns such as `!(*.txt)` are missing, and a function is shown as it was typed. A command inside a
+  pipeline is no process of its own, so `ps aux | grep x` does not show the `grep`. `curl` and `wget` speak HTTP only.
+  Files have no links, and nobody can be added to `pi` and `root`. Every program has a processor of its own, so none waits
+  for another, and how long a command takes is an estimate. At most 48 programs run at once.
 * Of computers that are called over I²C: addresses of ten bits, two that begin to call at the same moment, and the
   hardware of a Pico and of an ESP32 themselves, below their libraries. `machine.I2CTarget` is there on a Pico only. An
   interpreted sketch holds the clock some microseconds longer than the compiled one, and `delay()` inside a function
@@ -1392,6 +1450,18 @@ are modelled on IRremote, [IRremoteESP8266](https://github.com/crankyoldgit/IRre
 [ir-keytable](https://manpages.debian.org/bookworm/ir-keytable/ir-keytable.1.en.html). None of the real ones has run
 beside the lab's: what they say and print follows their documentation.
 
+Linux: the [Bash Reference Manual](https://www.gnu.org/software/bash/manual/bash.html), and the
+[sources of bash 5.2](https://ftp.gnu.org/gnu/bash/) for the words of its messages; Raspberry Pi's
+[documentation](https://www.raspberrypi.com/documentation/computers/os.html) and its
+[pinctrl](https://github.com/raspberrypi/utils/tree/master/pinctrl); Debian's manual pages for
+[the tools of libgpiod](https://manpages.debian.org/trixie/gpiod/gpioget.1.en.html),
+[i2c-tools](https://manpages.debian.org/trixie/i2c-tools/i2cdetect.8.en.html) and
+[procps](https://manpages.debian.org/trixie/procps/top.1.en.html); systemd's manual on
+[services](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html); and
+[curl](https://curl.se/docs/manpage.html) with its sources. The shell has been compared with a real one, the bash 5.3
+that comes with Git for Windows, line by line (see the checks); no Raspberry Pi has stood beside the lab, so what its own
+commands print follows their documentation.
+
 Computers that are called: the two-wire interface in the data sheet of the ATmega328P, Arduino's
 [Wire](https://www.arduino.cc/en/reference/wire), the
 [Wire of arduino-pico](https://arduino-pico.readthedocs.io/en/latest/wire.html), the
@@ -1464,7 +1534,7 @@ their own: `app_tests.exe bench rewind`.
 | Themes | text, captions, buttons and curves contrast with their background as WCAG asks (4.5 : 1 for text, 3 : 1 for curves), in both themes |
 | Ball drop | force, squash, touch and rebound agree with a separate calculation in SciPy, the falls with their closed form, and the forces shown add up to each ball's change of momentum; slow motion, steps and the height chart; every ball in the view and found by the mouse, in three sizes of window; no label over another; back at the pendulum, the run goes on to the last bit like one that never waited |
 | Hardware bench | the six rigs do what they are for, and the review finds nothing against them; the mouse finds every card, dot, wire and part where it is shown, in three sizes of window; every part of the shelf can be dragged onto the board and onto the joints it fits, and undone; wires plugged, refused and unplugged; the ring, and a pull at a ball; a rewind over changed parts and a pull replays exactly; files and settings bring the bench back; 493 values typed as they are shown are read back; 150 random changes undone one by one |
-| Circuit lab | the 72 ready circuits run and are drawn, and each of their 924 parts can be picked; an RGB LED looks as its crystals mix, and a click gives each colour its resistor; every dot of a text display is where it belongs, however it lies, a knob that stands wrong and a burnt-out light are mended by a click, and what one types runs along it; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 364 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers; two computers on one bus list each other, and a board that sleeps is called so; time that a frame could not compute is made up for, and never more than that |
+| Circuit lab | the 73 ready circuits run and are drawn, and each of their 935 parts can be picked; an RGB LED looks as its crystals mix, and a click gives each colour its resistor; every dot of a text display is where it belongs, however it lies, a knob that stands wrong and a burnt-out light are mended by a click, and what one types runs along it; parts dragged from the shelf, wires drawn from pin to pin, values typed, a program typed, its mistake found and mended; 364 groups of parts moved, turned and mirrored at random keep their connections, or a message says what is new; undo and redo; the parts of the picture that are kept are what drawing them again would give; files and settings bring the circuit back; with all values shown, no words of any part are cut or lie over others, in three widths of window; a copy of everything stands beside it and is a circuit like it; a full sheet refuses more as a whole and can be saved and opened again; a circuit that is too large to simulate says so, and a step back it goes on; the lights of a ring and the needle on a colour display are drawn as their chips were told; the scope says when it leaves out the bits of a message, and shows them when it is asked to, also in the middle of one; the tab *Buses* lists who is there, what was said last, and that nobody answers; two computers on one bus list each other, and a board that sleeps is called so; time that a frame could not compute is made up for, and never more than that |
 | Keys, knobs, motors | each key of a keypad is under the mouse where it is drawn, however the part is turned; a code typed with the mouse opens the lock; an encoder is dragged round its middle, pressed there, and the turning is one step to undo; a stick follows the mouse, stops at its rim and springs back; somebody walks past while the mouse holds the motion sensor; the panel counts the steps that an overloaded motor loses |
 | Memory cards | what a program writes on a card is listed, grows before one's eyes, is opened and kept; a click takes the card out of its slot, whatever its program does with it, and puts it in again; files and a whole folder of this computer are put on it, opened, changed, named and erased, its program reads them, and undo takes all of it back; a picture on it is shown; one that no board can read is formatted; files dropped on the window go to the part under the mouse |
 | Remote controls | each of the 144 keys of the six remote controls is under the mouse where it is drawn, however the part lies; a key that is held colours a lamp, another one switches it off, and the panel says what was sent; the mouse on a receiver is a hand before it: nothing is heard until it goes away |
@@ -1959,8 +2029,8 @@ pieces PyTorch and Gym would have provided are written out as well.
 | `drop_test.cpp` | Drops balls of different elastic force and compares the bounces with measurements (see [Balls on perfectly smooth asphalt](#balls-on-perfectly-smooth-asphalt)) |
 | `hw/*.hpp` | The hardware bench's parts and what they do, header-only C++17 with the standard library only: `parts` (the catalogue), `bench` (parts, wires and the program, also as text), `rig` (the bench in numbers), `simulate` (motors, drivers, supplies, the computer's timing), `control` (the program), `review` (what is wrong, and how to fix it) |
 | `hardware_tests.cpp` | The checks of the simulated hardware (see [Hardware against its data sheets](#hardware-against-its-data-sheets)) |
-| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix`, `device` and `curves` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library`, `gadgets`, `generators`, `helpers`, `extras` and `patterns` (their programs), `files` and `filing` (their files, and what Linux has), `tasks` and `esp` (an ESP32's two cores, its sleep and its own functions), `runner`, `avr`, `avr_ports` and `elf` (machine code), `outside` (programs that run by themselves), `arrays`, `numpy` and `algebra` (NumPy), `pictures`, `packed` and `pillow` (picture files, Pillow), `vision_*` (OpenCV), `windows` (what programs open), `camera` and `camera_python`, `air`, `air_router` and `air_python` (what goes through the air, the router's services, and how programs get at both), `network_*` (neural networks: reading, computing and showing them), `minds` (those that a program has), `models` (the ready circuits' own), `pendulum` and `winding` (the double pendulum with its motors), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units`; `bus`, `ports`, `serial`, `spi` and `bytes` (the ports of the computers), `modules`, `signals`, `letters` (the chip and the glass of text displays) and `kit` (the modules and displays), `controls` and `steppers` (what hands work, stepper motors and their drivers), `cards`, `card`, `volume` and `card_python` (a memory card, the controller in it, its file system, and how programs get at it), `infrared`, `remotes` and `infrared_python` (the languages of remote controls, a remote control and its receiver, and how programs get at them), `targets` (a computer that others call over I²C), `shelf` (their catalogue), `buses` (reads what went over a bus), `canvas` and `font` (pictures), `books_*` (the libraries for the programs) |
-| `circuit_tests.cpp`, `circuit_tests_programs.hpp`, `circuit_tests_modules.hpp`, `circuit_tests_signals.hpp`, `circuit_tests_boards.hpp`, `circuit_tests_software.hpp`, `circuit_tests_pictures.hpp`, `circuit_tests_networks.hpp`, `circuit_tests_wifi.hpp`, `circuit_tests_tasks.hpp`, `circuit_tests_controls.hpp`, `circuit_tests_light.hpp`, `circuit_tests_letters.hpp`, `circuit_tests_cards.hpp`, `circuit_tests_infrared.hpp`, `circuit_tests_called.hpp`, `circuit_tests_changes.hpp` | The checks of the circuit lab: programs for its computers with what the real ones print, the buses with the modules and displays, what the boards can do by themselves, machine code, files and programs that run outside the lab, cameras and pictures, neural networks, Wi-Fi, an ESP32's tasks and sleep, keys, knobs and stepper motors, RGB LEDs, text displays with 16 pins, memory cards, remote controls, computers that call each other, and changes while a program talks (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
+| `circuit/*` | What the circuit lab runs on, C++17 with the standard library only: `engine`, `matrix`, `device` and `curves` (the equations and how they are solved), `devices`, `semiconductors` and `chips` (the parts), `field` (coils, wires and fields from their shape), `boards` (the mini-computers), `script`, `machine`, `python`, `sketch`, `library`, `gadgets`, `generators`, `helpers`, `extras` and `patterns` (their programs), `files` and `filing` (their files, and what Linux has), `tasks` and `esp` (an ESP32's two cores, its sleep and its own functions), `runner`, `avr`, `avr_ports` and `elf` (machine code), `outside` (programs that run by themselves), `arrays`, `numpy` and `algebra` (NumPy), `pictures`, `packed` and `pillow` (picture files, Pillow), `vision_*` (OpenCV), `windows` (what programs open), `camera` and `camera_python`, `air`, `air_router` and `air_python` (what goes through the air, the router's services, and how programs get at both), `network_*` (neural networks: reading, computing and showing them), `minds` (those that a program has), `models` (the ready circuits' own), `pendulum` and `winding` (the double pendulum with its motors), `parts` (the catalogue), `sheet` (the drawing, also as text), `live` (a sheet that is switched on), `analysis` (response, sweep, noise, spectrum), `review` (what is wrong, and how to mend it), `spice` (the netlist), `examples`, `units`; `bus`, `ports`, `serial`, `spi` and `bytes` (the ports of the computers), `modules`, `signals`, `letters` (the chip and the glass of text displays) and `kit` (the modules and displays), `controls` and `steppers` (what hands work, stepper motors and their drivers), `cards`, `card`, `volume` and `card_python` (a memory card, the controller in it, its file system, and how programs get at it), `infrared`, `remotes` and `infrared_python` (the languages of remote controls, a remote control and its receiver, and how programs get at them), `targets` (a computer that others call over I²C), `linux` (what a Raspberry Pi has around its programs: processes, pipes, signals, the terminal), `shelf` (their catalogue), `buses` (reads what went over a bus), `canvas` and `font` (pictures), `books_*` (the libraries for the programs; `books_linux` and `books_tools` are the shell and the commands of Linux) |
+| `circuit_tests.cpp`, `circuit_tests_programs.hpp`, `circuit_tests_modules.hpp`, `circuit_tests_signals.hpp`, `circuit_tests_boards.hpp`, `circuit_tests_software.hpp`, `circuit_tests_pictures.hpp`, `circuit_tests_networks.hpp`, `circuit_tests_wifi.hpp`, `circuit_tests_tasks.hpp`, `circuit_tests_controls.hpp`, `circuit_tests_light.hpp`, `circuit_tests_letters.hpp`, `circuit_tests_cards.hpp`, `circuit_tests_infrared.hpp`, `circuit_tests_called.hpp`, `circuit_tests_changes.hpp`, `circuit_tests_linux.hpp` | The checks of the circuit lab: programs for its computers with what the real ones print, the buses with the modules and displays, what the boards can do by themselves, machine code, files and programs that run outside the lab, cameras and pictures, neural networks, Wi-Fi, an ESP32's tasks and sleep, keys, knobs and stepper motors, RGB LEDs, text displays with 16 pins, memory cards, remote controls, computers that call each other, changes while a program talks, and Linux at a Raspberry Pi's prompt (see [Circuits against the laws of electricity](#circuits-against-the-laws-of-electricity)) |
 | `app_tests.cpp`, `smoke_test.ps1` | The checks of the simulator program itself, and a test that starts and closes it (see [Checks of the simulator itself](#checks-of-the-simulator-itself)) |
 | `.github/workflows/checks.yml` | Builds and runs every check on GitHub, with Visual Studio and g++ |
 | `rl/*.hpp` | PPO from scratch, header-only C++17 with the standard library only: `config`, `networks`, `normalize`, `buffer`, `rollout`, `ppo`, `evaluate`, `train` (the skeleton's modules), plus `nn`, `env`, `task`, `parallel`, `checkpoint`, `lqr` (the LQR handover) and `export` (the ONNX and JSON files) |

@@ -30,6 +30,9 @@ public:
     virtual void   stir(double) {}          // something has come through the air that it may wait for
     virtual void   interrupt() = 0;
     virtual void   type(const std::string& text) = 0;
+    virtual void   end() {}                 // Ctrl+D at a terminal: nothing more comes, for this once
+    virtual void   suspend() {}             // Ctrl+Z there: what runs at the keys is stopped until somebody lets it go on
+    virtual void   window(int, int) {}      // so many columns and lines its terminal shows from now on
     virtual bool   ended() const = 0;
     virtual int    at() const = 0;          // the line
     virtual const ScriptError& wrong() const = 0;

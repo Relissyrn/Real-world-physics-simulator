@@ -477,6 +477,25 @@ void testChangesAmid() {
     result(fine, "A change of the circuit amid a conversation", fine ? say("150 changes during %.0f conversations: every byte is there, once", n.back()) : said.substr(0, 300) + l.error());
 }
 
+// Ctrl+C comes in the middle of a conversation, and the program goes on: the next conversation has to be understood as well.
+void testStopAmid() {
+    BusRig r(Is::Pico, std::string(kMicro) + "n = 0\nwhile True:\n    try:\n        while True:\n            i2c.readfrom_mem(0x68, 0x3b, 6)\n            n += 1\n"
+                                             "    except KeyboardInterrupt:\n        print(i2c.readfrom_mem(0x68, 0x75, 1)[0], n > 0)\n");
+    r.chip(Is::Motion, "U1");
+    Live l;
+    l.window(0.02), l.update(r.done()), l.run(0.02, kPatience);
+    const int times = 40;
+    for (int k = 0; k < times; ++k) {
+        if (Computer* const c = l.computer(placeOf(l.sheet(), "PC1"))) c->interrupt();
+        l.run(0.004 + 3.7e-5 * k, kPatience);  // (each time at another moment of a conversation)
+    }
+    const std::string said = printedBy(l);
+    int               good = 0;
+    for (size_t k = said.find("104 True"); k != std::string::npos; k = said.find("104 True", k + 1)) ++good;
+    const bool fine = good == times && said.size() == static_cast<size_t>(times) * 9 - 1;
+    result(fine, "Ctrl+C amid a conversation, and the program goes on", fine ? say("%d times, at other moments of it: the next conversation is answered each time", times) : said.substr(0, 300) + l.error());
+}
+
 // The formulas of the BME280 with the numbers of its maker's example (BMP280 data sheet, 3.12).
 void testBosch() {
     const BoschTrim b;

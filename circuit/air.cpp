@@ -94,7 +94,7 @@ void Air::power(int id, double t) {
 void Air::clear() {
     for (const auto& [id, s] : stations_) {
         s->wish = Wish(), s->is = Member(), s->busy = 0.0, s->spoke = -kEver, s->comes = kEver, s->local.clear(), s->in.clear();
-        s->tunes = s->talks = false, s->vain = Link::Off;
+        s->tunes = s->talks = s->apart = false, s->vain = Link::Off;
         if (s->router) s->open = 0.0;
         else s->on = false, s->name = s->given, s->cell.clear(), s->word.clear(), s->leases.clear(), s->leads.clear(), s->fixed = 0, s->alias = 0, s->channel = 1;
     }
@@ -114,7 +114,7 @@ void Air::quiet(int id, double t, bool power) {
     Station& s = station(id);
     s.talks = false;
     if (!power) return;
-    s.wish.on = false, ++s.wish.round, s.is = Member(), s.vain = Link::Off, s.on = s.tunes = false, s.local.clear(), s.in.clear(), s.comes = kEver, s.busy = 0.0;
+    s.wish.on = false, ++s.wish.round, s.is = Member(), s.vain = Link::Off, s.on = s.tunes = s.apart = false, s.local.clear(), s.in.clear(), s.comes = kEver, s.busy = 0.0;
     if (!s.router) s.name = s.given, s.cell.clear(), s.leases.clear(), s.leads.clear(), s.fixed = 0, s.alias = 0, s.channel = 1;
     check(t);
 }
@@ -139,7 +139,7 @@ void Air::seek(Station& s, double at) {
 }
 void Air::join(int id, const std::string& name, const std::string& word, double t, double takes) {
     Station& s = station(id);
-    s.tunes = true;
+    s.tunes = true, s.apart = false;
     s.is = Member(), s.is.link = Link::Seeks, s.is.since = t;
     if (s.wish.name != name || s.wish.word != word) s.vain = Link::Off;
     s.wish.name = name, s.wish.word = word, s.wish.on = true;
@@ -148,7 +148,7 @@ void Air::join(int id, const std::string& name, const std::string& word, double 
 void Air::leave(int id, double t) {
     Station& s = station(id);
     if (s.is.link == Link::On) say({t, id, s.is.cell, 'L', 0, 0, {}, 0});
-    s.wish.on = false, ++s.wish.round, s.is = Member(), s.is.since = t;
+    s.wish.on = false, ++s.wish.round, s.is = Member(), s.is.since = t, s.apart = true;
 }
 void Air::joined(Station& s, double t) {
     Station* best = nullptr;
@@ -183,7 +183,7 @@ void Air::check(double t) {
     for (const auto& [id, s] : stations_) {
         const Station* const c = s->is.link == Link::On ? find(s->is.cell) : nullptr;
         if (s->is.link == Link::On && (!c || !c->on || c->cell != s->wish.name || (!c->word.empty() && c->word != s->wish.word) || dbm(id, c->id) < kHearing)) lose(*s, t);
-        if (!s->homely || !s->on) continue;
+        if (!s->homely || !s->on || !s->tunes || s->apart) continue;
         const Station* best = nullptr;  // (its system knows every router's password)
         for (const auto& [k, r] : stations_)
             if (r->router && r->on && !r->cell.empty() && (!best || dbm(id, k) > dbm(id, best->id))) best = r.get();

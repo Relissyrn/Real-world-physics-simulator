@@ -2011,6 +2011,44 @@ struct AppChecks {
             if (down.size() < 20 || down[2] == '#' || down[19] != '#') bad += " he does not come down: '" + down + "';";
             check(bad.empty(), "what one types runs along the display, and its runner jumps under the mouse", bad.substr(0, 900).c_str());
         }
+        // The console of a Raspberry Pi is the terminal of its Linux: Ctrl+C ends the program, a command answers, Ctrl+Z stops what
+        // runs, the arrows bring earlier lines back, and the terminal has as many columns and lines as the console shows.
+        {
+            std::string bad;
+            openExample(a, "pi"), run(1.0);
+            l.picked_ = {part(a, "PI1")->id}, frame(a);
+            Point at{};
+            if (!widget(a, Lab::wConsole, 0, 0, at)) bad += " there is no line to type into;";
+            clickOn(a, at);
+            const auto said   = [&] { return static_cast<const ckt::Live&>(l.live_).computer(l.livePart(part(a, "PI1")->id))->program().printed(); };
+            const auto prompt = [&] {
+                const std::string s = said();
+                return s.size() > 19 && s.compare(s.size() - 19, 19, "pi@raspberrypi:~ $ ") == 0;
+            };
+            const auto line = [&] { return l.edit_ ? l.edit_->text.text() : std::wstring(L"(no line)"); };
+            if (said().find("on\n") == std::string::npos) bad += " its program has printed nothing;";
+            l.consoleKey('C', true), run(0.5);
+            const auto tail = [&] { return " '" + said().substr(said().size() > 160 ? said().size() - 160 : 0) + "';"; };
+            if (said().find("KeyboardInterrupt") == std::string::npos || said().find("(the program has ended") == std::string::npos) bad += " Ctrl+C does not end the program:" + tail();
+            const std::string size = fmt("\n%d\n%d\n", std::clamp(static_cast<int>(l.consoleWide_), 20, 500), std::clamp(l.consoleRows_, 4, 200));
+            const wchar_t* const nap = L"tput cols; tput lines; python3 -c 'import time; time.sleep(30)'";
+            type(a, nap), strike(a, VK_RETURN), run(0.8);
+            if (l.consoleRows_ < 2 || said().find(size) == std::string::npos) bad += " the terminal is not as large as the console (" + size.substr(1, size.size() - 2) + "): '" + said().substr(said().size() > 60 ? said().size() - 60 : 0) + "';";
+            if (prompt()) bad += " a program that sleeps is over at once;";
+            l.consoleKey('Z', true), run(0.5);
+            if (said().find("^Z") == std::string::npos || said().find("[1]+  Stopped                 python3 -c 'import time; time.sleep(30)'") == std::string::npos || !prompt()) bad += " Ctrl+Z does not stop what runs:" + tail();
+            type(a, L"kill %1; jobs"), strike(a, VK_RETURN), run(0.5);
+            if (said().find("Terminated") == std::string::npos || !prompt()) bad += " kill %1 does not end it:" + tail();
+            strike(a, VK_UP);
+            if (line() != L"kill %1; jobs") bad += " the arrow up does not bring the last line back;";
+            strike(a, VK_UP);
+            if (line() != nap) bad += " nor the one before it;";
+            strike(a, VK_DOWN), strike(a, VK_DOWN);
+            if (!line().empty()) bad += " the arrow down does not come back to an empty line;";
+            type(a, L"exit"), strike(a, VK_RETURN), run(0.5);
+            if (prompt() || said().find("logout") == std::string::npos) bad += " exit does not end the shell:" + tail();
+            check(bad.empty(), "a Raspberry Pi's console is its terminal: Ctrl+C, Ctrl+Z, earlier lines, and as many columns and lines as it shows", bad.substr(0, 900).c_str());
+        }
     }
     // Keys, a knob, a stick, a dome and a pendulum's balls, worked with the mouse where they lie on the sheet.
     static void labHands() {

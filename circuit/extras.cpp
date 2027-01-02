@@ -128,7 +128,7 @@ Did xRun(Call& c) {
         ScriptError error;
         const int   code = compileMore(s, Result, c.m, error);
         if (code < 0) return c.raise("SyntaxError", error.text);
-        if (c.m.texts.size() > 500) return c.raise("MemoryError", "too many different texts were given to eval() and exec()");
+        if (c.m.texts.size() > (c.m.title == "<stdin>" ? 20000u : 500u)) return c.raise("MemoryError", "too many different texts were given to eval() and exec()");
         known = c.m.texts.emplace(std::pair<bool, std::string>(Result, s), code).first;
     }
     c.m.toil(300 * s.size());
@@ -254,7 +254,7 @@ Did gRaise(Call& c) {  // raise_signal()
     c.m.signals[which] = was;
     return c.nothing();
 }
-Did gPause(Call& c) { return c.f.clock = 1e290, c.nothing(); }  // for ever, or until a signal
+Did gPause(Call& c) { return c.f.pausing = true, naps(c.f, 1e290), c.nothing(); }  // for ever, or until a signal (it sleeps: the processor has nothing to do for it)
 
 // ---- micropython, gc -----------------------------------------------------------------------------------------------------------------------------
 Did uSame(Call& c) { return c.n > 0 ? c.give(c.pos[0]) : needs(c, "a value or a function is needed"); }
@@ -280,7 +280,9 @@ const std::vector<Entry> kText      = {{"expandtabs", sExpandTabs, 0, 0}, {"isas
                                        {"istitle", sIsMore<4>, 0, 0}, {"translate", sTranslate, 0, 0}};
 const std::vector<Entry> kSignal    = {{"signal", gSignal, 0, 0}, {"getsignal", gGetSignal, 0, 0}, {"pause", gPause, 0, 0}, {"raise_signal", gRaise, 0, 0}, {"default_int_handler", gInterrupted, 0, 0},
                                        {"SIGHUP", nullptr, 1, 'i'}, {"SIGINT", nullptr, 2, 'i'}, {"SIGQUIT", nullptr, 3, 'i'}, {"SIGKILL", nullptr, 9, 'i'}, {"SIGUSR1", nullptr, 10, 'i'},
-                                       {"SIGUSR2", nullptr, 12, 'i'}, {"SIGALRM", nullptr, 14, 'i'}, {"SIGTERM", nullptr, 15, 'i'}, {"SIG_DFL", nullptr, 0, 'i'}, {"SIG_IGN", nullptr, 1, 'i'}};
+                                       {"SIGUSR2", nullptr, 12, 'i'}, {"SIGPIPE", nullptr, 13, 'i'}, {"SIGALRM", nullptr, 14, 'i'}, {"SIGTERM", nullptr, 15, 'i'}, {"SIGCHLD", nullptr, 17, 'i'},
+                                       {"SIGCONT", nullptr, 18, 'i'}, {"SIGSTOP", nullptr, 19, 'i'}, {"SIGTSTP", nullptr, 20, 'i'}, {"SIGWINCH", nullptr, 28, 'i'}, {"SIG_DFL", nullptr, 0, 'i'},
+                                       {"SIG_IGN", nullptr, 1, 'i'}};
 const std::vector<Entry> kMicro     = {{"const", uSame, 0, 0}, {"native", uSame, 0, 0}, {"viper", uSame, 0, 0}, {"schedule", uSchedule, 0, 0}, {"alloc_emergency_exception_buf", uNothing, 0, 0},
                                        {"opt_level", uNothing, 0, 0}, {"mem_info", uMemInfo, 0, 0}, {"heap_lock", uNothing, 0, 0}, {"heap_unlock", uNothing, 0, 0}, {"kbd_intr", uNothing, 0, 0}};
 const std::vector<Entry> kGc        = {{"collect", uNothing, 0, 0}, {"enable", uNothing, 0, 0}, {"disable", uNothing, 0, 0}, {"threshold", uNothing, 0, 0}, {"mem_free", uMemory<true>, 0, 0},

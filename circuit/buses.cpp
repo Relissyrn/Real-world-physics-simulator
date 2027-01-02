@@ -3,6 +3,8 @@
 // =============================================================================
 #include "buses.hpp"
 
+#include "linux.hpp"
+
 #include <algorithm>
 
 namespace ckt {
@@ -20,7 +22,11 @@ struct Bus {
     bool         held  = false;            // there was no STOP yet: SCL is down, since 'low'
     double       low   = 0.0;
     std::weak_ptr<const Deed> by;          // who talks just now
-    const Fiber* whose = nullptr;
+    const Fiber*   whose = nullptr;
+    const Machine* of    = nullptr;        // the program that has talked last (it may be gone: only to compare with)
+    bool           mid   = false;          // a conversation has begun and has not come to its end
+    int            pull  = -1;             // of I²C: the pull-ups that the computer has switched on for it (PinHost::Pull); -1: it is another kind of bus
+    double         till  = 0.0;            // so far something is under way on it that nobody can take back (the short cut)
     struct Link {
         int                    address = 0, hub = 0;
         std::vector<Listener*> who;
@@ -34,12 +40,34 @@ struct Bus {
 class Buses {
 public:
     static Bus& of(Machine& m, int first, int second) {
+        // A Raspberry Pi's programs share its buses, as they share the kernel's drivers: what one has learnt of the wires the
+        // others know, and a conversation is over before another program's begins.
+        if (!m.buses && m.system) {
+            if (!m.system->boardBuses) m.system->boardBuses = std::make_shared<Buses>();
+            m.buses = m.system->boardBuses;
+        }
         if (!m.buses) m.buses = std::make_shared<Buses>();
         for (const auto& b : m.buses->all_)
             if (b->first == first && b->second == second) return *b;
         m.buses->all_.push_back(std::make_unique<Bus>());
         m.buses->all_.back()->first = first, m.buses->all_.back()->second = second;
         return *m.buses->all_.back();
+    }
+    static bool talks(const Machine& m) {
+        if (!m.buses) return false;
+        return std::any_of(m.buses->all_.begin(), m.buses->all_.end(), [&m](const std::unique_ptr<Bus>& b) { return b->of == &m && b->by.lock() && b->whose && !b->whose->done; });
+    }
+    // The program has ended, perhaps in the middle of a conversation: the computer's controller lets go of the wires then.
+    static void quit(Machine& m, double at) {
+        if (!m.buses) return;
+        for (const auto& b : m.buses->all_) {
+            if (b->of != &m || !b->mid) continue;
+            const double when = std::max(at, b->till);
+            if (b->pull >= 0)
+                for (const int g : {b->first, b->second}) m.pins.drain(g, false, static_cast<PinHost::Pull>(b->pull), when);
+            b->mid = b->held = false;
+            b->by.reset();
+        }
     }
 
 private:
@@ -51,12 +79,21 @@ namespace {
 // Nobody else may use the bus now: the others wait. False: it is not our turn yet.
 bool take(Machine& m, Fiber& f, Bus& bus, const std::shared_ptr<const Deed>& us) {
     const std::shared_ptr<const Deed> by = bus.by.lock();
-    if (by && by != us) {
+    if (by && by == us) return true;
+    if (by && bus.of == &m) {  // another thread of this program has it
         for (const auto& g : m.fibers)
             if (g.get() == bus.whose) f.clock = std::max(f.clock, std::min(m.limit, g->clock + std::max(1e-6, 2.0 * m.pace.instruction)));
         return false;
     }
-    bus.by = us, bus.whose = &f;
+    // Another program of the same computer has it. They share the system's driver, which lets one conversation end before the
+    // next one begins: this program steps aside until that one has gone on. (The system gives every program its turn, and a
+    // conversation takes far longer than a turn: so a program that talks without a pause cannot keep the bus to itself. One that
+    // was ended in the middle of a conversation has the bus no longer.)
+    if (by && bus.of && !bus.of->over && bus.whose && !bus.whose->done) {
+        f.clock = std::max(f.clock, m.limit);
+        return false;
+    }
+    bus.by = us, bus.whose = &f, bus.of = &m, bus.mid = true;
     return true;
 }
 
@@ -74,8 +111,9 @@ public:
             Talk* t = at_ < all.size() ? &all[at_] : nullptr;
             switch (next_) {
                 case Begin:
-                    if (!t) return bus_.by.reset(), true;
+                    if (!t) return bus_.by.reset(), bus_.mid = false, true;
                     if (!take(m, f, bus_, shared_from_this())) return false;
+                    bus_.pull = static_cast<int>(w_.pull);
                     if (!slow_) {
                         const int how = hand(m, f);
                         if (how < 0) return false;
@@ -108,7 +146,8 @@ public:
                     break;
                 }
                 case Start:
-                    begun_ = bus_.held ? rose_ + 0.5 * P : f.clock;
+                    // (A chip only takes it for a START if the wires have been up for a while: half a bit, also where they have only just got there.)
+                    begun_ = bus_.held || rose_ > let_ ? rose_ + 0.5 * P : f.clock;
                     sda(m, false, begun_);
                     fall(m, begun_ + 0.5 * P);
                     bus_.held = true;
@@ -339,6 +378,7 @@ private:
     }
     void send(Machine& m, Fiber& f, const std::shared_ptr<Block>& b) {
         block_        = b;
+        bus_.till     = b->ends;
         PinHost& pins = m.pins;
         const double now = std::max(f.clock, bus_.low);
         pins.hurries(w_.sda, 9.0 * P, P, now, b->ends), pins.hurries(w_.scl, 9.0 * P, P, now, b->ends);
@@ -469,7 +509,7 @@ public:
             }
             if (over) {
                 if (!ends(m, f)) return false;
-                bus_.by.reset();
+                bus_.by.reset(), bus_.mid = false;
                 return true;
             }
             if (!byte(m, f)) return false;
@@ -922,6 +962,9 @@ int comes(Machine& m, Fiber& f, int gpio, bool high, double end) {
     f.clock = to;
     return to >= end ? -1 : 0;
 }
+
+bool onBus(const Machine& m) { return Buses::talks(m); }
+void offBus(Machine& m, double at) { Buses::quit(m, at); }
 
 // ---- One after the other ------------------------------------------------------------------------------------------------------------
 template <class T, class... A>

@@ -3156,6 +3156,7 @@ struct Mistakes {
 #include "circuit_tests_infrared.hpp"
 #include "circuit_tests_called.hpp"
 #include "circuit_tests_changes.hpp"
+#include "circuit_tests_linux.hpp"
 namespace {
 
 // Mistakes that people make: each is found, and where a remedy is offered it helps.
@@ -3381,7 +3382,7 @@ int main(int argc, char** argv) {
         {"makers", testDiodeSheets}, {"makers", testTransistorSheets}, {"makers", testMosfetSheets}, {"makers", testChipSheets}, {"makers", testPowerSheets}, {"makers", testPinSheets},
         {"random", [] { testRandom(1, false); }}, {"random", [] { testRandom(2, false); }}, {"random", [] { testRandom(3, false); }}, {"random", [] { testRandom(4, true); }}, {"random", [] { testRandomBoards(1); }}, {"sheets", testSheets}, {"moves", testMoves}, {"live", [] { testLive(30, 0); }}, {"live", [] { testLive(30, 100); }}, {"changes", testChanges}, {"changes", testNewValues}, {"changes", testNewParts},
         {"analyses", testAnalyses}, {"windows", testWindows}, {"readings", testReadings}, {"meters", testMeters}, {"energy", testEnergy}, {"spark", testSpark}, {"examples", testExamples}, {"review", testReview},
-        {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"faults", testChangesAmid}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
+        {"wires", testWires}, {"modules", [] { testModules(0); }}, {"modules", [] { testModules(1); }}, {"modules", [] { testModules(2); }}, {"modules", testSheetsAside}, {"quick", testQuickBuses}, {"quick", testLongTalks}, {"faults", testBusFaults}, {"faults", testChangesAmid}, {"faults", testStopAmid}, {"bosch", testBosch}, {"mistakes", testBusMistakes}, {"shown", testModuleExamples}, {"shown", testKitExamples}, {"lines", testSerialWires}, {"lines", testSpiWires}, {"lines", testLightWires}, {"lines", testOneWire}, {"lines", testSensorWires},
         {"boards", testPorts}, {"boards", testDimming}, {"boards", testBeside}, {"boards", testAnew}, {"boards", testAlone}, {"boards", testBoardWords}, {"boards", testSideBySide}, {"chip", testInstructions}, {"chip", testOtherInstructions}, {"chip", testChipPorts}, {"chip", testCompiled}, {"files", testFiles},
         {"zero", testZero}, {"linux", testLinux}, {"terminal", testTerminal}, {"adc", testQuickConverter}, {"outside", testOutside},
         {"pendulum", testPendulum}, {"pendulum", testAngles}, {"pendulum", testBalance}, {"networks", testPowers}, {"networks", testAnswers}, {"networks", testDigits}, {"networks", testStages}, {"cameras", testReaders}, {"networks", testLearnedSine}, {"cameras", testWatching},
@@ -3409,6 +3410,13 @@ int main(int argc, char** argv) {
                            {"called", testCalledArduinos}, {"called", testCalledOthers}, {"called", testCalledMicroPython}, {"called", testCalledChip}, {"called", testCalledHints}, {"called", testCalledLife},
                            {"called", testCalledCircuits},
                            {"changes", [] { testChangedMeanwhile(0, 4); }}, {"changes", [] { testChangedMeanwhile(4, 7); }}, {"changes", [] { testChangedMeanwhile(7, 10); }}});
+    for (const char* key : {"words", "flow", "redir", "words2", "syntax", "jobs"}) all.push_back({"shell", [key] { testSession(key); }});
+    for (const char* key : {"files", "text", "system", "work", "size", "id4", "id5", "id0"}) all.push_back({"commands", [key] { testSession(key); }});
+    all.push_back({"commands", testScreen});
+    for (const char* key : {"python", "sealed", "own", "own2", "own3", "own4"}) all.push_back({"scripts", [key] { testSession(key); }});
+    for (const char* key : {"boot", "units", "again", "linux"}) all.push_back({"services", [key] { testSession(key); }});
+    all.insert(all.end(), {{"web", [] { testSession("net"); }},
+                           {"web", [] { testSession("web"); }}, {"gpio", [] { testSession("pins"); }}, {"gpio", [] { testSession("i2c"); }}});
     std::set<std::string> wanted(argv + 1, argv + argc);  // some of them alone: circuit_tests.exe diodes noise
     const bool            times = wanted.erase("times") > 0;  // how long each took
     gTable = wanted.count("makers") > 0;

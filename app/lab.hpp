@@ -623,6 +623,7 @@ private:
     void codeChanged();
     void showCaret();
     void sendLine();
+    bool consoleKey(WPARAM k, bool ctrl);        // the keys that mean something else in a terminal
     std::vector<std::pair<std::wstring, std::wstring>> seenOf(const ckt::Part& p, int live) const;  // what else there is to tell: a speed, a temperature
     std::wstring seenText(const ckt::Part& p, int live) const;
     float    sideScroll_ = 0.0f, sideMost_ = 0.0f, sideX_ = 0.0f, sideW_ = 0.0f;  // (where it begins and how wide it is, without its margins)
@@ -651,6 +652,9 @@ private:
     int      consoleFor_ = 0;
     long long consoleSeen_ = 0;
     size_t   consoleWide_ = 0;
+    int      consoleRows_ = 0;                   // so many lines of it are in sight: a Raspberry Pi's terminal is as large as that
+    std::vector<std::wstring> consoleTyped_;     // the lines that were typed there: the arrows up and down bring them back
+    size_t   consoleBack_ = 0;                   // which of them is shown, counted from the newest; 0: none
 
     // ---- Neural networks (lab_network.cpp) -------------------------------------------------------------------------------
     struct Net;                                  // one, as it is drawn

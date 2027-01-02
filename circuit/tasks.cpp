@@ -86,7 +86,17 @@ Fiber* Machine::fiber(int number) const {
 // It does nothing until then, and its core is free.
 void naps(Fiber& f, double until) {
     if (f.clock > f.napTo + 1e-6) f.napFrom = f.clock;
+    if (f.workFrom >= 0.0) f.worked += std::max(0.0, f.clock - f.workFrom);  // (what it has computed up to here is work, what it sleeps is not)
     f.napTo = f.clock = std::max(f.clock, until);
+    if (f.workFrom >= 0.0) f.workFrom = f.clock;
+}
+// The instruction that it is at has to wait, and will be tried once more: whatever its clock has gone on within it was waiting, for a time, a pin
+// or a bus, and the processor was free meanwhile.
+// (One that has only got ahead of the circuit, and has to let it catch up before it looks at a pin, has not moved its clock: that one is at work.)
+void idled(Fiber& f, double step) {
+    f.stalled = f.clock > f.stepAt + 1.5 * step;
+    if (f.workFrom < 0.0) return;
+    f.worked += std::max(0.0, f.stepAt - f.workFrom), f.workFrom = f.clock;
 }
 // FreeRTOS counts in ticks, and wakes a task at one of them: with delay(10) in it a loop comes round every 10 ms, however long the rest takes.
 double tickAfter(const Machine& m, double t, double ticks) { return ticks < 0.5 ? t : m.began + (static_cast<double>(tickAt(m, t)) + std::floor(ticks + 0.5)) * kTick; }

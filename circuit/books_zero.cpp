@@ -20,6 +20,7 @@ from threading import Thread
 from time import sleep, time, gmtime, localtime
 import _core
 
+__version__ = "2.0.1"
 class GPIOZeroError(Exception):
     pass
 class CompositeDeviceError(GPIOZeroError):
@@ -482,6 +483,12 @@ class TimeOfDay(_Inside):
         t = gmtime()
         now, a, z = t[3] * 3600 + t[4] * 60 + t[5], seconds(self.start_time), seconds(self.end_time)
         return int(a <= now <= z if a < z else not z < now < a)
+# Which board this is, as gpiozero tells it (the pins of its header are left out).
+PiBoardInfo = namedtuple("PiBoardInfo", "revision model pcb_revision released soc manufacturer memory storage usb usb3 ethernet eth_speed wifi bluetooth csi dsi")
+def pi_info(revision=None):
+    rows = {"PI5": ("c04170", "5B", "1.0", "2023Q4", "BCM2712", "Sony", 4096, "MicroSD", 4, 2, 1, 1000, True, True, 2, 2),
+            "PIZERO": ("902120", "Zero2W", "1.0", "2021Q4", "BCM2837", "Sony", 512, "MicroSD", 1, 0, 0, 0, True, True, 1, 0)}
+    return PiBoardInfo(*rows.get(_core.board(), ("c03114", "4B", "1.4", "2020Q2", "BCM2711", "Sony", 4096, "MicroSD", 4, 2, 1, 1000, True, True, 1, 1)))
 )py", nullptr},
     {"gpiozero.tools", Book::Pi, R"py(
 from collections import deque

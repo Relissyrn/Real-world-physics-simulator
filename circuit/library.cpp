@@ -5,6 +5,7 @@
 //  gadgets.cpp.
 // =============================================================================
 #include "arrays.hpp"
+#include "linux.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -148,6 +149,7 @@ Did toDict(Call& c) {
 }
 
 // ---- Built-in functions ------------------------------------------------------------------------------------------------------------
+bool isStderr(const Value& v);  // sys.stderr
 Did fPrint(Call& c) {
     const Value *sep = c.get(-1, "sep"), *end = c.get(-1, "end"), *file = c.get(-1, "file");
     const std::string        between = isText(sep) ? text(*sep) : " ", last = isText(end) ? text(*end) : "\n";
@@ -177,7 +179,8 @@ Did fPrint(Call& c) {
     c.m.toil(s.size());
     c.f.clock += 2e-5;
     if (isFile(&to)) return filePrint(c, to, s) ? c.nothing() : Did::Raise;
-    c.m.print(s);
+    if (isStderr(to)) c.m.warn(s);
+    else c.m.print(s);
     return c.nothing();
 }
 Did fInput(Call& c) {
@@ -187,11 +190,20 @@ Did fInput(Call& c) {
         c.m.print(asked);
         c.f.stage = 1;
     }
-    const size_t end = c.m.typed.find('\n');
-    if (end == std::string::npos) return waits(c.m, c.f, kForever), Did::Again;
+    const bool   terminal = !c.m.system || c.m.system->feed(c.m);  // (what is typed there shows; what comes through a pipe does not)
+    size_t       end      = c.m.typed.find('\n');
+    if (end == std::string::npos && (c.m.typedOver || c.m.typedEnd)) {  // (typedEnd: Ctrl+D at its terminal, for this once)
+        c.f.stage = 0, c.m.typedEnd = false;
+        if (c.m.typed.empty()) return c.raise("EOFError", "EOF when reading a line");
+        end = c.m.typed.size();
+    } else if (end == std::string::npos) {
+        if (c.m.system) return c.m.system->park(c.f), Did::Again;  // (whoever gives it a line wakes it)
+        return waits(c.m, c.f, kForever), Did::Again;
+    }
     const std::string line = c.m.typed.substr(0, end);
     c.m.typed.erase(0, end + 1);
-    c.m.print(line + "\n");
+    if (c.m.system && terminal) c.m.system->echo(line + "\n");
+    else if (!c.m.system) c.m.print(line + "\n");
     c.f.stage = 0;
     return c.give(c.m.str(line));
 }
@@ -462,8 +474,12 @@ Did fNext(Call& c) {
     return c.n > 1 ? c.give(c.pos[1]) : c.raise("StopIteration", "");
 }
 Did fExit(Call& c) {
-    if (c.n > 0 && isText(&c.pos[0])) c.m.print(text(c.pos[0]) + "\n");
-    return c.raise("SystemExit", "");
+    if (c.n > 0 && isText(&c.pos[0])) c.m.warn(text(c.pos[0]) + "\n");
+    c.m.blame("SystemExit", "");
+    // (What it ends with: a number, or 1 after words.)
+    static_cast<Instance*>(c.m.thrown_.o)->attrs.back().second =
+        c.n > 0 && !c.pos[0].isNone() ? c.m.list({isText(&c.pos[0]) ? Value::of(1) : c.pos[0]}, Sort::Tuple) : c.m.list({}, Sort::Tuple);  // (nothing, or None: 0)
+    return Did::Raise;
 }
 Did fHasattr(Call& c) {
     Value v;
@@ -542,7 +558,7 @@ const char* const kErrors[][2] = {  // each with what it is a special case of
     {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidProtobuf", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.ModelLoaded", "Exception"},
     {"onnxruntime.capi.onnxruntime_pybind11_state.NotImplemented", "Exception"}, {"onnxruntime.capi.onnxruntime_pybind11_state.InvalidGraph", "Exception"},
     {"onnxruntime.capi.onnxruntime_pybind11_state.EPFail", "Exception"},
-    {"GPIOPinInUse", "Exception"}, {"GPIOPinMissing", "ValueError"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
+    {"lgpio.error", "Exception"}, {"GPIOPinInUse", "Exception"}, {"GPIOPinMissing", "ValueError"}, {"PinInvalidPin", "ValueError"}, {"OutputDeviceBadValue", "ValueError"}, {"InputDeviceError", "Exception"}, {"DistanceSensorNoEcho", "Exception"}};
 
 Value native(Machine& m, NativeFn fn, const char* name) { return Value::of(static_cast<Object*>(m.make<Native>(fn, name))); }
 
@@ -1286,6 +1302,13 @@ std::string dateText(const std::string& f, const Date& d) {
         std::snprintf(b, sizeof b, how, n);
         s += b;
     };
+    // The week as ISO 8601 counts it: it belongs to the year that has its Thursday.
+    const auto leap  = [](int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; };
+    const auto weeks = [&](int y, int first) { return first == 3 || (leap(y) && first == 2) ? 53 : 52; };  // (first: the weekday of its 1 January)
+    const int  first = ((d.weekday - (d.yearday - 1)) % 7 + 7) % 7;
+    int        isoYear = d.year, isoWeek = (d.yearday - (d.weekday + 1) + 10) / 7;
+    if (isoWeek < 1) --isoYear, isoWeek = weeks(isoYear, ((first - (leap(isoYear) ? 366 : 365)) % 7 + 7) % 7);
+    else if (isoWeek > weeks(d.year, first)) ++isoYear, isoWeek = 1;
     for (size_t i = 0; i < f.size(); ++i) {
         if (f[i] != '%' || i + 1 >= f.size()) {
             s += f[i];
@@ -1293,6 +1316,18 @@ std::string dateText(const std::string& f, const Date& d) {
         }
         switch (f[++i]) {
             case 'H': two(d.hour); break;
+            case 'k': two(d.hour, "%2d"); break;
+            case 'l': two((d.hour + 11) % 12 + 1, "%2d"); break;
+            case 'P': s += d.hour < 12 ? "am" : "pm"; break;
+            case 'r': two((d.hour + 11) % 12 + 1), s += ':', two(d.minute), s += ':', two(d.second), s += d.hour < 12 ? " AM" : " PM"; break;
+            case 'U': two((d.yearday - 1 + 7 - (d.weekday + 1) % 7) / 7); break;  // (weeks that begin on Sunday)
+            case 'W': two((d.yearday - 1 + 7 - d.weekday) / 7); break;            // (on Monday)
+            case 'V': two(isoWeek); break;
+            case 'G': two(isoYear, "%d"); break;
+            case 'g': two(isoYear % 100); break;
+            case 'C': two(d.year / 100); break;
+            case 'n': s += '\n'; break;
+            case 't': s += '\t'; break;
             case 'I': two((d.hour + 11) % 12 + 1); break;
             case 'M': two(d.minute); break;
             case 'S': two(d.second); break;
@@ -1305,7 +1340,7 @@ std::string dateText(const std::string& f, const Date& d) {
             case 'A': s += day; break;
             case 'a': s += day.substr(0, 3); break;
             case 'B': s += month; break;
-            case 'b': s += month.substr(0, 3); break;
+            case 'b': case 'h': s += month.substr(0, 3); break;
             case 'X': case 'T': two(d.hour), s += ':', two(d.minute), s += ':', two(d.second); break;
             case 'R': two(d.hour), s += ':', two(d.minute); break;
             case 'F': two(d.year, "%d-"), two(d.month), s += '-', two(d.day); break;
@@ -1597,6 +1632,13 @@ const std::vector<Entry> kStdout    = {{"flush", [](Call& c) { return c.nothing(
                                             c.m.length(c.pos[0], n), c.m.toil(text(c.pos[0]).size()), c.m.print(text(c.pos[0]));
                                             return c.give(Value::of(n));
                                         }, 0, 0}};
+const std::vector<Entry> kStderr    = {{"flush", [](Call& c) { return c.nothing(); }, 0, 0},
+                                       {"write", [](Call& c) {
+                                            if (c.n != 1 || !isText(&c.pos[0])) return needs(c, "write() needs a text");
+                                            long long n = 0;
+                                            c.m.length(c.pos[0], n), c.m.toil(text(c.pos[0]).size()), c.m.warn(text(c.pos[0]));
+                                            return c.give(Value::of(n));
+                                        }, 0, 0}};
 Did qDeque(Call& c) {
     std::vector<Value> v;
     if (c.n > 0 && !c.m.iterate(c.pos[0], v)) return Did::Raise;
@@ -1652,7 +1694,7 @@ const std::vector<Entry> kCollections = {{"deque", qDeque, 0, 0}, {"defaultdict"
 const std::vector<Entry> kStatistics  = {{"mean", qStatistics<0>, 0, 0}, {"median", qStatistics<1>, 0, 0}, {"stdev", qStatistics<2>, 0, 0}};
 const std::vector<Entry> kNone;
 
-enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns, mNumpy, mUlab, mUlabNumpy, mArrays, mNetworks, mCamera, mNet, mPillow, mVision, mTasks, mEsp, mInfrared, mCard, mBuiltins };
+enum { mTime, mMath, mRandom, mSignal, mThreading, mLowThread, mSys, mOs, mMicro, mGc, mGpiozero, mRpi, mGpio, mMachine, mCollections, mStatistics, mStdout, mStruct, mHex, mWires, mDraw, mOsPath, mIo, mJson, mCore, mErrno, mPatterns, mNumpy, mUlab, mUlabNumpy, mArrays, mNetworks, mCamera, mNet, mPillow, mVision, mTasks, mEsp, mInfrared, mCard, mLinux, mStderr, mBuiltins };
 const struct {
     const char* name;
     int         id;
@@ -1660,7 +1702,7 @@ const struct {
 } kModules[] = {{"_wires", mWires, 0}, {"_draw", mDraw, 0}, {"time", mTime, 0}, {"math", mMath, 0}, {"random", mRandom, 0}, {"sys", mSys, 0}, {"os", mOs, 0}, {"os.path", mOsPath, 1}, {"io", mIo, 0}, {"json", mJson, 0}, {"gc", mGc, 0}, {"_collections", mCollections, 0}, {"_core", mCore, 0}, {"_threading", mThreading, 0}, {"_re", mPatterns, 0}, {"errno", mErrno, 0}, {"uerrno", mErrno, 2}, {"statistics", mStatistics, 1}, {"_thread", mLowThread, 0}, {"_signal", mSignal, 1},
                 {"gpiozero", mGpiozero, 1}, {"RPi", mRpi, 1}, {"RPi.GPIO", mGpio, 1}, {"utime", mTime, 2}, {"urandom", mRandom, 2},
                 {"machine", mMachine, 2}, {"_machine", mMachine, 0}, {"micropython", mMicro, 2}, {"picozero", mGpiozero, 2}, {"struct", mStruct, 0}, {"ustruct", mStruct, 2}, {"binascii", mHex, 0}, {"ubinascii", mHex, 2}, {"usys", mSys, 2}, {"uos", mOs, 2}, {"uio", mIo, 2}, {"ujson", mJson, 2},
-                {"numpy", mNumpy, 1}, {"ulab", mUlab, 2}, {"ulab.numpy", mUlabNumpy, 2}, {"_arrays", mArrays, 0}, {"_networks", mNetworks, 0}, {"_camera", mCamera, 0}, {"_net", mNet, 0}, {"_tasks", mTasks, 0}, {"_esp", mEsp, 0}, {"_ir", mInfrared, 0}, {"_card", mCard, 0}, {"_pillow", mPillow, 0}, {"_vision", mVision, 1}, {"builtins", mBuiltins, 0}};
+                {"numpy", mNumpy, 1}, {"ulab", mUlab, 2}, {"ulab.numpy", mUlabNumpy, 2}, {"_arrays", mArrays, 0}, {"_networks", mNetworks, 0}, {"_camera", mCamera, 0}, {"_net", mNet, 0}, {"_tasks", mTasks, 0}, {"_esp", mEsp, 0}, {"_ir", mInfrared, 0}, {"_card", mCard, 0}, {"_linux", mLinux, 1}, {"_pillow", mPillow, 0}, {"_vision", mVision, 1}, {"builtins", mBuiltins, 0}};
 const std::vector<Entry>& entriesOf(int module) {
     switch (module) {
         case mTime: return kTime;
@@ -1698,11 +1740,14 @@ const std::vector<Entry>& entriesOf(int module) {
         case mEsp: return espEntries();
         case mInfrared: return infraredEntries();
         case mCard: return cardEntries();
+        case mLinux: return linuxEntries();
+        case mStderr: return kStderr;
         case mPillow: return pillowEntries();
         case mVision: return visionEntries();
         default: return kNone;
     }
 }
+bool isStderr(const Value& v) { return v.is(Sort::Module) && static_cast<Module*>(v.o)->id == mStderr; }
 
 }  // namespace
 
@@ -1713,7 +1758,7 @@ bool builtin(Machine& m, int id, Value& out) {
     const std::string s = m.nameOf(id);
     if (const size_t of = s.rfind(':'); of != std::string::npos) {  // (a library's names begin with its own: they lead to the same things)
         if (s.compare(of + 1, std::string::npos, "__name__") == 0) return out = m.str(s.substr(0, of)), true;
-        if (std::string file; s.compare(of + 1, std::string::npos, "__file__") == 0 && m.ownModule(s.substr(0, of), &file)) return out = m.str(m.home() + file), true;
+        if (std::string file; s.compare(of + 1, std::string::npos, "__file__") == 0 && m.ownModule(s.substr(0, of), &file)) return out = m.str(!file.empty() && file[0] == '/' ? file : m.home() + file), true;
         if (!builtin(m, m.name(s.substr(of + 1)), out)) return false;
         return m.builtins[id] = out, true;
     }
@@ -1743,6 +1788,7 @@ bool builtin(Machine& m, int id, Value& out) {
     }
     if (s == "__name__") return out = m.str("__main__"), true;
     if (s == "__doc__" && m.language == Language::Python) return out = Value::none(), true;
+    if (s == "__file__" && m.traced) return !m.listedAs.empty() && m.listedAs[0] == '/' && (out = m.str(m.listedAs), true);  // (python3 -c and the prompt have none)
     if (s == "__file__") return out = m.str(m.home() + "main.py"), true;
     return false;
 }
@@ -1774,6 +1820,7 @@ bool moduleNamed(Machine& m, const std::string& name, Value& out) {
 std::string moduleHint(const Machine& m, const std::string& name) {
     if (m.language == Language::Python && (name == "machine" || name == "utime" || name == "picozero")) return " (it belongs to MicroPython; a Raspberry Pi has gpiozero and RPi.GPIO)";
     if (m.language == Language::MicroPython && (name == "gpiozero" || name.compare(0, 3, "RPi") == 0)) return " (it belongs to the Raspberry Pi; MicroPython has machine.Pin)";
+    if (m.traced) return std::string();  // (under the lab's Linux: as Python says it. pip tells what the lab can do about it.)
     if (m.language == Language::Python) return ". The lab's own Python does not have it. If your computer's Python has: choose \"Real Python\" above the program, and that one runs it";
     return " on this simulated computer";
 }
@@ -1817,15 +1864,28 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
         const bool own = mod.id == kBook && m.ownModule(is, &file);
         if (name[2] == 'f' && !own) return false;
         if (const Value v = name[2] == 'd' && mod.id == kBook ? m.globals[static_cast<size_t>(m.name(mod.name + ":__doc__"))] : Value(); !v.nothing()) return out = v, true;
-        return out = name[2] == 'd' ? Value::none() : m.str(name[2] == 'n' ? is : m.home() + file), true;
+        return out = name[2] == 'd' ? Value::none() : m.str(name[2] == 'n' ? is : !file.empty() && file[0] == '/' ? file : m.home() + file), true;
     }
     if (mod.id == mRpi && name == "GPIO") return moduleNamed(m, "RPi.GPIO", out);
+    if (mod.id == mGpio && name == "VERSION") return out = m.str("0.7.2"), true;
+    if (mod.id == mGpio && (name == "RPI_INFO" || name == "RPI_REVISION")) {  // which board it is, as the library tells it
+        const std::string board = m.pace.board;
+        const bool        five = board == "PI5", zero = board == "PIZERO";
+        if (name == "RPI_REVISION") return out = Value::of(3), true;
+        Dict* const d = m.make<Dict>();
+        out           = Value::of(static_cast<Object*>(d));
+        m.store(*d, m.str("P1_REVISION"), Value::of(3));
+        for (const auto& e : {std::pair{"REVISION", five ? "c04170" : zero ? "902120" : "c03114"}, {"TYPE", five ? "Pi 5 Model B" : zero ? "Zero 2 W" : "Pi 4 Model B"},
+                              {"MANUFACTURER", "Sony UK"}, {"PROCESSOR", five ? "BCM2712" : zero ? "BCM2837" : "BCM2711"}, {"RAM", zero ? "512M" : "4G"}})
+            m.store(*d, m.str(e.first), m.str(e.second));
+        return true;
+    }
     if (mod.id == kBook) {
         const Value v = m.globals[static_cast<size_t>(m.name(mod.name + ":" + name))];
         return v.nothing() ? moduleNamed(m, mod.name + "." + name, out) : (out = v, true);
     }
     if (mod.id == mSys && (name == "stdout" || name == "stderr") && !m.screens[name == "stderr"].nothing()) return out = m.screens[name == "stderr"], true;
-    if (mod.id == mSys && (name == "stdout" || name == "stderr" || name == "__stdout__" || name == "__stderr__")) return out = Value::of(static_cast<Object*>(m.make<Module>(mStdout))), true;
+    if (mod.id == mSys && (name == "stdout" || name == "stderr" || name == "__stdout__" || name == "__stderr__")) return out = Value::of(static_cast<Object*>(m.make<Module>(name.find("err") == std::string::npos ? mStdout : mStderr))), true;
     if (mod.id == mSys && name == "platform") return out = m.str(m.language == Language::Python ? "linux" : std::strcmp(m.pace.board, "ESP32") == 0 ? "esp32" : "rp2"), true;
     if ((mod.id == mStatistics && name == "StatisticsError") || (mod.id == mJson && name == "JSONDecodeError")) return builtin(m, m.name(name), out);
     if (mod.id == mIo && (name == "UnsupportedOperation" || name == "SEEK_SET" || name == "SEEK_CUR" || name == "SEEK_END"))
@@ -1839,6 +1899,7 @@ bool moduleAttribute(Machine& m, const Module& mod, const std::string& name, Val
     if (mod.id == mOs && (name == "error" || name == "sep")) return name[0] == 'e' ? builtin(m, m.name("OSError"), out) : (out = m.str("/"), true);
     if (mod.id == mOs && name == "path") return moduleNamed(m, "os.path", out);
     if (mod.id == mOs && name == "environ") {
+        if (!(out = m.globals[static_cast<size_t>(m.name("_os:environ"))]).nothing()) return true;  // (the half that is written in Python keeps it)
         Dict* const d = m.make<Dict>();
         out           = Value::of(static_cast<Object*>(d));
         for (const auto& e : {std::pair{"HOME", "/home/pi"}, {"USER", "pi"}, {"LANG", "en_GB.UTF-8"}}) m.store(*d, m.str(e.first), m.str(e.second));

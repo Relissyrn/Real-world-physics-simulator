@@ -1287,10 +1287,14 @@ class Blueprint(_Scaffold):
         return give
 class _Filters:  # {{ get_flashed_messages() }} and others, in every page
     pass
+def _named():  # an app that is the program itself has the name of its file
+    import _core
+    at = _core.listed()
+    return at.rsplit("/", 1)[-1].rsplit(".", 1)[0] if at else "main"
 class Flask(_Scaffold):
     request_class, response_class, test_request_context = Request, Response, None
     def __init__(self, import_name, static_url_path=None, static_folder="static", template_folder="templates", instance_path=None, root_path=None, **more):
-        self.import_name, self.name, self.static_folder, self.template_folder, self.root_path = import_name, "main" if import_name == "__main__" else import_name, static_folder, template_folder, root_path or os.getcwd()
+        self.import_name, self.name, self.static_folder, self.template_folder, self.root_path = import_name, _named() if import_name == "__main__" else import_name, static_folder, template_folder, root_path or os.getcwd()
         self.static_url_path = static_url_path if static_url_path is not None else "/" + (static_folder or "static").rpartition("/")[2]
         self.config = _Settings({"DEBUG": False, "TESTING": False, "SECRET_KEY": None, "MAX_CONTENT_LENGTH": None, "SEND_FILE_MAX_AGE_DEFAULT": None, "PERMANENT_SESSION_LIFETIME": 2678400, "SESSION_COOKIE_NAME": "session", "TEMPLATES_AUTO_RELOAD": None})
         self.url_map, self.view_functions, self.blueprints, self._of, self._firsts, self.extensions = _Table(), {}, {}, None, [], {}

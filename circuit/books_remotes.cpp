@@ -715,24 +715,60 @@ class RC6_M0(IR):
 )py", nullptr},
     // ---- Raspberry Pi: what its system does with a receiver and an LED (the drivers gpio-ir and gpio-ir-tx), the commands for that, and evdev
     {"_ircore", kPi, R"py(
-import _ir, time
+import _ir, time, json
 from _threading import Event, Thread
 from evdev.ecodes import ecodes as _CODES
 # A language: how _ir calls it, how long the system waits for the next message before a key counts as let go (ms)
 KINDS = {"nec": ((8, 9, 10, 3, 20), 110), "sony": ((24,), 100), "rc-5": ((17,), 114), "rc-6": ((18,), 114), "jvc": ((5,), 125), "sharp": ((23,), 125)}
 OTHER = {"rc5": "rc-5", "rc6": "rc-6", "sirc": "sony"}
 SILENCE = 0.125  # s: a message is over when the next one begins, or after that time
-class Core:
-    ears = led = None
-    on = ("rc-6",)   # which languages it knows: those of its table, which at first is that of a media centre's remote control
-    def __init__(self):
-        self.table, self.devices, self.coming, self.last, self.down, self.there, self.raw = {}, [], [], [0, 0, 0, 0, 0, 0], None, Event(), []
+# Which languages the system knows (at first that of a media centre's remote control, rc-6), and its table of keys. With the lab's
+# Linux every program of the computer has the same ones, as on a real system, where they are in the kernel: the system keeps them.
+_mine = [("rc-6",), {}, None, None]  # (and for a system: the text of its table, and what that text means)
+def _kept(name, value=None):  # None: there is no system, or it keeps nothing of this name
+    try:
+        import _linux
+        if value is None: return _linux.note(name)
+        _linux.note(name, value)
+    except (ImportError, OSError): return None
+def languages():
+    s = _kept("ir:on")
+    return _mine[0] if s is None else tuple(s.split())
+def keys():
+    s = _kept("ir:table")
+    if s is None: return _mine[1]
+    if s != _mine[2]: _mine[2], _mine[3] = s, dict([(int(k), v) for k, v in json.loads(s).items()])
+    return _mine[3]
+def keep_languages(names):
+    _mine[0] = tuple(names)
+    _kept("ir:on", " ".join(names) + " ")
+def keep_keys(t):
+    _mine[1] = dict(t)
+    _kept("ir:table", json.dumps(dict([(str(k), v) for k, v in t.items()])))
+def overlays():  # what the system was told of: the lines of config.txt, and what dtoverlay has added since it started
+    all = []
+    for name in ("config.txt", "/boot/firmware/config.txt"):
         try:
-            with open("config.txt") as f: lines = f.read().splitlines()
+            with open(name) as f: lines = f.read().splitlines()
         except OSError: lines = []
         for s in lines:
             s = s.split("#")[0].strip()
-            if s[:10] == "dtoverlay=": self.overlay(s[10:].split(","))
+            if s[:10] == "dtoverlay=": all.append(s[10:].split(","))
+    for s in (_kept("overlays") or "").splitlines():
+        if s.strip(): all.append(s.replace(",", " ").split())
+    return all
+def wired():  # (the pin of its receiver, the pin of its LED); None: it has none
+    ears = led = None
+    for w in overlays():
+        pin = int(dict([x.split("=", 1) for x in w[1:] if "=" in x]).get("gpio_pin", 18))
+        if w[0] == "gpio-ir-tx": led = pin
+        elif w[0] == "gpio-ir" and ears is None: ears = pin
+    return ears, led
+class Core:
+    ears = led = None
+    def __init__(self):
+        self.devices, self.coming, self.last, self.down, self.there, self.raw = [], [], [0, 0, 0, 0, 0, 0], None, Event(), []
+        for w in overlays(): self.overlay(w)
     def overlay(self, w):  # gpio-ir, gpio_pin=17
         set_ = dict([x.split("=", 1) for x in w[1:] if "=" in x])
         pin = int(set_.get("gpio_pin", 18))
@@ -755,7 +791,7 @@ class Core:
         if self.down: self.say((1, self.down[0], 0))
         self.down = None
     def report(self, t):
-        mask = sum([1 << k for n in self.on for k in KINDS[n][0]])
+        mask = sum([1 << k for n in languages() for k in KINDS[n][0]])
         known, kind, a, c, extra, bits, flags, raw = _ir.understand(t, *self.last, mask)
         for f in self.raw: f(t, None)
         if not known: return
@@ -766,7 +802,7 @@ class Core:
             for f in self.raw: f(None, (self.name, self.code, True, 0))
         else:
             name, code = meant(kind, a, c, bits, raw)
-            toggle, key = flags >> 3 & 1, self.table.get(code)
+            toggle, key = flags >> 3 & 1, keys().get(code)
             self.ears.nameless(None if key else "0x%02x" % code)
             new = not self.down or self.down[1:4] != (name, code, toggle)
             if new: self.up()
@@ -841,8 +877,8 @@ class _Printed:  # a listener that prints the keys
                 print("%.6f: event type EV_KEY(0x01) key_%s: %s(0x%04x)" % (at, ("up", "down", "repeat")[value], name if isinstance(name, str) else name[-1], code))
             elif kind == 0: print("%.6f: event type EV_SYN(0x00)." % at)
 def keytable(w):  # ir-keytable ...
-    c, s, k, shows = core(), "", 0, True
-    if c.ears is None: return None, "/sys/class/rc/: No such file or directory\nNo devices found\n", 1
+    s, k, shows = "", 0, True
+    if wired()[0] is None: return None, "/sys/class/rc/: No such file or directory\nNo devices found\n", 1
     def value():
         nonlocal k
         k += 1
@@ -854,31 +890,35 @@ def keytable(w):  # ir-keytable ...
             names = (more or value()).replace(" ", "").split(",")
             bad = [n for n in names if not family(n) and n != "lirc"]
             if bad: return s, "Protocol %s invalid\n" % bad[0], 1
-            c.on = tuple([f for n in names for f in family(n)])
-            s += "Protocols changed to %s \n" % " ".join(c.on)
+            keep_languages([f for n in names for f in family(n)])
+            s += "Protocols changed to %s \n" % " ".join(languages())
         elif x in ("-c", "--clear"):
-            c.table.clear()
+            keep_keys({})
             s += "Old keytable cleared\n"
         elif x in ("-w", "--write"):
             name = more or value()
             try:
                 with open(name) as f: names, table = keymap(f.read())
             except OSError: return s, "Failed to read table file %s\n" % name, 1
-            c.table.update(table)
+            t = dict(keys())
+            t.update(table)
+            keep_keys(t)
             s += "Read %s table\nWrote %d keycode(s) to driver\n" % (name, len(table))
             on = [f for n in names for f in family(n)]
             if on:
-                c.on = tuple(on)
+                keep_languages(on)
                 s += "Protocols changed to %s \n" % " ".join(on)
         elif x in ("-k", "--set-key"):
+            t = dict(keys())
             for p in (more or value()).split(","):
                 code, key = p.split("=" if "=" in p else ":")
-                c.table[int(code, 0)] = _CODES.get(key, 0)
+                t[int(code, 0)] = _CODES.get(key, 0)
+            keep_keys(t)
             s += "Wrote %d keycode(s) to driver\n" % len((w[k] if not more else more).split(","))
-        elif x in ("-r", "--read"): s += "".join(["scancode 0x%04x = %s\n" % (a, _name(b)) for a, b in sorted(c.table.items())])
+        elif x in ("-r", "--read"): s += "".join(["scancode 0x%04x = %s\n" % (a, _name(b)) for a, b in sorted(keys().items())])
         elif x in ("-t", "--test"):
             print(s + "Testing events. Please, press CTRL-C to abort.")
-            me = _Printed()
+            c, me = core(), _Printed()
             c.raw.append(_tested)
             c.devices.append(me)
             try:
@@ -891,14 +931,15 @@ def keytable(w):  # ir-keytable ...
         k += 1
     if shows:
         s += "Found /sys/class/rc/rc0/ with:\n\tName: gpio_ir_recv\n\tDriver: gpio_ir_recv\n\tDefault keymap: rc-rc6-mce\n\tInput device: /dev/input/event0\n\tLIRC device: /dev/lirc0\n"
-        s += "\tSupported kernel protocols: lirc %s\n\tEnabled kernel protocols: lirc %s\n\tbus: 25, vendor/product: 0001:0001, version: 0x0100\n\tRepeat delay: 500 ms, repeat period: 125 ms\n" % (" ".join(KINDS), " ".join(c.on))
+        s += "\tSupported kernel protocols: lirc %s\n\tEnabled kernel protocols: lirc %s\n\tbus: 25, vendor/product: 0001:0001, version: 0x0100\n\tRepeat delay: 500 ms, repeat period: 125 ms\n" % (" ".join(KINDS), " ".join(languages()))
     return s, "", 0
 def _name(code):
     from evdev.ecodes import KEY
     n = KEY.get(code, "KEY_RESERVED")
     return n if isinstance(n, str) else n[-1]
 def control(w):  # ir-ctl ...
-    c, k, khz, gap, once, hears, many = core(), 0, None, 0.125, False, False, []
+    k, khz, gap, once, hears, many = 0, None, 0.125, False, False, []
+    ears, led = wired()
     def value():
         nonlocal k
         k += 1
@@ -924,13 +965,13 @@ def control(w):  # ir-ctl ...
         elif x not in ("--mode2", "-v", "--verbose", "-m", "-n"): return None, "ir-ctl: this simulated computer does not know %s\n" % w[k], 1
         k += 1
     if many:
-        if c.led is None: return None, "/dev/lirc0: cannot open: No such file or directory\n" if c.ears is None else "/dev/lirc0: device cannot send\n", 1
+        if led is None: return None, "/dev/lirc0: cannot open: No such file or directory\n" if ears is None else "/dev/lirc0: device cannot send\n", 1
         for n, (own, us) in enumerate(many):
             if n: time.sleep(gap)
-            _ir.send(c.led, khz or own, 33, us, -1, True)
+            _ir.send(led, khz or own, 33, us, -1, True)
     if hears:
-        if c.ears is None: return None, "/dev/lirc0: cannot open: No such file or directory\n", 1
-        got, there = [], Event()
+        if ears is None: return None, "/dev/lirc0: cannot open: No such file or directory\n", 1
+        c, got, there = core(), [], Event()
         def hear(t, e):
             if t is not None:
                 got.append(t)
@@ -1038,7 +1079,7 @@ class InputDevice:
         return iter(e + [self._q.pop(0) for _ in range(len(self._q))])
     def async_read_loop(self): return _Loop(self)
     def capabilities(self, verbose=False, absinfo=True):
-        keys = sorted([k for k in set(_ircore.core().table.values()) if k])
+        keys = sorted([k for k in set(_ircore.keys().values()) if k])
         if not verbose: return {0: [0, 1, 4], 1: keys, 4: [4]}
         return {("EV_SYN", 0): [("SYN_REPORT", 0)], ("EV_KEY", 1): [(ecodes.KEY[k], k) for k in keys], ("EV_MSC", 4): [("MSC_SCAN", 4)]}
     def active_keys(self, verbose=False):

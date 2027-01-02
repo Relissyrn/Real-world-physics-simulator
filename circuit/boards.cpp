@@ -449,6 +449,8 @@ public:
     std::vector<std::array<int, 11>> shows_;  // what the program takes for the wires of text displays
     std::vector<CardUse>             cards_;  // and for those of memory cards
     bool             always = false;  // every edge over a bus is to be a real one
+    bool             prompt = false;  // a Raspberry Pi that waits at the prompt of its terminal instead of starting its program
+    int              screenWide = 80, screenHigh = 24;  // the columns and lines of its console, as whoever draws it has said
     bool             anew   = false;  // the program wants the computer to start again
     std::vector<Camera*> cameras;     // at its connectors
     std::string      kinds;           // which ones they were when there were any
@@ -473,7 +475,8 @@ public:
         if (!waits) return;
         waits            = false;
         Pace pace        = board.pace;
-        pace.instruction = rate;
+        pace.instruction = rate, pace.prompt = prompt;
+        pace.screenWide = screenWide, pace.screenHigh = screenHigh;
         pace.board       = board.is == Is::Nano ? "NANO" : isEsp(board.is) ? "ESP32" : isPico(board.is) ? "PICO" : board.is == Is::Pi5 ? "PI5" : board.is == Is::Pi4 ? "PI4" : board.is == Is::PiZero ? "PIZERO" : "UNO";
         if (language == Language::Arduino && board.language != Language::Arduino) pace.instruction *= 0.05, pace.pin *= 0.2, pace.pwmBits = 8, pace.adcBits = isEsp(board.is) ? 12 : 10;  // (C++ is quicker)
         if (chip && board.fixed > 0.0) {
@@ -593,6 +596,17 @@ public:
         l      = Line();
         l.mode = PinLook::Analog, l.share = std::clamp(level, 0.0, 1.0);
         return act(g, l, at);
+    }
+    bool pulsed(int g, double& duty) const override {
+        if (beyond(g) || !exists(g)) return false;
+        const Line l = latest(g);
+        return l.mode == PinLook::Pwm && (duty = l.duty, true);
+    }
+    bool setAs(int g, int& mode, Pull& pull, bool& high) const override {
+        if (beyond(g) || !exists(g)) return false;
+        const Line l = latest(g);
+        mode = static_cast<int>(l.mode), pull = l.pull, high = l.high;
+        return true;
     }
     bool release(int g, double at) override {
         if (beyond(g)) return false;
@@ -1034,13 +1048,13 @@ public:
         brain_->always = every_ = p.get("buses") > 0.5;
         const Language l    = languageOf(p);
         const double   rate = 1.0 / p.get("rate");
-        const bool     chip = runsCode(p) || runsOutside(p);
-        if (p.text == brain_->text && l == brain_->language && rate == brain_->rate && brain_->rate > 0.0 && chip == brain_->chip && p.files == brain_->files) return;
+        const bool     chip = runsCode(p) || runsOutside(p), prompt = p.get("prompt") > 0.5;
+        if (p.text == brain_->text && l == brain_->language && rate == brain_->rate && brain_->rate > 0.0 && chip == brain_->chip && prompt == brain_->prompt && p.files == brain_->files) return;
         // What was put there again is newer than what a program made of it.
         for (const auto& [name, bytes] : p.files.all())
             if (const std::string* const was = brain_->files.find(name); !was || *was != *bytes) brain_->disk->written.erase(name), brain_->disk->gone.erase(name);
         brain_->disk->room = b_.room;
-        brain_->files      = p.files, brain_->chip = chip;
+        brain_->files      = p.files, brain_->chip = chip, brain_->prompt = prompt;
         brain_->read(p.text, l, rate);
         brain_->quiet();
         fresh_ = true;
@@ -1403,6 +1417,11 @@ public:
     // ---- For the lab
     const Program&     program() const override { return brain_->ready(), brain_->program; }
     void               type(const std::string& line) override { brain_->ready(), brain_->program.type(line); }
+    void               end() override { brain_->ready(), brain_->program.end(); }
+    void               suspend() override { brain_->ready(), brain_->program.suspend(); }
+    void               window(int charsAcross, int linesDown) override {  // (a program that is made later begins with this size)
+        brain_->screenWide = charsAcross, brain_->screenHigh = linesDown, brain_->program.window(charsAcross, linesDown);
+    }
     void               interrupt() override { brain_->ready(), brain_->program.interrupt(); }
     void               begins(double budget) override { brain_->ready(), brain_->program.begins(budget); }
     void               leads(Outdoors* doors) override {
@@ -1596,6 +1615,10 @@ Kind boardKind(const Board& b) {
         k.fields.push_back({"chip", "Its sketch is", "", 0.0, 1.0, 0.0, sChoice, true, "The lab can read the sketch itself: that starts at once, and it knows the usual libraries. Or the Arduino IDE\xe2\x80\x99s own compiler makes machine code of it, which the simulated ATmega328P carries out, instruction by instruction: that is what a real board does, with every library that you have installed.", "Interpreted|Machine code"});
     if (b.fixed > 0.0)
         k.fields.push_back({"chip", "Its program runs in", "", 0.0, 1.0, 0.0, sChoice, true, "The lab has a Python of its own: it starts at once, knows the usual modules for sensors and displays, and takes every instruction together with the circuit. Or the program runs in the real Python of your computer, with every package that is installed there (NumPy, OpenCV, PyTorch ...); its pins, buses and sensors are still those of this circuit. What it computes counts as long as this Raspberry Pi would need for it, estimated from the speed of your processor.", "Lab\xe2\x80\x99s Python|Real Python"});
+    if (b.fixed > 0.0)
+        k.fields.push_back({"prompt", "It starts with", "", 0.0, 1.0, 0.0, sChoice, true, "A Raspberry Pi runs Linux. Usually the lab starts your program at once, as if you had typed python3 main.py, and the "
+                            "terminal is yours when it has ended or when you stop it. Or it starts nothing: you get the prompt, start the program yourself, also in the background with an & behind it, "
+                            "or let the system start it, as a service or with cron.", "Its program|The prompt"});
     k.fields.push_back({"volts", "USB voltage", "V", 3.0, 6.0, b.usbVolts, sLinear, false, "What arrives at the board, without a load."});
     k.fields.push_back({"draws", "Needs for itself", "A", 1e-3, 3.0, b.draws, sLog, false, "Without anything connected to its pins."});
     k.fields.push_back({"ohms", "Resistance of an output", kOhm, 5.0, 500.0, b.ohms, sLog, false, "Of the transistor that joins the pin to its supply or to ground."});
