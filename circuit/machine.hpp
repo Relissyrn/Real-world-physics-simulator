@@ -310,6 +310,7 @@ enum class Thing {
     Film,                                                                 // camera_python.cpp
     Line,                                                                 // air_python.cpp
     Hearing,                                                              // infrared_python.cpp
+    Target,                                                               // targets.cpp
     Card, Drive, Far                                                      // card_python.cpp
 };
 struct Gadget : Object {
@@ -749,10 +750,16 @@ public:
     Fiber*    fiber(int number) const;
     void      asksAnew() { joined_ = true; }        // somebody else may have to go on first
     bool      serve(const Value& fn, std::vector<Value> args, double at);
+    // The same for what the computer's own hardware wants of the program: none of these is dropped, the hardware itself waits. 'then': a
+    // built-in function that is called with 'whom' as soon as fn has come to its end (fn may then have two arguments at most). goesOn:
+    // it is a part of the interrupt that is at work now: there is no new way in, and nothing gets between the two.
+    Fiber*    urgent(const Value& fn, std::vector<Value> args, double at, const Value* then = nullptr, const Value* whom = nullptr, bool goesOn = false);
 
     std::vector<std::unique_ptr<Fiber>> fibers;
     std::vector<Job>                    jobs;
     std::vector<Watch>                  watches;
+    std::vector<Value>                  ports;        // where others call this computer over I²C (targets.cpp)
+    bool                                watching() const { return !watches.empty() || (!ports.empty() && pins.callable()); }  // it must not get ahead of the circuit
     std::string                         out;
     long long                           printed = 0;
     std::string                         typed;        // what was typed into the console and is not read yet
@@ -1090,6 +1097,14 @@ const std::vector<Entry>& taskEntries();
 // card_python.cpp: _card
 const std::vector<Entry>& cardEntries();
 NativeFn    cardMethod(const Gadget& g, const std::string& name);
+// targets.cpp: a computer that others call over I²C
+bool        pinNamed(Call& c, const Value* v, int& gpio, const char* wrong); // ports.cpp: 5, "GP5", Pin(5); false: there is none, and that is said
+Did         wTarget(Call& c);                                               // _wires.target
+Did         mTarget(Call& c);                                               // machine.I2CTarget
+NativeFn    targetMethod(const Gadget& g, const std::string& name);
+bool        targetAttribute(Machine& m, Gadget& g, const std::string& name, Value& out);
+std::string targetText(const Gadget& g);
+bool        attend(Machine& m);                                             // what its hardware has to report; true: something was done about it
 // infrared_python.cpp: _ir
 const std::vector<Entry>& infraredEntries();
 NativeFn    infraredMethod(const std::string& name);

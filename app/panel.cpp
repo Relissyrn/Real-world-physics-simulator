@@ -697,6 +697,7 @@ void App::drawHelp() {
         L"has the memory for them: its tab Network shows what each layer makes of its numbers. "
         L"A memory card takes the files that you drop on it, and shows those that a program writes. "
         L"A remote control sends the key that the mouse holds, as flashes of light for every infrared receiver. "
+        L"On the two wires of I\u00b2C a board can also be the one that others call: its tab Buses lists what came and what went. "
         L"Beside a Wi-Fi router the boards with a radio get into its network: they serve web pages, which open in this computer's browser, "
         L"call each other and pass messages on over MQTT; ESP32s also talk to each other without a router. Nothing of it leaves this computer.";
 

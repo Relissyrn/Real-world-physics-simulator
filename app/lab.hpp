@@ -126,6 +126,7 @@ private:
     bool                      paused_  = false;
     double                    speed_   = 1.0;    // simulated seconds a second
     double                    pace_    = 1.0;    // how much of that it manages
+    double                    owed_    = 0.0;    // s of the circuit's time that the last frames could not compute, and the next ones may make up for
     double                    now_     = 0.0;
     double                    tickAt_  = 0.0;
     bool                      tick_    = true;   // this frame renews the numbers that would flicker too much to read

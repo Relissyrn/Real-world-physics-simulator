@@ -41,7 +41,7 @@ public:
     void   start(double t) override;
     double run(double until) override;
     // (When it has to look at the circuit it wants to be shown every piece of it, however short, even if it is a little ahead.)
-    double clock() const override { return over_ ? 1e300 : wait_ || eyes_ ? std::min(when(now_), known_) : when(now_); }
+    double clock() const override { return over_ ? 1e300 : wait_ || eyes_ || twiEars_ ? std::min(when(now_), known_) : when(now_); }
     bool   ahead() const override { return true; }
     void   interrupt() override {}
     void   type(const std::string& text) override;
@@ -108,7 +108,7 @@ private:
     std::vector<Symbol>        symbols_;
 
     // ---- What works beside it (avr_ports.cpp)
-    enum Due { dTimer0, dTimer1, dTimer2, dSend, dHear, dSpi, dFlush, dShine, dAdc, dTwi, dEeprom, dDog, dPins, kDues };
+    enum Due { dTimer0, dTimer1, dTimer2, dSend, dHear, dSpi, dFlush, dShine, dAdc, dTwi, dEeprom, dDog, dCall, dPins, kDues };
     std::array<Cycle, kDues> due_{};
     Cycle next() const;
     bool  happens();                     // what is due now; false: it has to look at the circuit first
@@ -252,6 +252,18 @@ private:
     void   twiHand(double from, double to);
     void   twiCloses(double t);
     bool   rises(int g, double from, double& t);
+    // The chip as one that others call. The board has the hardware for it (PinHost::attends): that watches the wires, acknowledges and
+    // holds SCL down; what it reports gets into TWSR and sets TWINT, and the program's answer is that it clears TWINT.
+    int    twiAs_ = -1;          // whom that hardware listens for: address | mask << 8 | general calls << 16; -1: nobody
+    int    twiCalls_ = 0;        // the number of its last report that has got here
+    bool   twiCalled_ = false;   // one stands in TWSR and waits for the program
+    bool   twiAcks_ = true;      // TWEA, as that hardware knows it
+    bool   twiEars_ = false;     // somebody could call: the chip must not get ahead of the circuit
+    double twiSince_ = -1e300;   // when that hardware was last told whom to listen for
+    void   twiAttend(double t);  // TWCR, TWAR or TWAMR has been written
+    void   twiAnswer(int v, double t);
+    void   twiListens();
+    bool   twiCame(Cycle at);
 
     // SPI
     enum class Shift { Rest, Asks, Knows, Hears, Bits };

@@ -136,7 +136,7 @@ Machine::~Machine() {
     // Objects may hold each other in circles: each is emptied first, while all are held, and then they go.
     fibers.clear();
     jobs.clear();
-    watches.clear();
+    watches.clear(), ports.clear();
     globals.clear(), tails.clear(), remains.clear();
     builtins.clear();
     program = Compiled();
@@ -3630,6 +3630,20 @@ bool Machine::serve(const Value& fn, std::vector<Value> args, double at) {
     return f != nullptr;
 }
 
+Fiber* Machine::urgent(const Value& fn, std::vector<Value> args, double at, const Value* then, const Value* whom, bool goesOn) {
+    const int n = static_cast<int>(args.size());
+    if (then && (n > 2 || !whom)) return nullptr;
+    Fiber* const f = then ? spawn(*then, {*whom, fn}, at) : spawn(fn, std::move(args), at);
+    if (!f) return nullptr;
+    if (then) {  // (below what fn needs lies what is called after it)
+        for (Value& v : args) f->stack.push_back(std::move(v));
+        f->frames.back().code = calls_ + kMostArguments + 1 + n;
+    }
+    f->priority = f->own = kUrgent, f->core = 1;
+    if (goesOn) f->begun = true, calling[pair ? coreOf(*f) : 0] = f->number;
+    return f;
+}
+
 void Machine::print(const std::string& s) {
     printed += static_cast<long long>(s.size());
     out += s;
@@ -3644,7 +3658,7 @@ double Machine::present() const {
 }
 void Machine::start(double t) {
     ending = true;
-    fibers.clear(), jobs.clear(), watches.clear(), remains.clear();
+    fibers.clear(), jobs.clear(), watches.clear(), ports.clear(), remains.clear();
     for (Value& v : globals) v = Value();
     tails.clear();
     ending = false, left_ = t;
@@ -3682,6 +3696,13 @@ void Machine::start(double t) {
             c.lines = {0, 0};
             program.code.push_back(std::move(c));
         }
+        for (int n = 0; n <= 2; ++n) {  // and: "call this with n arguments, then that with one" (urgent())
+            Code c;
+            c.name  = "a call";
+            c.ins   = {{oCall, 0, 0, n, -1}, {oPop, 0, 0, 0, 0}, {oCall, 0, 0, 1, -1}, {oReturn, 0, 0, 0, 0}};
+            c.lines = {0, 0, 0, 0};
+            program.code.push_back(std::move(c));
+        }
     }
     auto f   = std::make_unique<Fiber>();
     f->clock = began;
@@ -3698,7 +3719,7 @@ double Machine::clock() const {
     for (const auto& f : fibers)
         if (!f->done && !f->idle && !masked(*f)) t = std::min(t, f->clock);
     for (const Job& j : jobs) t = std::min(t, j.when);
-    if (!watches.empty()) t = std::min(t, scanned_);
+    if (watching()) t = std::min(t, scanned_);
     return t;
 }
 
@@ -3735,7 +3756,7 @@ void Machine::finish(Fiber& f) {
         if (heard) acted(f.clock);
         if (!claimed.empty()) print("(the program has ended: gpiozero lets go of its pins)\n");
         else if (mistake.text.empty()) print("(the program has ended)\n");
-    } else if (watches.empty() && jobs.empty()) {
+    } else if (watches.empty() && jobs.empty() && ports.empty()) {
         over = true;  // MicroPython: the pins stay as they are
         if (mistake.text.empty()) print("(the program has ended)\n");
     }
@@ -3744,7 +3765,7 @@ void Machine::finish(Fiber& f) {
 void Machine::leave(double at) {
     for (auto& f : fibers) f->done = !f->main;
     fibers.front()->clock = at;
-    jobs.clear(), watches.clear();
+    jobs.clear(), watches.clear(), ports.clear();
     finish(*fibers.front());
 }
 
@@ -3798,7 +3819,7 @@ void Machine::slumber(double at, const PinHost::Slumber& s) {
 void Machine::kill(const std::string& why) {
     thrown_ = Value();
     for (Value& v : globals) v = Value();
-    jobs.clear(), watches.clear(), lastly.clear();
+    jobs.clear(), watches.clear(), ports.clear(), lastly.clear();
     die(lineNow, why);
     const auto main = std::find_if(fibers.begin(), fibers.end(), [](const std::unique_ptr<Fiber>& f) { return f->main; });
     if (main != fibers.end()) {
@@ -3831,7 +3852,7 @@ void Machine::goOn(double until) {
         const std::string what = std::string(typeName(e)) + (text.empty() ? "" : ": " + text);
         const bool        ends = std::strcmp(typeName(e), "SystemExit") == 0;
         if (f.main) {
-            jobs.clear(), watches.clear();
+            jobs.clear(), watches.clear(), ports.clear();
             if (ends && !text.empty() && text != "None" && !given(e).nothing() && !static_cast<List*>(given(e).o)->v.empty() && !static_cast<List*>(given(e).o)->v[0].whole()) print(text + "\n");  // sys.exit("words")
             if (!ends) die(line, what);
             finish(f);
@@ -3844,7 +3865,7 @@ void Machine::goOn(double until) {
     };
     // Changes that something waits for can only be seen once the circuit has got there.
     const bool sees = pins.seen() >= until;
-    if (!watches.empty() && !sees) until = std::min(until, scanned_);
+    if (watching() && !sees) until = std::min(until, scanned_);
     limit = until;
     while (!over && act_ >= kForever) {
         if (stop_) {  // Ctrl+C
@@ -3860,13 +3881,14 @@ void Machine::goOn(double until) {
                 Value stopped = exception("KeyboardInterrupt", "");
                 if (language != Language::Arduino && raise(*f, stopped)) continue;
                 print(language == Language::Arduino ? "(stopped)\n" : "KeyboardInterrupt\n");
-                jobs.clear(), watches.clear();
+                jobs.clear(), watches.clear(), ports.clear();
                 finish(*f);
                 over = f->done;
                 break;
             }
             continue;
         }
+        if (!ports.empty() && attend(*this)) continue;  // (somebody has called this computer: targets.cpp)
         // What comes next: a program, something in the background, or a change at a pin?
         Fiber* f     = nullptr;
         Job*   job   = nullptr;
@@ -3884,7 +3906,7 @@ void Machine::goOn(double until) {
         }
         if (pins.arrives(std::min(least, until))) continue;  // (something has come through the air, and may have woken one that waits)
         if (f && f->parked >= 0.0 && !pins.surely(least)) break;  // (its time is over, unless something comes before: the others have not got there yet)
-        if (sees && !watches.empty() && scanned_ < until) {
+        if (sees && watching() && scanned_ < until) {
             // Look no further than the next one to do something: it might stop watching. (One that waits stays a little behind while the steps are tiny.)
             const double to = std::max(scanned_, least > until - 1.5 * pace.instruction ? until : least);
             Watch*       w  = nullptr;
@@ -3916,7 +3938,7 @@ void Machine::goOn(double until) {
             continue;
         }
         if (!f) break;
-        if (watches.empty()) scanned_ = std::max(scanned_, f->clock);
+        if (!watching()) scanned_ = std::max(scanned_, f->clock);
         const double before = f->clock;
         joined_             = false;
         f->parked           = -1.0;
@@ -3950,10 +3972,10 @@ void Machine::goOn(double until) {
             f->clock = std::max(before, std::min(f->sure, f->clock));
             break;  // it has to look at the circuit first
         }
-        if (joined_ && !watches.empty() && !sees) break;  // (what they wait for can only be seen once the circuit has got there)
+        if (joined_ && watching() && !sees) break;  // (what they wait for can only be seen once the circuit has got there)
         // Those that are done go.
         fibers.erase(std::remove_if(fibers.begin(), fibers.end(), [](const std::unique_ptr<Fiber>& g) { return g->done && !g->main; }), fibers.end());
-        bool alive = !jobs.empty() || !watches.empty();
+        bool alive = !jobs.empty() || !watches.empty() || !ports.empty();
         for (const auto& g : fibers) alive = alive || !g->done;
         if (!alive && !outer) over = true;
     }

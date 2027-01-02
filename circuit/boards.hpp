@@ -146,6 +146,20 @@ public:
     virtual const std::deque<Spoken>& spoken() const = 0;          // the newest conversations over its buses
     virtual const std::vector<std::array<int, 11>>& displays() const = 0;  // the GPIOs that its program takes for the wires of text displays (Listener::lead)
     virtual const std::vector<CardUse>& cards() const = 0;         // what its libraries have said about memory cards
+    // Its hardware for being called over I²C (PinHost::attends), the first one and the second: at which address it answers now, and at
+    // which pins. An address below 0: it does not.
+    struct Attending {
+        int  address = -1, mask = 0;
+        bool general = false;
+        int  sda = -1, scl = -1;      // its terminals, or -1
+        double since = -1.0;          // s: when it was last called
+        bool   listens = true;        // it acknowledges its address
+        bool   rests   = false;       // its chip sleeps lightly: its clocks stand still, and it does not hear its address
+        double held = 0.0;            // s: the longest time for which it has held SCL down to think
+        double holds = -1.0;          // s: since when it holds SCL down now; below 0: it does not
+        int    notes = 0;             // PinHost::Remark
+    };
+    virtual Attending attending(int port) const = 0;
 };
 inline Computer* computerOf(Device* d) { return dynamic_cast<Computer*>(d); }
 inline const Computer* computerOf(const Device* d) { return dynamic_cast<const Computer*>(d); }

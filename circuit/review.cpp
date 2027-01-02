@@ -656,12 +656,114 @@ void buses(const Map& m, Writer& w) {
             else if (pinOf(t).also != "SDA") w.add(Finding::Problem, p.id, p.name + "." "SDA is at " + c.name + "." + pinOf(t).name + ", where no bus is.", where);
         }
     }
+    // Computers that answer to an address themselves. (From 0x78 on nobody is called: there the chip of an Uno answers as long as its
+    // program has not given it an address.)
+    struct Answering {
+        int                 part, data, clock, address;  // (the nets)
+        Computer::Attending as;
+    };
+    std::vector<Answering> answering;
+    for (size_t k = 0; k < m.s.parts.size(); ++k) {
+        const int       i = static_cast<int>(k);
+        const Computer* c = l.computer(i);
+        for (int port = 0; c && c->on() && port < 2; ++port) {
+            const Computer::Attending as = c->attending(port);
+            if (as.address < 0 || as.address >= 0x78 || as.sda < 0 || as.scl < 0 || m.loose(i, as.sda) || m.loose(i, as.scl)) continue;
+            answering.push_back({i, m.net(i, as.sda), m.net(i, as.scl), as.address, as});
+        }
+    }
+    const auto freeFor = [&](const Part& one, const std::set<int>& taken, Finding& f) {  // another address that a module can be set to
+        for (int address = 3; address < 0x78 && f.offer.empty(); ++address)
+            if (const int k = taken.count(address) ? -1 : settingFor(one, address); k >= 0)
+                f.fix = Finding::Set, f.other = one.id, f.key = "address", f.value = k, f.offer = "Let " + one.name + " answer at " + addressText(address);
+    };
+    for (const Answering& a : answering) {
+        const Part&   p     = m.part(a.part);
+        const Board&  b     = boardOf(p.is);
+        const bool    sketch = languageOf(p) == Language::Arduino;
+        std::set<int> taken;
+        for (const Member& x : all)
+            if (x.data == a.data && x.clock == a.clock) taken.insert(x.address);
+        for (const Answering& x : answering)
+            if (x.data == a.data && x.clock == a.clock) taken.insert(x.address);
+        // ---- One address twice
+        for (const Member& x : all) {
+            if (x.address != a.address || x.data != a.data || x.clock != a.clock) continue;
+            const Part& q = m.part(x.part);
+            Finding&    f = w.add(Finding::Problem, p.id, p.name + " and " + q.name + " both answer at " + addressText(a.address) + ".",
+                                  "When somebody calls, both talk at once, and what arrives is neither. The address of " + p.name + " stands in its program.");
+            freeFor(q, taken, f);
+            break;
+        }
+        for (const Answering& x : answering) {
+            if (&x == &a) break;
+            if (x.address != a.address || x.data != a.data || x.clock != a.clock || x.part == a.part) continue;
+            w.add(Finding::Problem, p.id, m.part(x.part).name + " and " + p.name + " both answer at " + addressText(a.address) + ".",
+                  "When somebody calls, both talk at once, and what arrives is neither. Their addresses stand in their programs: give one of them another.");
+            break;
+        }
+        // ---- How it answers
+        const bool stuck = a.as.holds >= 0.0 && l.time() - a.as.holds > 0.01;
+        if (stuck) {
+            w.add(Finding::Problem, p.id, p.name + " holds SCL down, and does not answer.",
+                  !sketch ? "It has been called. Until its program fetches what has come, with readinto(), or hands its answer over, with write(), its hardware holds the clock, and nobody else can talk."
+                  : (a.as.notes & PinHost::Unasked) ? "Somebody reads from it, and its program names no function for that with Wire.onRequest(). A Pico waits for the answer with the clock held down, and nobody else can talk meanwhile."
+                  : "It has been called, and the function that Wire.onReceive() or Wire.onRequest() names has not come back. Nobody else can talk meanwhile. Does it wait for something?");
+        } else if (!a.as.listens && l.time() - a.as.since > 0.02) {
+            w.add(Finding::Problem, p.id, p.name + " no longer answers at " + addressText(a.address) + ".",
+                  b.is == Is::Uno || b.is == Is::Nano ? "A message was longer than the 32 bytes that its Wire library keeps. After the 34th byte it stops listening, until its program calls Wire.begin() with its address again. Send long messages in pieces."
+                                                      : "Its program has told its hardware not to acknowledge.");
+        } else if (a.as.held > 1e-3) {
+            w.add(Finding::Warning, p.id, p.name + " has held SCL down for " + showValue(a.as.held, "s", 2) + " before it answered.",
+                  std::string("Whoever calls has to wait so long, and many give up: an ESP32 and a Pico after 50 ms. ") +
+                      (sketch ? "Keep the functions that Wire.onReceive() and Wire.onRequest() name short: let loop() work the answer out, and only hand it over there. Serial.print() and delay() do not belong in them."
+                              : "Let the program fetch what has come, and lay its answer ready, more often."));
+        }
+        if (a.as.notes & PinHost::Unread)
+            w.add(Finding::Warning, p.id, p.name + " has thrown a message away: the one before it had not been read to its end.",
+                  "Its Wire library keeps one message. The function that Wire.onReceive() names has to take every byte of it: while (Wire.available()) Wire.read();");
+        if (a.as.notes & PinHost::Unheard)
+            w.add(Finding::Warning, p.id, "A message came for " + p.name + ", and its program has no function for that.",
+                  "Wire.onReceive(function) names one. It is given the number of bytes, and fetches them with Wire.read().");
+        if ((a.as.notes & PinHost::Unasked) && !stuck)
+            w.add(Finding::Warning, p.id, "Somebody reads from " + p.name + ", and its program has no function for that.",
+                  std::string("Wire.onRequest(function) names one, and Wire.write() in it hands the answer over. Without it ") +
+                      (isPico(b.is) ? "a Pico holds SCL down and waits: the bus is stuck." : "the answer is a single 0."));
+        else if (a.as.notes & PinHost::Untimely)
+            w.add(Finding::Warning, p.id, p.name + " wrote an answer when nobody had asked for one: it went nowhere.",
+                  "On an Uno Wire.write() counts only in the function that Wire.onRequest() names, while somebody reads. Keep the value in a variable, and write it there.");
+        if (a.as.notes & PinHost::Unready)
+            w.add(Finding::Warning, p.id, "Somebody read from " + p.name + " before anything lay ready: every byte was 0xFF.",
+                  "An ESP32 cannot hold the clock down to think. The function that Wire.onRequest() names runs after somebody has read, and what it writes is the answer of the next time. Wire.slaveWrite() in setup() lays the first one ready.");
+        // ---- Two computers that stand different voltages
+        for (int net : {a.data, a.clock}) {
+            bool told = false;
+            for (const Tap& t : m.on(net)) {
+                if (told || t.part == a.part || !boardAt(t)) continue;
+                const Part&  q = m.part(t.part);
+                const Board& o = boardOf(q.is);
+                double       clamp = 0.0;
+                const bool   lower = o.logic < b.logic - 0.5;
+                const double peak  = lower ? l.pinPeak(t.part, t.pin, clamp) : l.pinPeak(a.part, net == a.data ? a.as.sda : a.as.scl, clamp);
+                if (std::fabs(o.logic - b.logic) < 0.5 || peak < std::min(o.logic, b.logic) + 0.3) continue;
+                const Part &low = lower ? q : p, &high = lower ? p : q;
+                w.add(Finding::Warning, low.id, "SDA and SCL rise to " + showValue(peak, "V", 2) + " at " + low.name + ", which is made for " + showValue(std::min(o.logic, b.logic), "V", 2) + ".",
+                      "What lifts them leads to " + showValue(std::max(o.logic, b.logic), "V", 2) + ": the pull-ups inside " + high.name + ", which its program switches on when it begins the bus, and any resistors to its supply. "
+                          "Resistors of 4.7 k" + kOhmSign + " from the lines to " + showValue(std::min(o.logic, b.logic), "V", 2) + " hold them there instead, and that still counts as high for " + high.name +
+                          ". A level shifter between the two is the clean way.");
+                told = true;
+            }
+            if (told) break;
+        }
+    }
     std::set<std::pair<int, int>> seen;
     for (const Member& a : all) {
         const Part& p = m.part(a.part);
         // ---- One address twice
         std::set<int> taken;
         for (const Member& b : all)
+            if (b.data == a.data && b.clock == a.clock) taken.insert(b.address);
+        for (const Answering& b : answering)
             if (b.data == a.data && b.clock == a.clock) taken.insert(b.address);
         for (const Member& b : all) {
             if (&b == &a) break;
@@ -726,13 +828,18 @@ void buses(const Map& m, Writer& w) {
         const Part& p = m.part(static_cast<int>(k));
         const Spoken& last = c->spoken().back();
         if (last.bus == 'I' && last.end == 3) {
-            w.add(Finding::Problem, p.id, "The bus of " + p.name + " is stuck: a line stays low.", "Something holds it down, or nothing lifts it: look for a short circuit, a module without a supply, and pull-ups.");
+            std::string holder;  // another computer that was called, and keeps the clock down
+            for (const Answering& a : answering)
+                for (const Tap& t : m.on(a.clock))
+                    if (t.part == static_cast<int>(k) && boardAt(t) && a.part != t.part && a.as.holds >= 0.0 && holder.empty()) holder = m.part(a.part).name;
+            w.add(Finding::Problem, p.id, "The bus of " + p.name + " is stuck: a line stays low.",
+                  holder.empty() ? "Something holds it down, or nothing lifts it: look for a short circuit, a module without a supply, and pull-ups." : holder + " holds SCL down: it has been called, and its program does not answer.");
             continue;
         }
         const int called = calledInVain(*c);
         if (called < 0) continue;
         const Part* could = nullptr;
-        std::string there;
+        std::string there, silent, dozing;
         for (const Member& a : all) {
             bool here = false;
             for (const Tap& t : m.on(a.data)) here = here || (t.part == static_cast<int>(k) && boardAt(t));
@@ -741,8 +848,41 @@ void buses(const Map& m, Writer& w) {
             there += (there.empty() ? "" : ", ") + q.name + " at " + addressText(a.address);
             if (settingFor(q, called) >= 0) could = &q;
         }
+        for (const Answering& a : answering) {
+            bool here = false;
+            for (const Tap& t : m.on(a.data)) here = here || (t.part == static_cast<int>(k) && boardAt(t));
+            if (!here || a.part == static_cast<int>(k)) continue;
+            there += (there.empty() ? "" : ", ") + m.part(a.part).name + " at " + addressText(a.address);
+            // The address is right, and it does not answer all the same.
+            if (a.address == called && a.as.rests) dozing = m.part(a.part).name + " has this address, but it sleeps lightly at the moment: the clocks of its chip stand still, and it does not hear that it is called.";
+        }
+        // Another computer on the wire that answers to no address at all.
+        int wire = -1;
+        for (const Spoken& s : c->spoken())
+            if (s.bus == 'I' && s.address == called && !s.called)
+                for (size_t q = 0; q < boardOf(p.is).pins.size(); ++q)
+                    if (boardOf(p.is).pins[q].gpio == s.pin && !m.loose(static_cast<int>(k), static_cast<int>(q))) wire = m.net(static_cast<int>(k), static_cast<int>(q));
+        if (wire >= 0)
+            for (const Tap& t : m.on(wire)) {
+                const Computer* o = t.part != static_cast<int>(k) && boardAt(t) ? l.computer(t.part) : nullptr;
+                if (o && o->on() && o->asleep() >= 0.0 && dozing.empty()) dozing = m.part(t.part).name + " is on the wire, but it is in a deep sleep: it hears nothing until it wakes, and begins its program anew then.";
+                if (!o || !o->on() || o->asleep() >= 0.0 || !silent.empty()) continue;
+                bool any = false;
+                for (int port = 0; port < 2; ++port) any = any || o->attending(port).address >= 0;
+                if (any && o->attending(0).address < 0x78) continue;
+                const Part&       q     = m.part(t.part);
+                const Language    tongue = languageOf(q);
+                const std::string which = isPico(q.is) && pinOf(t).gpio / 2 % 2 == 1 ? "1" : "";  // (a Pico's second bus has pins of its own)
+                silent = " " + q.name + " is on the wire, but its program answers to no address: " +
+                         (tongue == Language::Arduino ? "Wire" + which + ".begin(" + addressText(called) + ") gives it one."
+                          : tongue != Language::MicroPython ? "a Raspberry Pi only calls others."
+                          : isPico(q.is) ? "machine.I2CTarget(" + (which.empty() ? "0" : which) + ", " + addressText(called) + ") gives it one."
+                                         : "in the lab an ESP32 answers only as a sketch, with Wire.begin(" + addressText(called) + "). machine.I2CTarget is simulated on a Pico.");
+            }
         Finding& f = w.add(Finding::Problem, p.id, p.name + " calls " + addressText(called) + ", and nobody answers.",
-                           there.empty() ? "No module that runs is on its bus. Does SDA lead to SDA, SCL to SCL, and has the module its supply?" : "On its bus there " + std::string(there.find(',') == std::string::npos ? "is " : "are ") + there + ". Has the program the right address?");
+                           !dozing.empty() ? dozing
+                           : there.empty() ? (silent.empty() ? "No module that runs is on its bus. Does SDA lead to SDA, SCL to SCL, and has the module its supply?" : silent.substr(1))
+                                           : "On its bus there " + std::string(there.find(',') == std::string::npos ? "is " : "are ") + there + ". Has the program the right address?");
         if (could) f.fix = Finding::Set, f.other = could->id, f.key = "address", f.value = settingFor(*could, called), f.offer = "Let " + could->name + " answer at " + addressText(called);
     }
 }
